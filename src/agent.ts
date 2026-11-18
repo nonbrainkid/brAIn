@@ -1,5 +1,5 @@
 import { workspaceEvent, type ActionData, type Journal, type JournalAction, type Mutation, type MutationResult } from './action-journal.js';
-import type { ConversationTurn, Entry, EntryChanges, EntryInput, ModelUsage, NotificationPreference, Plan, Planner, PlannerInput, Workspace } from './agent-contracts.js';
+import type { ConversationTurn, Entry, EntryChanges, EntryInput, ModelUsage, NotificationPreference, Plan, Planner, PlannerInput, SingleWritePlan, Workspace } from './agent-contracts.js';
 import { agentMessages, type AgentMessages } from './agent-messages.js';
 import type { ChannelEvent } from './channels.js';
 import type { Clarifications, PendingQuestion } from './clarifications.js';
@@ -7,9 +7,13 @@ import type { Conversations } from './conversation-memory.js';
 import { NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
 import { explicitMutationRecordKind, explicitMutationTitle } from './explicit-mutation-target.js';
+import { mentionsExactTitle } from './assistant-workspace.js';
 import { googleFollowupTarget, parseGoogleMeetingFollowup } from './google-meeting-followup.js';
 import { JobLeaseLostError } from './job-lease.js';
 import { hasSupportedMeetingTime } from './meeting-time-evidence.js';
+import { parseRecentTaskGroup, recentTaskGroupTargets, type RecentTaskGroupRequest } from './recent-task-group.js';
+import { asksSeriesChange, isMixedScheduleRequest, matchesExplicitDestinationDay, occurrenceSourceDay, parseNamedTaskGroup,
+  requestedTaskMoveDay, supportsCompound, supportsCreateBatch, taskReplacement, type NamedTaskGroup } from './schedule-intent.js';
 import { decideWrite } from './write-policy.js';
 
 export interface AgentReply {
@@ -40,7 +44,7 @@ export interface AgentAccount {
 type VoiceLoader = (fileId: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
 type Question = { question: string };
 
-const decisionPattern = /^([cdu]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-4]))?$/;
+const decisionPattern = /^([cdu]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-7]))?$/;
 const asReply = (text: string): AgentReply => ({ text });
 const normalizeName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
 const messageLanguage = (text: string): NonNullable<PlannerInput['replyLanguage']> => /[әғқңөұүһі]/iu.test(text)
@@ -60,6 +64,7 @@ function sameEntry(left: Entry, right: Entry): boolean {
     && left.status === right.status && equalTime(left.scheduledAt, right.scheduledAt)
     && sameSet(left.peopleIds, right.peopleIds) && sameSet(left.aliases, right.aliases)
     && sameSet(left.protectedTextFields, right.protectedTextFields)
+    && left.recurring?.seriesId === right.recurring?.seriesId && left.recurring?.originalStart === right.recurring?.originalStart
     && (!right.lastEditedAt || left.lastEditedAt === right.lastEditedAt);
 }
 
@@ -83,10 +88,17 @@ function withChange(mutation: Extract<Mutation, { kind: 'change' }>): Entry {
   return { ...mutation.before, ...mutation.changes };
 }
 
+function mutationStorage(mutation?: Mutation): Entry['storageLabel'] {
+  if (mutation?.kind === 'change') return mutation.before.storageLabel;
+  if (mutation?.input.destination?.startsWith('brain')) return 'brAIn';
+  if (mutation?.input.destination?.startsWith('google:')) return mutation.input.kind === 'task' ? 'Google Tasks' : 'Google Calendar';
+}
+
 function withResult(action: JournalAction, index: number, result: MutationResult): ActionData {
   const results = [...action.results];
   results[index] = result;
   return { approval: action.approval, confirmBy: action.confirmBy, mutations: action.mutations, results,
+    ...(action.replyLanguage ? { replyLanguage: action.replyLanguage } : {}),
     ...(action.requestReceivedAt ? { requestReceivedAt: action.requestReceivedAt } : {}) };
 }
 
@@ -148,6 +160,15 @@ export class BrainAgent {
     if (claimed?.sameRequest) return asReply(claimed.question);
     const pending = invite ? undefined : claimed;
     if (moveTime && !followup) return this.#clarify(actionEvent, messages.meetingReferenceNeeded, messages, pending);
+    const replace = !invite && !directPlan && event.input.kind === 'text' && account.workspace.findTaskReference
+      ? taskReplacement(event.input.text) : null;
+    if (replace) return this.#replaceTask(replace, actionEvent, account, messages, pending);
+    const taskGroup = !invite && !directPlan && event.input.kind === 'text' && account.workspace.findExact
+      ? parseRecentTaskGroup(event.input.text, event.receivedAt, account.timezone) : null;
+    if (taskGroup) return this.#taskGroup(taskGroup, actionEvent, account, messages, context?.conversation ?? [], pending);
+    const namedTasks = !invite && !directPlan && event.input.kind === 'text' && account.workspace.findExactTasks
+      ? parseNamedTaskGroup(event.input.text, event.receivedAt, account.timezone) : null;
+    if (namedTasks) return this.#namedTaskGroup(namedTasks, actionEvent, account, messages, pending);
     if (!directPlan && account.allowModel && !await account.allowModel()) {
       if (claimed) await this.clarifications?.release?.(actionEvent);
       return asReply(messages.rateLimited);
@@ -158,7 +179,10 @@ export class BrainAgent {
     const explicitAction = content.kind === 'text'
       ? mutationKinds.find((kind) => explicitMutationTitle(content.text, kind) !== null) : undefined;
     if (account.allowModel) input.allowFallback = account.allowModel;
-    if (account.workspace.findExact) input.exactLookup = true;
+    if (account.workspace.findExact) {
+      input.exactLookup = true;
+      input.compoundWrites = !invite;
+    }
     if (account.prepareCreate) input.noteCapture = true;
     let heardText: string | undefined;
     if (context) {
@@ -193,7 +217,7 @@ export class BrainAgent {
     if (pending) input.earlierTurn = { content: await this.#content(pending.input, loadVoice),
       question: pending.question, receivedAt: pending.receivedAt };
     let plan = directPlan ?? await this.planner.plan(input);
-    if (explicitAction && plan.kind !== explicitAction && plan.kind !== 'clarify') {
+    if (explicitAction && plan.kind !== explicitAction && plan.kind !== 'clarify' && plan.kind !== 'compound') {
       return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
     }
     if (forwardedMeetingText) {
@@ -205,6 +229,21 @@ export class BrainAgent {
         ...(timeEvidence ? { timeEvidence } : {}) } };
     }
     if (plan.kind === 'clarify') return this.#clarify(actionEvent, plan.question, messages, pending);
+    const authoredText = content.kind === 'text' ? content.text : heardText;
+    if (plan.kind === 'compound') {
+      if (!input.compoundWrites || !authoredText || !supportsCompound(plan.steps, authoredText)) {
+        return this.#clarify(actionEvent, messages.compoundNeeded, messages, pending);
+      }
+      return this.#compound(plan, actionEvent, account, messages, pending);
+    }
+    if (input.compoundWrites && !account.directPlan && authoredText && isMixedScheduleRequest(authoredText)
+      && (plan.kind !== 'batch' || !supportsCreateBatch(plan, authoredText))) {
+      return this.#clarify(actionEvent, messages.compoundNeeded, messages, pending);
+    }
+    // A transcribed task replacement takes the same private route as a typed request.
+    const spokenReplacement = content.kind === 'audio' && heardText && account.workspace.findTaskReference
+      ? taskReplacement(heardText) : null;
+    if (spokenReplacement) return this.#replaceTask(spokenReplacement, actionEvent, account, messages, pending);
     if (plan.kind === 'answer') {
       const sources = plan.sourceIds.map((id) => memory.get(id));
       if (sources.some((entry) => !entry)) return this.#clarify(actionEvent, messages.noRecords, messages, pending);
@@ -248,16 +287,10 @@ export class BrainAgent {
       }));
       if (unsupported) return this.#clarify(actionEvent, messages.meetingTimeNeeded(unsupported.title), messages, pending);
     }
-    const mutations = await this.#mutations(plan, account, now, memory, content.kind === 'text' ? content.text : heardText,
+    const mutations = await this.#mutations(plan, account, now, memory, authoredText,
       followup?.before);
     if (typeof mutations === 'string') return asReply(mutations);
     if (!Array.isArray(mutations)) return this.#clarify(actionEvent, mutations.question, messages, pending);
-    const decision = decideWrite({
-      subscriptionActive: true, senderAuthorized: true, origin: event.provenance, intent: 'clear-user-command',
-      validatedFieldsAndTarget: true, recordCount: mutations.length,
-      operation: plan.kind === 'batch' ? 'create' : plan.kind === 'edit' ? 'update' : plan.kind,
-    });
-    if (decision !== 'execute' && decision !== 'confirm') return asReply(messages.instructionNeeded);
     if (account.prepareCreate) {
       for (const mutation of mutations) {
         if (mutation.kind === 'create') {
@@ -268,14 +301,125 @@ export class BrainAgent {
         }
       }
     }
-    const action = await this.journal.prepare(actionEvent, {
-      approval: decision === 'confirm' || plan.kind === 'batch' || account.requireApproval ? 'pending' : 'accepted',
+    return this.#acceptMutations(actionEvent, account, mutations, plan.kind === 'batch' ? 'create' : plan.kind === 'edit' ? 'update' : plan.kind,
+      plan.kind === 'batch' || mutations.some((item) => item.kind === 'change' && Boolean(item.before.recurring)));
+  }
+
+  async #acceptMutations(event: ChannelEvent, account: AgentAccount, mutations: Mutation[],
+    operation: Parameters<typeof decideWrite>[0]['operation'], forceConfirmation = false): Promise<AgentReply> {
+    const decision = decideWrite({
+      subscriptionActive: true, senderAuthorized: true, origin: event.provenance, intent: 'clear-user-command',
+      validatedFieldsAndTarget: true, recordCount: mutations.length, operation,
+    });
+    if (decision !== 'execute' && decision !== 'confirm') return asReply(agentMessages(account.language).instructionNeeded);
+    const action = await this.journal.prepare(event, {
+      approval: decision === 'confirm' || forceConfirmation || account.requireApproval ? 'pending' : 'accepted',
       confirmBy: this.clock() + 10 * 60_000,
+      ...(account.language ? { replyLanguage: account.language } : {}),
       ...(account.workspace.findExact ? { requestReceivedAt: event.receivedAt } : {}),
       mutations,
       results: mutations.map(() => ({ stage: 'prepared' })),
     });
     return this.#run(action, account);
+  }
+
+  async #replaceTask(replace: NonNullable<ReturnType<typeof taskReplacement>>, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
+    if (replace === 'clarify') return this.#clarify(event, messages.replacementNeeded, messages, pending);
+    const matches = await account.workspace.findTaskReference!(replace.reference).catch((error: unknown) => {
+      if (error instanceof NotionWorkspaceError && error.code === 'conflict') return [];
+      throw error;
+    });
+    const [before] = matches;
+    if (!before || matches.length !== 1 || before.kind !== 'task' || before.storageLabel !== 'Google Tasks'
+      || before.status !== 'open' || !before.lastEditedAt) {
+      return this.#clarify(event, messages.replacementNeeded, messages, pending);
+    }
+    if (normalizeName(before.title) === normalizeName(replace.title)) return asReply(messages.editUnchanged);
+    return this.#acceptMutations(event, account, [{
+      kind: 'change', before, changes: { title: replace.title, body: null, scheduledAt: null },
+    }], 'update', true);
+  }
+
+  async #taskGroup(request: RecentTaskGroupRequest, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages, conversation: ConversationTurn[], pending?: PendingQuestion | null): Promise<AgentReply> {
+    const latest = (await this.journal.recent?.(event))?.[0];
+    const turns = conversation.filter((turn) => turn.role === 'user');
+    const previous = turns.at(-1);
+    const unique = previous && turns.filter((turn) => turn.receivedAt === previous.receivedAt).length === 1;
+    const targets = unique ? recentTaskGroupTargets(request, latest, previous, event.receivedAt) : null;
+    if (!targets || (request.kind === 'move' && !request.scheduledAt)) {
+      return this.#clarify(event, messages.taskGroupNeeded, messages, pending);
+    }
+    const currents = await Promise.all(targets.map((target) => account.workspace.get('task', target.id)));
+    const verified: Entry[] = [];
+    for (const [index, target] of targets.entries()) {
+      const current = currents[index];
+      if (!current || !sameEntry(current, target)) return this.#clarify(event, messages.taskGroupNeeded, messages, pending);
+      verified.push(current);
+    }
+    return this.#writeTaskGroup(verified, request.kind === 'move' ? request.scheduledAt ?? undefined : undefined, event, account, messages);
+  }
+
+  async #namedTaskGroup(group: NamedTaskGroup | 'clarify', event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
+    if (group === 'clarify') return this.#clarify(event, messages.taskGroupNeeded, messages, pending);
+    const candidates = await account.workspace.findExactTasks!(group.titles).catch((error: unknown) => {
+      if (error instanceof NotionWorkspaceError && error.code === 'conflict') return [];
+      throw error;
+    });
+    const normalize = (name: string) => normalizeName(name).replaceAll('ё', 'е').replace(/\s+/gu, ' ');
+    const targets: Entry[] = [];
+    for (const title of group.titles) {
+      const matches = candidates.filter((entry) => normalize(entry.title) === normalize(title) && entry.status === 'open');
+      const target = matches[0];
+      if (!target || matches.length !== 1 || target.kind !== 'task' || target.storageLabel !== 'Google Tasks' || !target.lastEditedAt) {
+        return this.#clarify(event, messages.taskGroupNeeded, messages, pending);
+      }
+      targets.push(target);
+    }
+    return this.#writeTaskGroup(targets, group.scheduledAt, event, account, messages);
+  }
+
+  async #writeTaskGroup(targets: Entry[], scheduledAt: string | undefined, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages): Promise<AgentReply> {
+    const changes: EntryChanges = scheduledAt ? { scheduledAt } : { status: 'done' };
+    const mutations: Mutation[] = targets.filter((target) => !scheduledAt || !equalTime(target.scheduledAt, scheduledAt))
+      .map((before) => ({ kind: 'change', before, changes }));
+    if (!mutations.length) return asReply(messages.timeUnchanged);
+    return this.#acceptMutations(event, account, mutations, 'update', true);
+  }
+
+  async #compound(plan: Extract<Plan, { kind: 'compound' }>, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
+    const mutations: Mutation[] = [];
+    const changed = new Set<string>();
+    const now = event.receivedAt;
+    for (const { quote, operation } of plan.steps) {
+      const timing = operation.kind === 'create' && operation.entry.kind === 'meeting' ? operation.entry
+        : operation.kind === 'update' && operation.recordKind === 'meeting' ? operation : undefined;
+      if (timing && (!hasSupportedMeetingTime({ scheduledAt: timing.scheduledAt, evidence: timing.timeEvidence,
+        timezone: account.timezone, now, currentText: quote })
+        || !matchesExplicitDestinationDay(quote, timing.scheduledAt!, now, account.timezone))) {
+        return this.#clarify(event, messages.meetingTimeNeeded(timing.title), messages, pending);
+      }
+      const result = await this.#mutations(operation, account, now, new Map(), quote, undefined, true);
+      if (!Array.isArray(result) || result.length !== 1) {
+        const question = typeof result === 'string' ? messages.compoundNeeded : !Array.isArray(result) ? result.question : messages.compoundNeeded;
+        return this.#clarify(event, question, messages, pending);
+      }
+      const mutation = result[0]!;
+      if (mutation.kind === 'change') {
+        if (changed.has(mutation.before.id)) return this.#clarify(event, messages.compoundNeeded, messages, pending);
+        changed.add(mutation.before.id);
+      } else if (account.prepareCreate) {
+        const prepared = await account.prepareCreate(mutation.input, { content: { kind: 'text', text: quote }, receivedAt: now, single: true });
+        if ('question' in prepared) return this.#clarify(event, prepared.question, messages, pending);
+        mutation.input = prepared;
+      }
+      mutations.push(mutation);
+    }
+    return this.#acceptMutations(event, account, mutations, 'update', true);
   }
 
   async #clarify(event: ChannelEvent, question: string, messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
@@ -290,8 +434,9 @@ export class BrainAgent {
     return { kind: 'audio', ...audio };
   }
 
-  async #mutations(plan: Exclude<Plan, { kind: 'query' | 'clarify' | 'notification-preference' | 'answer' }>, account: AgentAccount,
-    now: string, memory: Map<string, Entry>, directText?: string, recentMeeting?: Entry): Promise<Mutation[] | string | Question> {
+  async #mutations(plan: SingleWritePlan | Extract<Plan, { kind: 'batch' }>, account: AgentAccount,
+    now: string, memory: Map<string, Entry>, directText?: string, recentMeeting?: Entry, exactCompound = false):
+    Promise<Mutation[] | string | Question> {
     const { workspace } = account;
     const messages = agentMessages(account.language);
     if (plan.kind === 'create' || plan.kind === 'batch') {
@@ -368,11 +513,21 @@ export class BrainAgent {
 
     const personName = account.supportsPeople && plan.kind === 'update' && plan.recordKind === 'meeting'
       ? plan.personName : undefined;
+    const occurrenceDay = plan.kind === 'update' && plan.recordKind === 'meeting' && directText && workspace.findOccurrence
+      ? occurrenceSourceDay(directText, now, account.timezone) : null;
+    if ((plan.kind === 'update' && plan.occurrenceDay && plan.occurrenceDay !== occurrenceDay)
+      || (plan.recordKind === 'meeting' && directText && asksSeriesChange(directText))) {
+      return { question: messages.occurrenceNeeded };
+    }
     let matches: Entry[];
     try {
       let candidates: Entry[] | undefined;
-      const authoredTitle = directText && explicitMutationTitle(directText, plan.kind);
-      if (authoredTitle) {
+      const authoredTitle = !exactCompound && directText && explicitMutationTitle(directText, plan.kind);
+      if (occurrenceDay && workspace.findOccurrence && directText) {
+        if ((authoredTitle && normalizeName(authoredTitle) !== normalizeName(plan.title))
+          || !mentionsExactTitle(plan.title, directText)) return { question: messages.occurrenceNeeded };
+        candidates = await workspace.findOccurrence(plan.title, occurrenceDay);
+      } else if (authoredTitle) {
         const authoredKind = explicitMutationRecordKind(directText, plan.kind);
         if ((authoredKind && plan.recordKind !== authoredKind) || normalizeName(plan.title) !== normalizeName(authoredTitle)) {
           return { question: messages.recordMissing(authoredTitle) };
@@ -407,11 +562,21 @@ export class BrainAgent {
     if (matches.length > 1) {
       return { question: messages.ambiguousRecord(plan.title) };
     }
+    if (before.recurring && (plan.kind !== 'update' || !occurrenceDay || !directText
+      || !hasSupportedMeetingTime({ scheduledAt: plan.scheduledAt, evidence: plan.timeEvidence,
+        timezone: account.timezone, now, currentText: directText })
+      || !matchesExplicitDestinationDay(directText, plan.scheduledAt, now, account.timezone))) {
+      return { question: messages.occurrenceNeeded };
+    }
     if (plan.kind === 'update') {
       if (plan.recordKind === 'meeting' && Date.parse(plan.scheduledAt) < Date.parse(now)) {
         return { question: messages.pastMeeting };
       }
-      const scheduledAt = workspace.normalizeScheduledAt?.(before, plan.scheduledAt) ?? plan.scheduledAt;
+      const due = plan.recordKind === 'task' && before.storageLabel === 'Google Tasks' && directText
+        ? requestedTaskMoveDay(directText, now, account.timezone) : null;
+      if (due?.kind === 'ambiguous') return { question: messages.taskGroupNeeded };
+      const scheduledAt = due?.kind === 'exact' ? due.day
+        : workspace.normalizeScheduledAt?.(before, plan.scheduledAt) ?? plan.scheduledAt;
       if (equalTime(before.scheduledAt, scheduledAt)) return messages.timeUnchanged;
       return [{ kind: 'change', before, changes: { scheduledAt } }];
     }
@@ -429,12 +594,14 @@ export class BrainAgent {
   }
 
   async #decision(event: ChannelEvent, account: AgentAccount): Promise<AgentReply> {
-    const messages = agentMessages(account.language);
+    let messages = agentMessages(account.language);
     const match = event.input.kind === 'decision' ? decisionPattern.exec(event.input.data) : null;
     const token = match?.[2];
     if (!match || !token || event.provenance !== 'direct') return asReply(messages.buttonExpired);
     const action = await this.journal.get(event, token);
     if (!action) return asReply(messages.buttonExpired);
+    account = { ...account, language: account.language ?? action.replyLanguage };
+    messages = agentMessages(account.language);
     const intent = match[1];
     if (intent === 'u' && match[3] !== undefined) return this.#undo(action, Number(match[3]), account);
     if (intent === 'u' || match[3] !== undefined) return asReply(messages.buttonExpired);
@@ -495,9 +662,9 @@ export class BrainAgent {
       const mutation = action.mutations[index];
       const title = mutation?.kind === 'create' ? mutation.input.title : mutation?.before.title ?? '';
       if (result.stage === 'undone') return messages.undone(title);
-      if (result.stage === 'conflict') return messages.recordChanged(title);
-      if (result.stage === 'rejected') return messages.rejected(title);
-      if (result.stage !== 'applied' || !result.after) return messages.unverified(title);
+      if (result.stage === 'conflict') return messages.recordChanged(title, mutationStorage(mutation));
+      if (result.stage === 'rejected') return messages.rejected(title, mutationStorage(mutation));
+      if (result.stage !== 'applied' || !result.after) return messages.unverified(title, mutationStorage(mutation));
       if (!result.after.undoUnavailable) {
         buttons.push({ text: action.results.length === 1 ? messages.undoButton : messages.undoItemButton(index + 1), data: `u:${action.id}:${index}` });
       }

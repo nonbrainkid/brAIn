@@ -119,8 +119,8 @@ test('a known undo conflict stays retryable while an unknown outcome waits for v
   const ambiguous = fixture(createMeeting, {});
   await ambiguous.receive();
   ambiguous.archiveError(new NotionWorkspaceError('unknown'));
-  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Undo result is unverified. Check Notion before trying again.');
+  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Отмена не подтверждена. Проверьте запись в Notion перед повтором.');
   assert.equal(ambiguous.stage(), 'undoing');
-  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Undo result is unverified. Check Notion before trying again.');
+  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Отмена не подтверждена. Проверьте запись в Notion перед повтором.');
   assert.equal(ambiguous.archiveCalls(), 1);
 });

@@ -103,6 +103,86 @@ test('Calendar preserves concurrency control and declines shared or changed cale
   assert.equal(writes, 1);
 });
 
+const occurrenceId = 'series1_20261120T100000Z';
+const occurrence = { seriesId: 'series1', originalStart: start };
+const seriesInstance = {
+  ...baseEvent, id: occurrenceId, recurringEventId: occurrence.seriesId,
+  originalStartTime: { dateTime: start },
+  start: { dateTime: start, timeZone: 'Asia/Almaty' },
+  end: { dateTime: end, timeZone: 'Asia/Almaty' },
+};
+
+test('Calendar moves and restores exactly one owned recurring occurrence using fresh ETags', async () => {
+  const movedStart = '2026-11-21T12:00:00+05:00';
+  const movedEnd = '2026-11-21T13:00:00+05:00';
+  let current = seriesInstance;
+  const writes: Array<{ etag: string | null; body: unknown }> = [];
+  const api = new GoogleApi({
+    accessToken: async () => 'demo',
+    request: async (input, init) => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, `/calendar/v3/calendars/primary/events/${occurrenceId}`);
+      if (!init?.method) return Response.json(current);
+      assert.equal(init.method, 'PATCH');
+      assert.equal(url.searchParams.get('sendUpdates'), 'none');
+      const body = JSON.parse(String(init.body));
+      writes.push({ etag: new Headers(init.headers).get('if-match'), body });
+      current = { ...current, ...body, etag: `"version${writes.length + 1}"` };
+      return Response.json(current);
+    },
+  });
+  const before = await api.getEvent(occurrenceId);
+  assert.deepEqual(before?.recurring, occurrence);
+  const moved = await api.updateEvent(occurrenceId, { start: movedStart, end: movedEnd }, before?.etag, before?.recurring);
+  assert.deepEqual([moved.start, moved.end, moved.recurring], [movedStart, movedEnd, occurrence]);
+  const after = await api.updateEvent(occurrenceId, { start, end }, moved.etag, moved.recurring);
+  assert.deepEqual([after.start, after.end, after.recurring], [start, end, occurrence]);
+  assert.deepEqual(writes.map(({ etag, body }) => [etag, body]), [
+    ['"version1"', { start: { dateTime: movedStart, timeZone: 'Asia/Almaty' }, end: { dateTime: movedEnd, timeZone: 'Asia/Almaty' } }],
+    ['"version2"', { start: { dateTime: start, timeZone: 'Asia/Almaty' }, end: { dateTime: end, timeZone: 'Asia/Almaty' } }],
+  ]);
+});
+
+test('Calendar refuses unscoped, stale, unsupported and shared recurring mutations before dispatch', async () => {
+  let current: object = seriesInstance;
+  const api = new GoogleApi({
+    accessToken: async () => 'demo',
+    request: async (_, init) => {
+      assert.equal(init?.method, undefined, 'refused mutation must issue no writes');
+      return Response.json(current);
+    },
+  });
+  const update = (etag?: string, target?: typeof occurrence, patch = { title: 'New title' }) => api.updateEvent(occurrenceId, patch, etag, target);
+  await assert.rejects(update(seriesInstance.etag), error('read-only', 403));
+  await assert.rejects(update(undefined, occurrence), error('read-only', 403));
+  await assert.rejects(update('"stale"', occurrence), error('stale', 412));
+  await assert.rejects(update(seriesInstance.etag, { ...occurrence, seriesId: 'other-series' }), error('stale', 412));
+  await assert.rejects(update(seriesInstance.etag, { ...occurrence, originalStart: end }), error('stale', 412));
+  await assert.rejects(api.updateEvent(occurrenceId, { status: 'cancelled' }, seriesInstance.etag, occurrence), error('read-only', 403));
+  await assert.rejects(api.updateEvent(occurrenceId, { timeZone: 'Europe/London' }, seriesInstance.etag, occurrence), error('read-only', 403));
+  await assert.rejects(api.deleteEvent(occurrenceId, seriesInstance.etag), error('read-only', 403));
+  for (const forbidden of [
+    { recurrence: ['RRULE:FREQ=WEEKLY'] }, { attendees: [{ self: false }] }, { organizer: undefined },
+    { organizer: { self: false } }, { locked: true }, { attendeesOmitted: true }, { originalStartTime: undefined },
+    { originalStartTime: { date: '2026-11-20' } }, { status: 'cancelled' },
+  ]) {
+    current = { ...seriesInstance, ...forbidden };
+    await assert.rejects(update(seriesInstance.etag, occurrence), error('read-only', 403));
+  }
+});
+
+test('Calendar occurrence selection and Tasks selection refuse truncated lists', async () => {
+  const api = new GoogleApi({
+    accessToken: async () => 'demo',
+    request: async (input) => new URL(String(input)).hostname === 'tasks.googleapis.com'
+      ? Response.json({ items: [{ id: 'task1', status: 'needsAction' }], nextPageToken: 'hidden-match' })
+      : Response.json({ items: [seriesInstance], nextPageToken: 'hidden-match' }),
+  });
+  await assert.rejects(api.listEvents({ timeMin: start, timeMax: end, limit: 1, requireComplete: true }), error('uncertain', 409));
+  await assert.rejects(api.listTasks(undefined, { limit: 1, requireComplete: true }), error('uncertain', 409));
+  assert.deepEqual((await api.listEvents({ timeMin: start, timeMax: end, limit: 1 }))[0]?.recurring, occurrence);
+});
+
 test('Google Tasks uses date-only due values, enforces task limits and allows completion', async () => {
   const stored = { id: 'task1', title: 'Study', status: 'needsAction', due: '2026-11-20T00:00:00.000Z', etag: '"version1"' };
   let calls = 0;

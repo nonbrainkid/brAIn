@@ -9,7 +9,7 @@ import { ClarificationStore } from './clarifications.js';
 import { ConversationMemory } from './conversation-memory.js';
 import { databasePool, inboxKey, modelRequestsPerMinute, requireEnv, telegramActiveUsers } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
-import { googleConnectionCommand, googleTaskListCommand } from './google-commands.js';
+import { googleConnectionCommand, googleTaskListCommand, recordGoogleTaskListRead } from './google-commands.js';
 import { configuredGoogleOnboarding } from './google-oauth.js';
 import { Inbox, type AcceptedReplyKind, type InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
@@ -143,20 +143,26 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     if (!await isActive()) throw new SubscriptionInactiveError();
   };
   const google = await googleOnboarding?.get(identity, checkAccess) ?? undefined;
+  const subject = privacySubject(key, 'telegram', telegramAccount, event.senderId);
+  const notionSettings = () => manualNotionErased ? null : notion.settings(identity);
   const taskReply = await googleTaskListCommand(event, google);
-  if (taskReply) return taskReply;
+  if (taskReply) {
+    const settings = await notionSettings();
+    await checkAccess();
+    await recordGoogleTaskListRead(conversations, event, subject, settings ? workspaceKey(settings.dataSourceIds) : 'personal');
+    return taskReply;
+  }
   const allowModel = async () => {
     await checkAccess();
     return usageLedger.allowAttempt(event, modelLimit);
   };
   const reportUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
     usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
-  const subject = privacySubject(key, 'telegram', telegramAccount, event.senderId);
   const vault: NoteVault = { store: secondBrain, subject };
   const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess,
     writer: noteWriter, allowModel, reportUsage });
   if (noteReply) return noteReply;
-  const settings = manualNotionErased ? null : await notion.settings(identity);
+  const settings = await notionSettings();
   const profile = await profiles.get(identity);
   if (settingsCommand?.kind === 'show') {
     const reminder = profile.reminderMinutes === undefined ? settings?.reminderMinutes : profile.reminderMinutes;

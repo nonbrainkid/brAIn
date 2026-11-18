@@ -5,6 +5,7 @@ import {
 import { GoogleApiError, type GoogleEvent, type GoogleTask, type GoogleWorkspace } from './google-api.js';
 import { boundNoteText, noteBodyHash, SecondBrainConflictError, type SecondBrain, type SecondBrainNote } from './second-brain.js';
 import { JobLeaseLostError } from './job-lease.js';
+import { matchingTaskTitles } from './task-reference.js';
 
 const day = 86_400_000;
 const dateAt = (instant: number) => new Date(instant).toISOString();
@@ -44,6 +45,7 @@ function eventEntry(binding: string, event: GoogleEvent): Entry {
     kind: 'meeting', id: `gcal:${binding}:${event.id}`, title: event.title, scheduledAt: event.start,
     body: event.description || null, status: event.status === 'cancelled' ? 'cancelled' : 'open',
     storageLabel: 'Google Calendar', lastEditedAt: event.etag, url: event.url,
+    ...(event.recurring ? { recurring: event.recurring } : {}),
     // Google can return a reduced tombstone after cancellation. Its restore path is the Calendar Trash.
     undoUnavailable: event.status === 'cancelled',
   };
@@ -107,6 +109,9 @@ async function syncLinkedDocument(google: GoogleWorkspace, note: SecondBrainNote
 
 export class AssistantWorkspace implements Workspace {
   readonly findExact?: NonNullable<Workspace['findExact']>;
+  readonly findOccurrence?: NonNullable<Workspace['findOccurrence']>;
+  readonly findTaskReference?: NonNullable<Workspace['findTaskReference']>;
+  readonly findExactTasks?: NonNullable<Workspace['findExactTasks']>;
   readonly findUpcomingMeetingsByPerson?: NonNullable<Workspace['findUpcomingMeetingsByPerson']>;
   private readonly notion?: Workspace;
   private readonly google?: GoogleWorkspace;
@@ -122,8 +127,23 @@ export class AssistantWorkspace implements Workspace {
     this.timezone = options.timezone;
     this.now = Date.parse(options.now);
     this.googleAiGrounding = options.googleAiGrounding === true;
-    if (this.google) this.findExact = async (kind, title, source) => mentionsExactTitle(title, source)
-      ? (await this.findByTitle(kind, title)).filter((entry) => entry.status === 'open') : [];
+    if (options.google) {
+      const google = options.google;
+      this.findExact = async (kind, title, source) => mentionsExactTitle(title, source)
+        ? kind === 'task' ? this.findExactTasks!([title])
+          : (await this.findByTitle(kind, title)).filter((entry) => entry.status === 'open')
+        : [];
+      this.findOccurrence = (title, localDay) => this.findDatedMeetings(google, title, localDay);
+      const openTasks = async () => (await googleCall(() => google.listTasks(undefined, { limit: 100, requireComplete: true })))
+        .filter((task) => task.status === 'needsAction');
+      this.findTaskReference = async (reference) => matchingTaskTitles(reference, await openTasks()).map((task) => taskEntry(google.binding, task));
+      this.findExactTasks = async (titles) => {
+        const names = new Set(titles.map(titleKey));
+        const [tasks, legacy] = await Promise.all([openTasks(), Promise.all(titles.map((title) => this.notion?.findByTitle('task', title) ?? []))]);
+        return [...tasks.filter((task) => names.has(titleKey(task.title))).map((task) => taskEntry(google.binding, task)),
+          ...legacy.flat().filter((entry) => entry.status === 'open' && names.has(titleKey(entry.title)))];
+      };
+    }
     if (this.notion?.findUpcomingMeetingsByPerson) {
       this.findUpcomingMeetingsByPerson = this.notion.findUpcomingMeetingsByPerson.bind(this.notion);
     }
@@ -161,6 +181,22 @@ export class AssistantWorkspace implements Workspace {
       this.google && viaGoogle(kind) ? this.googleMemory(this.google, { query: title, kinds: [kind] }) : [],
     ]);
     return [...legacy, ...remote].filter((entry) => titleKey(entry.title) === titleKey(title));
+  }
+
+  private async findDatedMeetings(google: GoogleWorkspace, title: string, localDay: string): Promise<Entry[]> {
+    const midnight = Date.parse(`${localDay}T00:00:00Z`);
+    if (!Number.isFinite(midnight) || dateAt(midnight).slice(0, 10) !== localDay) return [];
+    // A wider UTC window covers the entire local day even on offset changes.
+    // Apply the same title and local-day comparisons to both providers.
+    const [events, notion] = await Promise.all([
+      googleCall(() => google.listEvents({
+        timeMin: dateAt(midnight - day), timeMax: dateAt(midnight + 2 * day), limit: 100, requireComplete: true,
+      })),
+      this.notion?.findByTitle('meeting', title) ?? [],
+    ]);
+    const matches = [...events.map((event) => eventEntry(google.binding, event)), ...notion];
+    return matches.filter((entry) => entry.kind === 'meeting' && entry.status === 'open' && entry.scheduledAt
+      && titleKey(entry.title) === titleKey(title) && localDate(entry.scheduledAt, this.timezone) === localDay);
   }
 
   async findByAction(kind: RecordKind, actionId: string, input?: EntryInput): Promise<Entry | null> {
@@ -252,7 +288,7 @@ export class AssistantWorkspace implements Workspace {
       ...(changes.title !== undefined ? { title: changes.title } : {}),
       ...(changes.body !== undefined ? { description: changes.body ?? '' } : {}),
       ...(changes.status !== undefined ? { status: changes.status === 'cancelled' ? 'cancelled' : 'confirmed' } : {}),
-    }, entry.lastEditedAt));
+    }, entry.lastEditedAt, entry.recurring));
     return eventEntry(google.binding, event);
   }
 

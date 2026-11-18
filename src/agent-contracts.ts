@@ -66,14 +66,26 @@ export const notificationPreferenceSchema = z.discriminatedUnion('kind', [
 
 export type NotificationPreference = z.infer<typeof notificationPreferenceSchema>;
 
+const create = z.object({ kind: z.literal('create'), entry });
+const update = z.object({ kind: z.literal('update'), recordKind: z.enum(['meeting', 'task']), title, scheduledAt: date,
+  personName: title.optional(), targetId: targetId.optional(), occurrenceDay: z.iso.date().optional(),
+  timeEvidence: meetingTimeEvidenceSchema.optional(),
+}).refine((item) => item.recordKind === 'meeting' || (item.personName === undefined && item.occurrenceDay === undefined));
+const edit = z.strictObject({ kind: z.literal('edit'), recordKind: z.enum(['meeting', 'task']), title,
+  changes: meetingEdit, targetId: targetId.optional() });
+const cancel = z.object({ kind: z.literal('cancel'), recordKind: z.literal('meeting'), title, targetId: targetId.optional() });
+const complete = z.object({ kind: z.literal('complete'), recordKind: z.literal('task'), title, targetId: targetId.optional() });
+const singleWrite = z.discriminatedUnion('kind', [create, update, edit, cancel, complete]);
+export type SingleWritePlan = z.infer<typeof singleWrite>;
+export const maxCompoundOperations = 8;
+const compoundStep = z.strictObject({ quote: z.string().min(1).max(600), operation: singleWrite })
+  .refine(({ operation }) => operation.kind === 'create' || (operation.targetId === undefined
+    && (operation.kind !== 'update' || operation.personName === undefined)));
+
 const plan = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('create'), entry }),
+  create, update, edit, cancel, complete,
   z.object({ kind: z.literal('batch'), entries: z.array(entry).min(2).max(5) }),
-  z.object({ kind: z.literal('update'), recordKind: z.enum(['meeting', 'task']), title, scheduledAt: date, personName: title.optional(), targetId: targetId.optional() })
-    .refine((update) => update.recordKind === 'meeting' || update.personName === undefined),
-  z.strictObject({ kind: z.literal('edit'), recordKind: z.literal('meeting'), title, changes: meetingEdit, targetId: targetId.optional() }),
-  z.object({ kind: z.literal('cancel'), recordKind: z.literal('meeting'), title, targetId: targetId.optional() }),
-  z.object({ kind: z.literal('complete'), recordKind: z.literal('task'), title, targetId: targetId.optional() }),
+  z.strictObject({ kind: z.literal('compound'), steps: z.array(compoundStep).min(2).max(maxCompoundOperations) }),
   z.strictObject({ kind: z.literal('answer'), text: z.string().trim().min(1).max(1800), sourceIds: z.array(targetId).min(1).max(8) }),
   z.object({ kind: z.literal('query'), query }),
   z.strictObject({ kind: z.literal('notification-preference'), preference: notificationPreferenceSchema }),
@@ -102,6 +114,7 @@ export interface Entry extends EntryInput {
   storageLabel?: 'Google Calendar' | 'Google Tasks' | 'brAIn';
   undoUnavailable?: boolean;
   noteSyncPending?: boolean;
+  recurring?: { seriesId: string; originalStart: string };
 }
 
 export type EntryChanges = Partial<Pick<Entry, 'title' | 'body' | 'scheduledAt' | 'status'>>;
@@ -118,6 +131,7 @@ export interface PlannerInput {
   searchMemory?: (search: MemorySearch) => Promise<Entry[]>;
   reportTranscript?: (text: string) => Promise<void>;
   exactLookup?: boolean;
+  compoundWrites?: boolean;
   noteCapture?: boolean;
   allowFallback?: () => Promise<boolean>;
 }
@@ -144,6 +158,9 @@ export interface Workspace {
   findUpcomingMeetingsByPerson?(title: string, personName: string, after: string): Promise<Entry[]>;
   findByAction(kind: RecordKind, actionId: string, input?: EntryInput): Promise<Entry | null>;
   findExact?(kind: RecordKind, title: string, source: string): Promise<Entry[]>;
+  findOccurrence?(title: string, localDay: string): Promise<Entry[]>;
+  findTaskReference?(reference: string): Promise<Entry[]>;
+  findExactTasks?(titles: readonly string[]): Promise<Entry[]>;
   normalizeScheduledAt?(entry: Entry, scheduledAt: string): string;
   create(input: EntryInput, actionId: string): Promise<Entry>;
   get(kind: RecordKind, id: string): Promise<Entry | null>;

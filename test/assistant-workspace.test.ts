@@ -83,6 +83,77 @@ test('calendar creation and rescheduling use the same provider, preserve duratio
   assert.equal(restored.scheduledAt, event.start);
 });
 
+test('a dated occurrence lookup uses the current local start and preserves exact-title collisions', async () => {
+  const originalStart = '2026-11-18T22:15:00Z';
+  const currentStart = '2026-11-19T22:15:00Z';
+  const currentEnd = '2026-11-19T23:00:00Z';
+  const receipt = { seriesId: 'parent-series', originalStart };
+  let occurrence: GoogleEvent = { ...event, id: 'instance-moved', start: currentStart, end: currentEnd, recurring: receipt };
+  const otherOccurrence: GoogleEvent = { ...occurrence, id: 'instance-neighbour', start: '2026-11-20T23:30:00Z' };
+  const oneOff: GoogleEvent = { ...event, id: 'exact-one-off' };
+  let lists = 0;
+  const workspace = new AssistantWorkspace({ now, timezone, google: google({
+    async listEvents(options) {
+      lists++;
+      assert.deepEqual(options, {
+        timeMin: '2026-11-19T00:00:00.000Z', timeMax: '2026-11-22T00:00:00.000Z',
+        limit: 100, requireComplete: true,
+      });
+      return [occurrence, otherOccurrence, oneOff, { ...oneOff, id: 'cancelled', status: 'cancelled' },
+        { ...oneOff, id: 'inexact', title: `Старый ${oneOff.title}` }];
+    },
+    async getEvent(id) {
+      assert.equal(id, occurrence.id);
+      return occurrence;
+    },
+    async updateEvent(id, patch, etag, permit) {
+      assert.equal(id, occurrence.id);
+      assert.equal(etag, occurrence.etag);
+      assert.deepEqual(permit, receipt);
+      assert.deepEqual(patch, { start: '2026-11-21T14:00:00+05:00', end: '2026-11-21T09:45:00.000Z' });
+      occurrence = { ...occurrence, ...patch, etag: 'version-2' };
+      return occurrence;
+    },
+  }) });
+  assert.deepEqual(await workspace.findOccurrence!('синк с аленой', '2026-02-30'), []);
+  assert.equal(lists, 0);
+  const matches = await workspace.findOccurrence!('синк с аленой', day);
+  assert.deepEqual(matches.map((match) => [match.id, match.recurring]), [
+    [`gcal:${connection}:${occurrence.id}`, receipt], [`gcal:${connection}:${oneOff.id}`, undefined],
+  ]);
+  const moved = await workspace.update(matches[0]!, { scheduledAt: '2026-11-21T14:00:00+05:00' });
+  assert.equal(moved.scheduledAt, '2026-11-21T14:00:00+05:00');
+  assert.deepEqual(moved.recurring, receipt);
+  await assert.rejects(workspace.update(matches[0]!, { scheduledAt: '2026-11-22T14:00:00+05:00' }), isConflict);
+});
+
+test('a dated title lookup retains same-day matches across Calendar and bound Notion', async () => {
+  const legacy: Entry = { kind: 'meeting', id: 'notion-match', title: event.title, body: null, scheduledAt: event.start, status: 'open' };
+  let googleEvents: GoogleEvent[] = [event];
+  const workspace = new AssistantWorkspace({ now, timezone, google: google({ async listEvents() { return googleEvents; } }),
+    notion: notion({ async findByTitle(kind, title) {
+      assert.equal(kind, 'meeting');
+      assert.equal(title, legacy.title);
+      return [legacy, { ...legacy, id: 'past', scheduledAt: '2026-11-19T10:00:00+05:00' }, { ...legacy, id: 'no-date', scheduledAt: null }];
+    } }),
+  });
+  assert.deepEqual((await workspace.findOccurrence!(event.title, day)).map(({ id }) => id), [`gcal:${connection}:${event.id}`, legacy.id]);
+  googleEvents = [];
+  assert.deepEqual(await workspace.findOccurrence!(event.title, day), [legacy]);
+});
+
+test('the scoped Google Tasks reference finds a unique open title and never reads other providers', async () => {
+  const workspace = new AssistantWorkspace({ now, timezone, notion: notion(), google: google({
+    async listTasks(listId, options) {
+      assert.equal(listId, undefined);
+      assert.deepEqual(options, { limit: 100, requireComplete: true });
+      return [task, { ...task, id: 'completed-copy', status: 'completed' }, { ...task, id: 'similar', title: 'Send refund' }];
+    },
+  }) });
+  assert.deepEqual((await workspace.findTaskReference!('Send invoice')).map(({ id }) => id), [`gtask:${connection}:${task.id}`]);
+  assert.deepEqual(await workspace.findTaskReference!('Completely unrelated'), []);
+});
+
 test('task creation, completion and its inverse keep the due day across timezones', async () => {
   let current: GoogleTask = task;
   const workspace = new AssistantWorkspace({ now, timezone, notion: notion({ async query() { return []; } }), google: google({

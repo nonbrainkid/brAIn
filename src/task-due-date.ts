@@ -75,7 +75,7 @@ function parseCandidate(groups: Record<string, string | undefined>, today: strin
  * supplies a direct user utterance after identifying the task operation. Bare
  * names, quoted examples, and unsupported forms stay with the normal planner.
  */
-export function extractTaskDueDay(text: string, receivedAt: string, timezone: string): TaskDueDay {
+function extractDay(text: string, receivedAt: string, timezone: string, requireMarker: boolean): TaskDueDay {
   if (text.length > 64_000) return { kind: 'none' };
   const unquoted = text.replace(quoted, '\uFFFD');
   const label = dataLabel.exec(unquoted);
@@ -97,7 +97,7 @@ export function extractTaskDueDay(text: string, receivedAt: string, timezone: st
     const marker = dueMarker.exec(prefix);
     const followsMarked = marked.at(-1);
     const listed = followsMarked && listSeparator.test(source.slice(followsMarked.index + followsMarked[0].length, match.index));
-    if (listed || (marker !== null && !negative.test(prefix.slice(0, marker.index)))
+    if (!requireMarker || listed || (marker !== null && !negative.test(prefix.slice(0, marker.index)))
       || postDueMarker.test(source.slice(match.index + match[0].length))) marked.push(match);
   }
   if (!marked.length) return { kind: 'none' };
@@ -107,4 +107,12 @@ export function extractTaskDueDay(text: string, receivedAt: string, timezone: st
   const days = new Set(marked.map(match => parseCandidate(match.groups ?? {}, today)));
   const [day] = days;
   return days.size === 1 && day ? { kind: 'exact', day } : { kind: 'ambiguous' };
+}
+
+export function extractTaskDueDay(text: string, receivedAt: string, timezone: string): TaskDueDay {
+  return extractDay(text, receivedAt, timezone, true);
+}
+
+export function extractCalendarDay(text: string, receivedAt: string, timezone: string): TaskDueDay {
+  return extractDay(text, receivedAt, timezone, false);
 }

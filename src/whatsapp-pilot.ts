@@ -14,7 +14,7 @@ import { ConversationMemory } from './conversation-memory.js';
 import type { ChannelEvent, ChannelSender } from './channels.js';
 import { databasePool, inboxKey, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
-import { googleConnectionCommand, googleTaskListCommand } from './google-commands.js';
+import { googleConnectionCommand, googleTaskListCommand, recordGoogleTaskListRead } from './google-commands.js';
 import { configuredGoogleOnboarding } from './google-oauth.js';
 import { Inbox, type InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
@@ -30,8 +30,8 @@ import { makeWahaWebhook } from './waha-webhook.js';
 import { WhatsAppAgent, WhatsAppAgentError } from './whatsapp-agent.js';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const outgoingDecision = new RegExp('^([cd]):(' + uuid + ')$|^(u):(' + uuid + '):([0-4])$', 'u');
-const incomingDecision = new RegExp('^/(confirm|decline) (' + uuid + ')$|^/(undo) (' + uuid + '):([0-4])$', 'u');
+const outgoingDecision = new RegExp('^([cd]):(' + uuid + ')$|^(u):(' + uuid + '):([0-7])$', 'u');
+const incomingDecision = new RegExp('^/(confirm|decline) (' + uuid + ')$|^/(undo) (' + uuid + '):([0-7])$', 'u');
 const commands = { c: 'confirm', d: 'decline', u: 'undo' } as const;
 
 class WhatsAppPilotError extends Error {}
@@ -341,15 +341,19 @@ async function main(useWaha: boolean): Promise<void> {
           const googleReply = await googleConnectionCommand(event, { onboarding: googleOnboarding, isActive, checkLease: checkAccess });
           if (googleReply) return googleReply;
           const google = await googleOnboarding?.get({ provider: 'whatsapp', accountId, senderId: event.senderId }, checkAccess) ?? undefined;
+          const subject = privacySubject(key, 'whatsapp', accountId, event.senderId);
           const taskReply = await googleTaskListCommand(event, google);
-          if (taskReply) return taskReply;
+          if (taskReply) {
+            await checkAccess();
+            await recordGoogleTaskListRead(conversations, { ...event, accountId: binding }, subject);
+            return taskReply;
+          }
           const allowModel = async () => {
             await checkAccess();
             return usage.allowAttempt(event, modelLimit);
           };
           const reportUsage = (metrics: Parameters<UsageLedger['record']>[1]) =>
             usage.record(event, metrics).catch(() => console.error('Model usage recording failed'));
-          const subject = privacySubject(key, 'whatsapp', accountId, event.senderId);
           const vault: NoteVault = { store: secondBrain, subject };
           const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess,
             writer: noteWriter, allowModel, reportUsage });

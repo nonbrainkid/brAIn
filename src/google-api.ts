@@ -40,6 +40,7 @@ const rawEvent = z.object({
   status: z.string().optional(),
   recurrence: z.array(z.string()).optional(),
   recurringEventId: z.string().optional(),
+  originalStartTime: eventEndpoint.optional(),
   eventType: z.string().optional(),
   extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).optional(),
 });
@@ -71,6 +72,11 @@ type EventData = z.infer<typeof rawEvent>;
 type TaskData = z.infer<typeof rawTask>;
 type DocumentData = z.infer<typeof rawDocument>;
 
+export interface GoogleEventOccurrence {
+  seriesId: string;
+  originalStart: string;
+}
+
 export interface GoogleEvent {
   id: string;
   title: string;
@@ -81,6 +87,7 @@ export interface GoogleEvent {
   url?: string;
   etag?: string;
   status?: 'confirmed' | 'cancelled' | 'tentative';
+  recurring?: GoogleEventOccurrence;
 }
 export interface GoogleTask {
   id: string;
@@ -100,8 +107,8 @@ export type GoogleEventPatch = Partial<GoogleEventInput> & { status?: 'confirmed
 export interface GoogleTaskInput { title: string; notes?: string | null; due?: string | null }
 export interface GoogleNoteInput { title: string; body: string }
 
-export interface EventListing { timeMin: string; timeMax: string; query?: string; limit?: number }
-export interface TaskListing { limit?: number; showCompleted?: boolean }
+export interface EventListing { timeMin: string; timeMax: string; query?: string; limit?: number; requireComplete?: boolean }
+export interface TaskListing { limit?: number; showCompleted?: boolean; requireComplete?: boolean }
 export interface NoteListing { query?: string; limit?: number }
 
 export interface GoogleWorkspace {
@@ -110,7 +117,7 @@ export interface GoogleWorkspace {
   createEvent(input: GoogleEventInput, operationId?: string): Promise<GoogleEvent>;
   getEvent(id: string): Promise<GoogleEvent | null>;
   findEventByOperation(operationId: string): Promise<GoogleEvent | null>;
-  updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string): Promise<GoogleEvent>;
+  updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string, occurrence?: GoogleEventOccurrence): Promise<GoogleEvent>;
   deleteEvent(id: string, expectedEtag?: string): Promise<void>;
   listTaskLists(limit?: number): Promise<GoogleTaskList[]>;
   listTasks(listId?: string, options?: TaskListing): Promise<GoogleTask[]>;
@@ -177,15 +184,29 @@ function eventEndpointWrite(value: string, timeZone?: string): object {
   return { dateTime: validated(timestamp, value), ...(timeZone ? { timeZone: validated(timezone, timeZone) } : {}) };
 }
 
+function eventOccurrence(event: EventData): GoogleEventOccurrence | undefined {
+  const originalStart = event.originalStartTime?.dateTime ?? event.originalStartTime?.date;
+  return event.recurringEventId && originalStart ? { seriesId: event.recurringEventId, originalStart } : undefined;
+}
+
+function sameOccurrence(left: GoogleEventOccurrence | undefined, right: GoogleEventOccurrence): boolean {
+  if (!left || left.seriesId !== right.seriesId) return false;
+  if (left.originalStart === right.originalStart) return true;
+  return timestamp.safeParse(left.originalStart).success && timestamp.safeParse(right.originalStart).success
+    && Date.parse(left.originalStart) === Date.parse(right.originalStart);
+}
+
 function asEvent(event: EventData): GoogleEvent {
   const start = event.start?.dateTime ?? event.start?.date;
   const end = event.end?.dateTime ?? event.end?.date;
   if (!start || !end) throw new GoogleApiError(502);
+  const recurring = eventOccurrence(event);
   return {
     id: event.id, title: event.summary ?? '', start, end, timeZone: event.start?.timeZone,
     status: z.enum(['confirmed', 'cancelled', 'tentative']).safeParse(event.status).data,
     description: event.description, etag: event.etag, url: safeGoogleLink(event.htmlLink, 'calendar.google.com')
       ?? safeGoogleLink(event.htmlLink, 'www.google.com'),
+    ...(recurring ? { recurring } : {}),
   };
 }
 
@@ -239,7 +260,7 @@ export class GoogleApi implements GoogleWorkspace {
     const records = await this.#list(calendar, 'items', rawEvent, limitFor(options.limit), 'maxResults', {
       timeMin, timeMax, orderBy: 'startTime', singleEvents: 'true', showDeleted: 'false',
       ...(options.query ? { q: validated(z.string().max(300), options.query) } : {}),
-    });
+    }, options.requireComplete);
     return records.filter((event) => event.status !== 'cancelled').map(asEvent);
   }
 
@@ -277,14 +298,17 @@ export class GoogleApi implements GoogleWorkspace {
     return event && event.status !== 'cancelled' && event.extendedProperties?.private?.brAInOperation === id ? asEvent(event) : null;
   }
 
-  async updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string): Promise<GoogleEvent> {
+  async updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string, occurrence?: GoogleEventOccurrence): Promise<GoogleEvent> {
     const previous = await this.#readEvent(id);
     if (!previous || (previous.status === 'cancelled' && (!previous.start || !previous.end))) throw new GoogleApiError(404);
-    this.#eventWritable(previous);
+    if (previous.id !== id) throw new GoogleApiError(412, 'stale');
+    this.#eventWritable(previous, occurrence);
     checkVersion(expectedEtag, previous.etag);
     const current = asEvent(previous);
     const start = patch.start ?? current.start;
     const end = patch.end ?? current.end;
+    if (occurrence && (!expectedEtag || patch.status !== undefined || patch.timeZone !== undefined
+      || !timestamp.safeParse(start).success || !timestamp.safeParse(end).success)) throw new GoogleApiError(403, 'read-only');
     this.#validateInterval(start, end);
     const body = {
       ...(patch.title === undefined ? {} : { summary: validated(briefTitle, patch.title) }),
@@ -296,6 +320,10 @@ export class GoogleApi implements GoogleWorkspace {
     if (!Object.keys(body).length) return current;
     const updated = await this.#json(withQuery(`${calendar}/${encodedId(id)}`, { sendUpdates: 'none' }), rawEvent,
       this.#write('PATCH', body, previous.etag));
+    if (occurrence && (updated.id !== id || !updated.etag || updated.status === 'cancelled'
+      || !sameOccurrence(eventOccurrence(updated), occurrence))) {
+      throw new GoogleApiError(502, 'uncertain');
+    }
     if (updated.status === 'cancelled' && (!updated.start || !updated.end)) return { ...current, status: 'cancelled', etag: updated.etag };
     return asEvent(updated);
   }
@@ -315,7 +343,7 @@ export class GoogleApi implements GoogleWorkspace {
   async listTasks(listId = '@default', options: TaskListing = {}): Promise<GoogleTask[]> {
     const records = await this.#list(taskUrl(listId), 'items', rawTask, limitFor(options.limit), 'maxResults', {
       showCompleted: options.showCompleted ? 'true' : 'false', showHidden: options.showCompleted ? 'true' : 'false', showDeleted: 'false',
-    });
+    }, options.requireComplete);
     return records.filter((task) => !task.deleted).map((task) => asTask(task, listId));
   }
 
@@ -459,12 +487,17 @@ export class GoogleApi implements GoogleWorkspace {
     if (allDay !== date.safeParse(end).success || Date.parse(start) >= Date.parse(end)) invalid();
   }
 
-  #eventWritable(event: EventData): void {
+  #eventWritable(event: EventData, occurrence?: GoogleEventOccurrence): void {
     if (event.locked || (event.organizer && !event.organizer.self) || event.attendeesOmitted
-      || event.attendees?.some((person) => !person.self) || event.recurrence?.length || event.recurringEventId
+      || event.attendees?.some((person) => !person.self) || event.recurrence?.length
       || (event.eventType !== undefined && event.eventType !== 'default')) {
       throw new GoogleApiError(403, 'read-only');
     }
+    if (event.recurringEventId !== undefined || event.originalStartTime !== undefined) {
+      if (!occurrence || !event.organizer?.self || !event.start?.dateTime || !event.end?.dateTime
+        || !event.originalStartTime?.dateTime || event.status === 'cancelled') throw new GoogleApiError(403, 'read-only');
+    }
+    if (occurrence && !sameOccurrence(eventOccurrence(event), occurrence)) throw new GoogleApiError(412, 'stale');
   }
 
   #isNote(file: z.infer<typeof rawFile>): boolean {
@@ -511,7 +544,7 @@ export class GoogleApi implements GoogleWorkspace {
   }
 
   async #list<T>(url: string, itemsKey: 'items' | 'files', schema: z.ZodType<T>, limit: number, sizeKey: string,
-    query: Record<string, string> = {}): Promise<T[]> {
+    query: Record<string, string> = {}, requireComplete = false): Promise<T[]> {
     const items: T[] = [];
     let pageToken: string | undefined;
     const recordList = z.array(schema).optional();
@@ -521,9 +554,11 @@ export class GoogleApi implements GoogleWorkspace {
         ...query, [sizeKey]: String(limit - items.length), ...(pageToken ? { pageToken } : {}),
       }), responseSchema);
       items.push(...(result[itemsKey] ?? []));
-      if (!result.nextPageToken || result.nextPageToken === pageToken) break;
+      const repeatsPage = result.nextPageToken === pageToken;
       pageToken = result.nextPageToken;
+      if (!pageToken || repeatsPage) break;
     }
+    if (requireComplete && (pageToken || items.length > limit)) throw new GoogleApiError(409, 'uncertain');
     return items.slice(0, limit);
   }
 

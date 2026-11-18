@@ -18,6 +18,7 @@ function choices(...values: string[]) {
 const text = { type: 'string' };
 const timestamp = { ...text, description: 'ISO 8601 timestamp including an explicit timezone offset' };
 const recordKind = choices('meeting', 'task', 'note', 'person');
+const currentClock = objectSchema({ source: choices('current'), quote: { ...text, minLength: 1, maxLength: 220 } });
 const entry = objectSchema({
   kind: recordKind,
   title: text,
@@ -58,6 +59,32 @@ export const plannerResponseSchema = {
     objectSchema({ kind: choices('clarify'), question: text }),
   ],
 };
+
+export function connectedPlannerResponseSchema(input: Pick<PlannerInput, 'compoundWrites'>): object {
+  if (!input.compoundWrites) return plannerResponseSchema;
+  const branches = plannerResponseSchema.anyOf.map((branch) => {
+    const [kind] = schemaChoices(branch.properties.kind);
+    if (kind === 'edit') return { ...branch, properties: { ...branch.properties, recordKind: choices('meeting', 'task') } };
+    if (kind !== 'update') return branch;
+    return objectSchema({ ...branch.properties,
+      occurrenceDay: { ...text, description: 'ISO calendar day YYYY-MM-DD of the explicitly named original occurrence, never the destination day' },
+      timeEvidence: currentClock,
+    }, ['personName', 'targetId', 'occurrenceDay', 'timeEvidence']);
+  });
+  // Gemini rejects a bounded array of nested response unions. Keep this wire
+  // shape shallow and enforce the discriminated operations and count in parsePlan.
+  const operation = objectSchema({
+    kind: choices('create', 'update', 'edit', 'cancel', 'complete'),
+    entry: objectSchema({ kind: recordKind, title: text, scheduledAt: { type: ['string', 'null'] },
+      body: { type: ['string', 'null'] }, timeEvidence: objectSchema({ source: text, quote: text }) }, ['timeEvidence']),
+    recordKind: choices('meeting', 'task'), title: text, scheduledAt: text, occurrenceDay: text,
+    changes: objectSchema({ title: text, body: { type: ['string', 'null'] } }, ['title', 'body']),
+    timeEvidence: objectSchema({ source: text, quote: text }),
+  }, ['entry', 'recordKind', 'title', 'scheduledAt', 'occurrenceDay', 'changes', 'timeEvidence']);
+  return { anyOf: [...branches, objectSchema({ kind: choices('compound'), steps: {
+    type: 'array', items: objectSchema({ quote: text, operation }),
+  } })] };
+}
 
 const memorySearchResponseSchema = objectSchema({ kind: choices('memory-search'), search: objectSchema({
   query: { ...text, maxLength: 180, description: 'Semantic identifying words, a useful name prefix or spelling variant, or empty for a filtered date/kind lookup.' },

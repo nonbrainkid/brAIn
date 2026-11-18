@@ -15,6 +15,7 @@ export interface ActionData {
   approval: 'pending' | 'accepted' | 'declined';
   confirmBy: number;
   requestReceivedAt?: string;
+  replyLanguage?: 'en' | 'ru' | 'kk';
   mutations: Mutation[];
   results: MutationResult[];
 }
