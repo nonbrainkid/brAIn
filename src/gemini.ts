@@ -130,6 +130,7 @@ export function planningInstructions(input: PlannerInput): string {
     rules += '\n' + (input.searchMemory ? memoryRules : titleLookupRules);
     if (input.exactLookup) {
       rules += '\n' + 'Google records can be looked up privately by brAIn. For a change with an exact title explicitly stated in the current request, copy the title verbatim and omit targetId so brAIn can safely match it even when memory-search did not include Google records. When a request has no exact title, follow the memory search and ID rules above. For a user named title in a last-meeting query, the application can run a private lookup even if memory-search did not return it.';
+      rules += '\n' + 'For a Google Tasks task, a requested due day is complete without a clock time. Put an unambiguous due day in scheduledAt at local 00:00 with the correct offset. Use null only if the user supplied no deadline.';
     }
     if (input.content.kind === 'audio') rules += '\n' + voiceRules;
     if (input.noteCapture) {

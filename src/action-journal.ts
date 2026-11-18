@@ -14,6 +14,7 @@ export type MutationResult = {
 export interface ActionData {
   approval: 'pending' | 'accepted' | 'declined';
   confirmBy: number;
+  requestReceivedAt?: string;
   mutations: Mutation[];
   results: MutationResult[];
 }
@@ -31,6 +32,7 @@ export function workspaceEvent(event: ChannelEvent, workspaceKey?: string): Chan
 export interface Journal {
   find(event: ChannelEvent): Promise<JournalAction | null>;
   get(event: ChannelEvent, id: string): Promise<JournalAction | null>;
+  recent?(event: ChannelEvent): Promise<JournalAction[]>;
   prepare(event: ChannelEvent, data: ActionData): Promise<JournalAction>;
   save(action: JournalAction, replacement: ActionData): Promise<JournalAction | null>;
 }
@@ -118,8 +120,8 @@ export class ActionJournal implements Journal {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.#sealingKey, nonce);
     cipher.setAAD(Buffer.from(`${id}:${owner}`));
-    const { approval, confirmBy, mutations, results } = data;
-    const encrypted = Buffer.concat([cipher.update(JSON.stringify({ approval, confirmBy, mutations, results })), cipher.final()]);
+    const { approval, confirmBy, requestReceivedAt, mutations, results } = data;
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify({ approval, confirmBy, requestReceivedAt, mutations, results })), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
   }
 

@@ -7,6 +7,7 @@ import { boundNoteText, noteStyles, parseNoteCommand, SecondBrainConflictError, 
 import type { GoogleWorkspace } from './google-api.js';
 import { GeminiPlannerError } from './gemini.js';
 import { JobLeaseLostError } from './job-lease.js';
+import { extractTaskDueDay } from './task-due-date.js';
 
 type Store = Pick<SecondBrain, 'style' | 'setStyle' | 'recall' | 'get'>;
 type NoteCommandOptions = {
@@ -150,7 +151,18 @@ export function notePlanning(event: ChannelEvent, options: {
       entry: { kind: 'note' as const, title: boundNoteText(command.text.trim().split(/\r?\n/u)[0]!, 180),
         scheduledAt: null, body: null } } } : {}),
     prepareCreate: async (entry, { content, transcript, receivedAt, single }) => {
-      if (entry.kind !== 'note') return options.workspace.destination(entry);
+      if (entry.kind !== 'note') {
+        const routed = options.workspace.destination(entry);
+        const authorText = content.kind === 'text' ? content.text : transcript;
+        if (routed.kind !== 'task' || !routed.destination?.startsWith('google:') || !single || !authorText) return routed;
+        const due = extractTaskDueDay(authorText, receivedAt, options.workspace.localTimezone);
+        if (due.kind === 'exact') return { ...routed, scheduledAt: due.day };
+        if (due.kind === 'ambiguous') {
+          return { question: /[әғқңөұүһі]/iu.test(authorText) ? 'Тапсырманың нақты мерзімі қай күн?'
+            : /[а-яё]/iu.test(authorText) ? 'На какую дату поставить срок задачи?' : 'What exact date is the task due?' };
+        }
+        return routed;
+      }
       const mode = command?.mode ?? await options.store.style(options.subject);
       const preserveInput = (text: string) =>
         options.workspace.destination({ ...entry, body: text, noteRewritePending: mode !== 'verbatim', noteDraft: {

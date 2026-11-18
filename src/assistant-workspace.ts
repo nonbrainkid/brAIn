@@ -129,6 +129,8 @@ export class AssistantWorkspace implements Workspace {
     }
   }
 
+  get localTimezone(): string { return this.timezone; }
+
   destination(input: EntryInput): EntryInput {
     if (input.noteDraft && this.vault) return { ...input, destination: this.google ? `brain:${this.google.binding}` : 'brain' };
     if (!this.google || !viaGoogle(input.kind)) return input;

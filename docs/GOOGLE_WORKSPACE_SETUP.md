@@ -14,7 +14,7 @@ brAIn connects each private chat to an individual Google OAuth grant. The bot us
 | `https://www.googleapis.com/auth/tasks` | Read task lists and manage Tasks entries |
 | `https://www.googleapis.com/auth/drive.file` | Create, list, open, update, and trash brAIn Docs |
 
-4. Under **Clients**, create an OAuth client of type **Web application**. Add the exact authorized redirect URI. For the local brAIn server use `http://127.0.0.1:3000/oauth/google/callback`. Use the corresponding HTTPS URL for a hosted installation. Browser consent has to run on the server machine with a localhost or loopback callback. [Google web-server OAuth setup](https://developers.google.com/identity/protocols/oauth2/web-server)
+4. Under **Clients**, create an OAuth client of type **Web application** and select **Use this client for an AI-powered agent**. Add the exact authorized redirect URI. For the local brAIn server use `http://127.0.0.1:3000/oauth/google/callback`. Use the corresponding HTTPS URL for a hosted installation. Browser consent has to run on the server machine with a localhost or loopback callback. [Google web-server OAuth setup](https://developers.google.com/identity/protocols/oauth2/web-server) · [Google OAuth clients for AI agents](https://support.google.com/cloud/answer/15549257#agentic-client)
 5. Add the client settings to the local, ignored `.env` file. Keep the client secret in local runtime configuration or the deployment secret manager.
 
 ```dotenv

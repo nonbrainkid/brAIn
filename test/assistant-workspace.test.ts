@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NotionWorkspaceError, type Entry, type Workspace } from '../src/agent-contracts.js';
+import { notePlanning } from '../src/assistant-notes.js';
 import { AssistantWorkspace, type NoteVault } from '../src/assistant-workspace.js';
+import type { ChannelEvent } from '../src/channels.js';
 import { GoogleApiError, type GoogleEvent, type GoogleTask, type GoogleWorkspace } from '../src/google-api.js';
 import type { NoteDraft, SecondBrainNote } from '../src/second-brain.js';
 
@@ -116,6 +118,33 @@ test('task creation, completion and its inverse keep the due day across timezone
   assert.equal(undone.id, saved.id);
   assert.equal(undone.scheduledAt, day);
   assert.equal(undone.status, 'open');
+});
+
+test('the Google task creation route preserves an explicit due day omitted by the planner', async () => {
+  const workspace = new AssistantWorkspace({ now, timezone, google: google({
+    async createTask(input) {
+      assert.equal(input.due, day);
+      return task;
+    },
+  }) });
+  const userText = 'Add a task titled "Send invoice" due November 20, 2026.';
+  const original = { kind: 'task' as const, title: task.title, scheduledAt: null, body: null };
+  const originalEvent: ChannelEvent = {
+    provider: 'telegram', accountId: 'test-bot', senderId: '42', chatId: '42', eventId: 'test-due',
+    receivedAt: now, provenance: 'direct', input: { kind: 'text', text: userText },
+  };
+  const options = notePlanning(originalEvent, {
+    store: { style: unexpected, setStyle: unexpected, recall: unexpected, get: unexpected }, subject: 'test', writer: null, workspace,
+  });
+  const request = { receivedAt: now, single: true, content: { kind: 'text' as const, text: userText } };
+  const staged = await options.prepareCreate!(original, request);
+  assert.ok(!('question' in staged));
+  assert.equal(staged.scheduledAt, day);
+  assert.equal((await workspace.create(staged, 'create-fixed-task')).scheduledAt, day);
+  const conflicting = await options.prepareCreate!(original, { ...request, content: {
+    kind: 'text', text: 'Add a task titled "Send invoice" due November 20, 2026, or November 21, 2026.',
+  } });
+  assert.deepEqual(conflicting, { question: 'What exact date is the task due?' });
 });
 
 test('disconnection and reconnection cannot redirect an approved action or Undo to a different Google or Notion account', async () => {

@@ -6,6 +6,8 @@ import type { Clarifications, PendingQuestion } from './clarifications.js';
 import type { Conversations } from './conversation-memory.js';
 import { NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
+import { explicitMutationRecordKind, explicitMutationTitle } from './explicit-mutation-target.js';
+import { googleFollowupTarget, parseGoogleMeetingFollowup } from './google-meeting-followup.js';
 import { JobLeaseLostError } from './job-lease.js';
 import { hasSupportedMeetingTime } from './meeting-time-evidence.js';
 import { decideWrite } from './write-policy.js';
@@ -29,7 +31,8 @@ export interface AgentAccount {
   requireApproval?: boolean;
   proposeNotification?: (preference: NotificationPreference) => Promise<AgentReply>;
   directPlan?: Plan;
-  prepareCreate?: (entry: EntryInput, source: { content: PlannerInput['content']; transcript?: string; receivedAt: string; single: boolean }) => Promise<EntryInput>;
+  prepareCreate?: (entry: EntryInput, source: { content: PlannerInput['content']; transcript?: string; receivedAt: string; single: boolean }) =>
+    Promise<EntryInput | { question: string }>;
   privateReplies?: boolean;
   linkPeople?: boolean;
 }
@@ -42,6 +45,7 @@ const asReply = (text: string): AgentReply => ({ text });
 const normalizeName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
 const messageLanguage = (text: string): NonNullable<PlannerInput['replyLanguage']> => /[әғқңөұүһі]/iu.test(text)
   ? 'kk' : /[а-яё]/iu.test(text) ? 'ru' : 'en';
+const mutationKinds = ['update', 'edit', 'cancel', 'complete'] as const;
 
 function sameSet(left: string[] | undefined, right: string[] | undefined): boolean {
   return JSON.stringify([...(left ?? [])].sort()) === JSON.stringify([...(right ?? [])].sort());
@@ -82,7 +86,8 @@ function withChange(mutation: Extract<Mutation, { kind: 'change' }>): Entry {
 function withResult(action: JournalAction, index: number, result: MutationResult): ActionData {
   const results = [...action.results];
   results[index] = result;
-  return { approval: action.approval, confirmBy: action.confirmBy, mutations: action.mutations, results };
+  return { approval: action.approval, confirmBy: action.confirmBy, mutations: action.mutations, results,
+    ...(action.requestReceivedAt ? { requestReceivedAt: action.requestReceivedAt } : {}) };
 }
 
 export class BrainAgent {
@@ -131,16 +136,27 @@ export class BrainAgent {
     const existing = await this.journal.find(actionEvent);
     if (existing) return this.#run(existing, account);
 
+    const moveTime = event.input.kind === 'text' && !invite && !account.directPlan && account.workspace.findExact
+      ? parseGoogleMeetingFollowup(event.input.text) : null;
+    const latestAction = moveTime && context ? (await this.journal.recent?.(actionEvent))?.[0] : undefined;
+    const followup = moveTime && latestAction ? googleFollowupTarget(moveTime, latestAction,
+      context?.conversation.findLast((turn) => turn.role === 'user'), event.receivedAt, account.timezone) : null;
+    const directPlan: Plan | undefined = account.directPlan ?? (followup ? {
+      kind: 'update', recordKind: 'meeting', title: followup.before.title, targetId: followup.before.id, scheduledAt: followup.scheduledAt,
+    } : undefined);
     const claimed = await this.clarifications?.claim(actionEvent);
     if (claimed?.sameRequest) return asReply(claimed.question);
     const pending = invite ? undefined : claimed;
-    if (!account.directPlan && account.allowModel && !await account.allowModel()) {
+    if (moveTime && !followup) return this.#clarify(actionEvent, messages.meetingReferenceNeeded, messages, pending);
+    if (!directPlan && account.allowModel && !await account.allowModel()) {
       if (claimed) await this.clarifications?.release?.(actionEvent);
       return asReply(messages.rateLimited);
     }
     const content = await this.#content(event.input, loadVoice);
     const now = event.receivedAt;
     const input: PlannerInput = { content, timezone: account.timezone, now };
+    const explicitAction = content.kind === 'text'
+      ? mutationKinds.find((kind) => explicitMutationTitle(content.text, kind) !== null) : undefined;
     if (account.allowModel) input.allowFallback = account.allowModel;
     if (account.workspace.findExact) input.exactLookup = true;
     if (account.prepareCreate) input.noteCapture = true;
@@ -159,7 +175,8 @@ export class BrainAgent {
       }
     };
     const memory = new Map<string, Entry>();
-    if (account.workspace.searchMemory) {
+    if (followup) memory.set(followup.before.id, followup.before);
+    if (account.workspace.searchMemory && !(explicitAction && account.workspace.findExact)) {
       input.searchMemory = async (search) => {
         await account.checkLease?.();
         if (account.isActive && !await account.isActive()) return [];
@@ -175,7 +192,10 @@ export class BrainAgent {
     if (forwardedMeetingText) input.forwardedMeetingText = forwardedMeetingText;
     if (pending) input.earlierTurn = { content: await this.#content(pending.input, loadVoice),
       question: pending.question, receivedAt: pending.receivedAt };
-    let plan = account.directPlan ?? await this.planner.plan(input);
+    let plan = directPlan ?? await this.planner.plan(input);
+    if (explicitAction && plan.kind !== explicitAction && plan.kind !== 'clarify') {
+      return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+    }
     if (forwardedMeetingText) {
       if (plan.kind !== 'create' || plan.entry.kind !== 'meeting') {
         return this.#clarify(actionEvent, messages.forwardedMeetingClarify, messages, pending);
@@ -228,7 +248,8 @@ export class BrainAgent {
       }));
       if (unsupported) return this.#clarify(actionEvent, messages.meetingTimeNeeded(unsupported.title), messages, pending);
     }
-    const mutations = await this.#mutations(plan, account, now, memory, content.kind === 'text' ? content.text : heardText);
+    const mutations = await this.#mutations(plan, account, now, memory, content.kind === 'text' ? content.text : heardText,
+      followup?.before);
     if (typeof mutations === 'string') return asReply(mutations);
     if (!Array.isArray(mutations)) return this.#clarify(actionEvent, mutations.question, messages, pending);
     const decision = decideWrite({
@@ -239,14 +260,18 @@ export class BrainAgent {
     if (decision !== 'execute' && decision !== 'confirm') return asReply(messages.instructionNeeded);
     if (account.prepareCreate) {
       for (const mutation of mutations) {
-        if (mutation.kind === 'create') mutation.input = await account.prepareCreate(mutation.input, {
-          content, transcript: heardText, receivedAt: now, single: plan.kind === 'create',
-        });
+        if (mutation.kind === 'create') {
+          const prepared = await account.prepareCreate(mutation.input, { content, transcript: heardText, receivedAt: now,
+            single: plan.kind === 'create' });
+          if ('question' in prepared) return this.#clarify(actionEvent, prepared.question, messages, pending);
+          mutation.input = prepared;
+        }
       }
     }
     const action = await this.journal.prepare(actionEvent, {
       approval: decision === 'confirm' || plan.kind === 'batch' || account.requireApproval ? 'pending' : 'accepted',
       confirmBy: this.clock() + 10 * 60_000,
+      ...(account.workspace.findExact ? { requestReceivedAt: event.receivedAt } : {}),
       mutations,
       results: mutations.map(() => ({ stage: 'prepared' })),
     });
@@ -266,7 +291,7 @@ export class BrainAgent {
   }
 
   async #mutations(plan: Exclude<Plan, { kind: 'query' | 'clarify' | 'notification-preference' | 'answer' }>, account: AgentAccount,
-    now: string, memory: Map<string, Entry>, directText?: string): Promise<Mutation[] | string | Question> {
+    now: string, memory: Map<string, Entry>, directText?: string, recentMeeting?: Entry): Promise<Mutation[] | string | Question> {
     const { workspace } = account;
     const messages = agentMessages(account.language);
     if (plan.kind === 'create' || plan.kind === 'batch') {
@@ -346,10 +371,23 @@ export class BrainAgent {
     let matches: Entry[];
     try {
       let candidates: Entry[] | undefined;
-      if (plan.targetId) {
+      const authoredTitle = directText && explicitMutationTitle(directText, plan.kind);
+      if (authoredTitle) {
+        const authoredKind = explicitMutationRecordKind(directText, plan.kind);
+        if ((authoredKind && plan.recordKind !== authoredKind) || normalizeName(plan.title) !== normalizeName(authoredTitle)) {
+          return { question: messages.recordMissing(authoredTitle) };
+        }
+        const exact = workspace.findExact
+          ? await workspace.findExact(plan.recordKind, authoredTitle, directText)
+          : await workspace.findByTitle(plan.recordKind, authoredTitle);
+        candidates = exact.filter((entry) => entry.kind === plan.recordKind && normalizeName(entry.title) === normalizeName(authoredTitle));
+      } else if (plan.targetId) {
         const retrieved = memory.get(plan.targetId);
         if (!retrieved || retrieved.kind !== plan.recordKind) return { question: messages.recordMissing(plan.title) };
         const current = await workspace.get(plan.recordKind, plan.targetId);
+        if (recentMeeting && (!current || !sameEntry(current, recentMeeting))) {
+          return { question: messages.meetingReferenceNeeded };
+        }
         candidates = current ? [current] : [];
       } else if (workspace.findExact) {
         candidates = directText ? await workspace.findExact(plan.recordKind, plan.title, directText) : [];
