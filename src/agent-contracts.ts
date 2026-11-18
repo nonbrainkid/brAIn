@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { NoteDraft } from './second-brain.js';
 
 export type NotionErrorCode = 'rejected' | 'unknown' | 'conflict' | 'unavailable';
 
@@ -81,7 +82,13 @@ const plan = z.discriminatedUnion('kind', [
 
 export type RecordKind = z.infer<typeof recordKind>;
 type ProposedEntry = z.infer<typeof entry>;
-export type EntryInput = Omit<ProposedEntry, 'personNames' | 'timeEvidence'> & { peopleIds?: string[] };
+export type EntryInput = Omit<ProposedEntry, 'personNames' | 'timeEvidence'> & {
+  peopleIds?: string[];
+  destination?: string;
+  durationMinutes?: number;
+  noteDraft?: NoteDraft;
+  noteRewritePending?: boolean;
+};
 export type DataSourceIds = Record<Exclude<RecordKind, 'person'>, string> & { person?: string };
 export type Query = z.infer<typeof query>;
 export type Plan = z.infer<typeof plan>;
@@ -92,6 +99,9 @@ export interface Entry extends EntryInput {
   url?: string;
   lastEditedAt?: string;
   protectedTextFields?: Array<'title' | 'body'>;
+  storageLabel?: 'Google Calendar' | 'Google Tasks' | 'brAIn';
+  undoUnavailable?: boolean;
+  noteSyncPending?: boolean;
 }
 
 export type EntryChanges = Partial<Pick<Entry, 'title' | 'body' | 'scheduledAt' | 'status'>>;
@@ -107,6 +117,8 @@ export interface PlannerInput {
   conversation?: ConversationTurn[];
   searchMemory?: (search: MemorySearch) => Promise<Entry[]>;
   reportTranscript?: (text: string) => Promise<void>;
+  exactLookup?: boolean;
+  noteCapture?: boolean;
 }
 
 export type PlannerContent = { kind: 'text'; text: string } | { kind: 'audio'; mimeType: string; bytes: Uint8Array };
@@ -129,7 +141,9 @@ export interface Workspace {
   searchMemory?(search: MemorySearch): Promise<Entry[]>;
   findByTitle(kind: RecordKind, title: string): Promise<Entry[]>;
   findUpcomingMeetingsByPerson?(title: string, personName: string, after: string): Promise<Entry[]>;
-  findByAction(kind: RecordKind, actionId: string): Promise<Entry | null>;
+  findByAction(kind: RecordKind, actionId: string, input?: EntryInput): Promise<Entry | null>;
+  findExact?(kind: RecordKind, title: string, source: string): Promise<Entry[]>;
+  normalizeScheduledAt?(entry: Entry, scheduledAt: string): string;
   create(input: EntryInput, actionId: string): Promise<Entry>;
   get(kind: RecordKind, id: string): Promise<Entry | null>;
   update(entry: Entry, changes: EntryChanges): Promise<Entry>;

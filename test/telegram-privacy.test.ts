@@ -6,6 +6,7 @@ import pg from 'pg';
 import type { ChannelEvent } from '../src/channels.js';
 import { Inbox } from '../src/inbox.js';
 import { ConversationMemory } from '../src/conversation-memory.js';
+import { SecondBrain } from '../src/second-brain.js';
 import { privacySubject, TelegramPrivacy } from '../src/telegram-privacy.js';
 
 const key = Buffer.alloc(32, 23);
@@ -32,7 +33,7 @@ test('creates fresh nonstored erasure codes for direct private requests scoped t
   assert.match(first.data, /^erase:[A-Za-z0-9_-]{22}$/);
   assert.notEqual(second.data, first.data);
   assert.notEqual(separate.data, second.data);
-  assert.match(first.text, /saved Notion access/);
+  assert.match(first.text, /notes and saved Google and Notion access/);
   assert.equal(attempts[0]?.[0], privacySubject(key, 'telegram', sender.accountId, sender.senderId));
   assert.equal(attempts[0]?.[0], attempts[1]?.[0]);
   assert.notEqual(attempts[0]?.[1], attempts[1]?.[1]);
@@ -60,6 +61,7 @@ function lookup(purpose: string, parts: string[]): string {
 async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   const { accountId, senderId } = identity;
   const oauth = lookup('brAIn Notion OAuth indexing v1', ['telegram', accountId, senderId]);
+  const google = lookup('brAIn Google OAuth indexing v1', ['telegram', accountId, senderId]);
   const usage = lookup('brAIn usage owner v1', ['telegram', accountId, senderId]);
   const profile = lookup('brAIn profile owner v1', [accountId, senderId]);
   const subject = privacySubject(key, 'telegram', accountId, senderId);
@@ -71,6 +73,15 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await pool.query('INSERT INTO notion_connection_resources (owner_key, resource_key) VALUES ($1,$2)', [oauth, oauth]);
   await pool.query(`INSERT INTO notion_oauth_links (owner_key, state_hash, stage, sealed_payload, expires_at)
     VALUES ($1,$1,'awaiting_oauth',$2,statement_timestamp()+interval '3 minutes')`, [oauth, synthetic]);
+  await pool.query('INSERT INTO google_connections (owner_key,binding,sealed_credentials) VALUES ($1,$1,$2)', [google, synthetic]);
+  await pool.query(`INSERT INTO google_oauth_links (owner_key,state_hash,stage,sealed_payload,expires_at)
+    VALUES ($1,$1,'awaiting_oauth',$2,statement_timestamp()+interval '3 minutes')`, [google, synthetic]);
+  await pool.query("INSERT INTO google_creates (binding,kind,operation_key,sealed_result) VALUES ($1,'note','test-mirror',$2)", [google, synthetic]);
+  const notes = new SecondBrain(pool, key);
+  await notes.setStyle(subject, 'polished');
+  await notes.create(subject, 'privacy-seed', {
+    title: 'Private note', source: 'Um, private thought.', body: 'Private thought.', mode: 'clean', format: 'text',
+  });
   await pool.query('INSERT INTO telegram_profiles (owner_key, settings) VALUES ($1,$2)', [profile, { timezone: 'Asia/Almaty' }]);
   await pool.query('INSERT INTO notion_actions (id,owner_key,source_key,encrypted_action,subject_key) VALUES ($1,$2,$2,$3,$4)',
     [randomUUID(), actionOwner, synthetic, subject]);
@@ -130,6 +141,18 @@ if (nativeUrl) {
       for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'telegram_profiles',
         'notion_connections', 'notion_connection_resources', 'notion_oauth_links', 'reminder_deliveries']) {
         assert.equal((await pool.query(`SELECT * FROM ${table}`)).rowCount, 2, table);
+      }
+      const keptGoogleOwners = [other, separateBot]
+        .map(({ accountId, senderId }) => lookup('brAIn Google OAuth indexing v1', ['telegram', accountId, senderId])).sort();
+      for (const [table, column] of [['google_connections', 'owner_key'], ['google_oauth_links', 'owner_key'], ['google_creates', 'binding']]) {
+        const rows = (await pool.query(`SELECT ${column} AS owner FROM ${table} ORDER BY ${column}`)).rows;
+        assert.deepEqual(rows.map(({ owner }) => owner), keptGoogleOwners, table);
+      }
+      const keptNoteSubjects = [other, separateBot]
+        .map(({ accountId, senderId }) => privacySubject(key, 'telegram', accountId, senderId)).sort();
+      for (const table of ['second_brain_notes', 'second_brain_preferences']) {
+        const rows = (await pool.query(`SELECT subject_key FROM ${table} ORDER BY subject_key`)).rows;
+        assert.deepEqual(rows.map(({ subject_key }) => subject_key), keptNoteSubjects, table);
       }
       assert.equal((await pool.query('SELECT * FROM telegram_erasure_confirmations')).rowCount, 0);
       assert.deepEqual((await pool.query('SELECT subject_key FROM telegram_erased_subjects')).rows,

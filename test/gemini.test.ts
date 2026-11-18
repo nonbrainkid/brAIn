@@ -123,6 +123,34 @@ test('Gemini sends Telegram OGG inline and accepts a clarification', async () =>
   assert.deepEqual(result, clarification);
 });
 
+test('Gemini reuses valid heard words once when the audio response has an invalid proposal', async () => {
+  const transcript = 'Take a note. Uh, we could show the prototype.';
+  const note = { kind: 'create', entry: { kind: 'note', title: 'Prototype', body: 'Uh, we could show the prototype.', scheduledAt: null } };
+  const heard: string[] = [];
+  let requests = 0;
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (++requests === 1) {
+      assert.equal(body.contents[0].parts[0].inlineData.mimeType, 'audio/ogg');
+      return responseFor({ transcript, proposal: { kind: 'recorded' } });
+    }
+    assert.deepEqual(body.contents, [{ role: 'user', parts: [{ text: transcript }] }]);
+    return responseFor(note);
+  });
+  assert.deepEqual(await planner.plan({ ...prompt, noteCapture: true,
+    content: { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') },
+    reportTranscript: async (value) => { heard.push(value); },
+  }), note);
+  assert.deepEqual(heard, [transcript]);
+  assert.equal(requests, 2);
+});
+
+test('Gemini classifies a failed response body stream as a retryable transport error', async () => {
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async () =>
+    new Response(new ReadableStream({ start(controller) { controller.error(new Error('fixture body aborted')); } })));
+  await assert.rejects(planner.plan(prompt), (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
+});
+
 test('Gemini accepts a batch proposal for confirmed capture without calling tools', async () => {
   const batch = { kind: 'batch', entries: [meeting.entry, { kind: 'task', title: 'Confirm room', body: null, scheduledAt: null }] };
   const planner = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor(batch));

@@ -1,7 +1,9 @@
 import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { ChannelEvent } from './channels.js';
+import { deleteGoogleConnectionInTransaction } from './google-oauth.js';
 import { deleteNotionConnectionInTransaction, type NotionConnectionIdentity } from './notion-oauth.js';
+import { deleteSecondBrainData } from './second-brain.js';
 
 const erasureCommand = /^\/delete-my-data(?:@[\w_]+)?$/u;
 const confirmationCode = /^erase:[A-Za-z0-9_-]{22}$/;
@@ -47,7 +49,7 @@ export class TelegramPrivacy {
       ON CONFLICT (subject_key) DO UPDATE
         SET confirmation_hash = EXCLUDED.confirmation_hash, expires_at = EXCLUDED.expires_at
     `, [subject, this.#confirmation(event, data)]);
-    return { text: 'Delete the data brAIn stores for this Telegram account, including settings, history and saved Notion access? Confirm within 10 minutes.', data };
+    return { text: 'Delete brAIn settings, history, notes and saved Google and Notion access for this Telegram account? Confirm within 10 minutes.', data };
   }
 
   async erase(event: ChannelEvent, callbackData: string, excludeInboxId: string): Promise<boolean> {
@@ -102,6 +104,8 @@ export class TelegramPrivacy {
   async #deleteStoredData(client: PoolClient, identity: NotionConnectionIdentity, chatId: string, subject: string,
     queueIdentity: Buffer, excludeInboxId: string): Promise<void> {
     await deleteNotionConnectionInTransaction(client, this.#key, identity);
+    await deleteGoogleConnectionInTransaction(client, this.#key, identity);
+    await deleteSecondBrainData(client, subject);
     const { accountId, senderId } = identity;
     const profileOwner = identityHash(derive(this.#key, 'brAIn profile owner v1'), [accountId, senderId]).toString('hex');
     const usageOwner = identityHash(derive(this.#key, 'brAIn usage owner v1'), ['telegram', accountId, senderId]).toString('hex');

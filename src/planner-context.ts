@@ -70,7 +70,7 @@ const memorySearchResponseSchema = objectSchema({ kind: choices('memory-search')
 const memoryRead = z.strictObject({ kind: z.literal('memory-search'), search: memorySearchSchema });
 const memoryEntry = z.object({
   id: z.string().min(1).max(100), kind: z.enum(['meeting', 'task', 'note', 'person']),
-  title: z.string().min(1).max(180), scheduledAt: z.iso.datetime({ offset: true }).nullable(),
+  title: z.string().min(1).max(180), scheduledAt: z.union([z.iso.datetime({ offset: true }), z.iso.date()]).nullable(),
   body: z.string().max(1500).nullable(), status: z.enum(['open', 'done', 'cancelled']),
   aliases: z.array(z.string().min(1).max(180)).max(5).optional(),
   peopleIds: z.array(z.string().min(1).max(100)).max(20).optional(),
@@ -102,7 +102,7 @@ function lastMeetingSelectors(candidates: ReadonlyMap<string, MemoryCandidate>):
     : entry.kind === 'meeting' && entry.status !== 'cancelled' ? [entry.title] : []))];
 }
 
-function groundedFinalBranches(branch: unknown, candidates: ReadonlyMap<string, MemoryCandidate>): unknown[] {
+function groundedFinalBranches(branch: unknown, candidates: ReadonlyMap<string, MemoryCandidate>, exactLookup: boolean): unknown[] {
   // Never specialize the shared source tree in place: schemas are reused by
   // concurrent accounts and by the no-memory benchmark protocol.
   const copy: unknown = structuredClone(branch);
@@ -125,6 +125,7 @@ function groundedFinalBranches(branch: unknown, candidates: ReadonlyMap<string, 
       const queryBranch = schemaObject(value);
       const fields = schemaObject(queryBranch?.properties);
       if (!queryBranch || !fields || !schemaChoices(fields.query).includes('last-meeting')) return [value];
+      if (exactLookup) return [value];
       if (!selectors.length) return [];
       return [{ ...queryBranch, properties: { ...fields, title: { ...(schemaObject(fields.title) ?? {}), enum: selectors } } }];
     }) };
@@ -132,7 +133,7 @@ function groundedFinalBranches(branch: unknown, candidates: ReadonlyMap<string, 
   }
   if (kind !== 'update' && kind !== 'edit' && kind !== 'cancel' && kind !== 'complete') return [schema];
   const recordKinds = schemaChoices(properties.recordKind).filter((kind) => kind === 'meeting' || kind === 'task');
-  return recordKinds.flatMap((recordKind) => {
+  const grounded = recordKinds.flatMap((recordKind) => {
     const ids = [...candidates].filter(([, entry]) => entry.kind === recordKind && entry.status === 'open').map(([id]) => id);
     if (!ids.length) return [];
     const bound = structuredClone(schema);
@@ -147,6 +148,11 @@ function groundedFinalBranches(branch: unknown, candidates: ReadonlyMap<string, 
     }
     return [bound];
   });
+  if (exactLookup) {
+    delete properties.targetId;
+    grounded.push(schema);
+  }
+  return grounded;
 }
 
 function groundedMemorySearchSchema(candidates: ReadonlyMap<string, MemoryCandidate>): object {
@@ -162,12 +168,12 @@ function groundedMemorySearchSchema(candidates: ReadonlyMap<string, MemoryCandid
 }
 
 export function proposalSchema(finalSchema: object, canRead: boolean,
-  admittedCandidates?: ReadonlyMap<string, MemoryCandidate>): object {
+  admittedCandidates?: ReadonlyMap<string, MemoryCandidate>, exactLookup = false): object {
   // This exact return preserves the serialized protocol of memory-disabled calls.
   if (!canRead && admittedCandidates === undefined) return finalSchema;
   const candidates = admittedCandidates ?? new Map<string, MemoryCandidate>();
   const branches = 'anyOf' in finalSchema && Array.isArray(finalSchema.anyOf) ? finalSchema.anyOf : [finalSchema];
-  const finalBranches = branches.flatMap((branch) => groundedFinalBranches(branch, candidates));
+  const finalBranches = branches.flatMap((branch) => groundedFinalBranches(branch, candidates, exactLookup));
   return { anyOf: canRead ? [...finalBranches, groundedMemorySearchSchema(candidates)] : finalBranches };
 }
 
@@ -214,13 +220,13 @@ export function memoryResultText(search: MemorySearch, records: MemoryCandidate[
     remainingReads: Math.max(0, maxMemoryReads - readCount), remainingCandidates: maxMemoryCandidates - candidateCount });
 }
 
-export function validateFinalReferences(plan: Plan, candidates: ReadonlyMap<string, MemoryCandidate>, memoryEnabled: boolean): void {
-  if (memoryEnabled && plan.kind === 'query' && plan.query.query === 'last-meeting'
+export function validateFinalReferences(plan: Plan, candidates: ReadonlyMap<string, MemoryCandidate>, memoryEnabled: boolean, exactLookup = false): void {
+  if (memoryEnabled && !exactLookup && plan.kind === 'query' && plan.query.query === 'last-meeting'
     && !lastMeetingSelectors(candidates).includes(plan.query.title)) {
     throw new PlannerContextError('planner returned an invalid memory reference');
   }
   if (plan.kind === 'update' || plan.kind === 'edit' || plan.kind === 'cancel' || plan.kind === 'complete') {
-    if (memoryEnabled || plan.targetId !== undefined) {
+    if ((memoryEnabled && !exactLookup) || plan.targetId !== undefined) {
       const target = plan.targetId === undefined ? undefined : candidates.get(plan.targetId);
       if (!target || target.kind !== plan.recordKind || target.status !== 'open') {
         throw new PlannerContextError('planner returned an invalid memory reference');

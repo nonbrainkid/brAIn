@@ -3,10 +3,14 @@ import { ActionJournal, workspaceEvent } from './action-journal.js';
 import { formatActionHistory, isActionHistoryCommand } from './action-history.js';
 import { BrainAgent, type AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
+import { noteCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
+import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { ClarificationStore } from './clarifications.js';
 import { ConversationMemory } from './conversation-memory.js';
 import { databasePool, inboxKey, modelRequestsPerMinute, requireEnv, telegramActiveUsers } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
+import { googleConnectionCommand, googleTaskListCommand } from './google-commands.js';
+import { configuredGoogleOnboarding } from './google-oauth.js';
 import { Inbox, type AcceptedReplyKind, type InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
 import { NotionWorkspaceError } from './notion-mcp.js';
@@ -20,6 +24,8 @@ import { privacySubject, TelegramPrivacy } from './telegram-privacy.js';
 import { assertTelegramWorkerSchema } from './telegram-schema.js';
 import { UsageLedger } from './usage-ledger.js';
 import { SubscriptionAccess, SubscriptionInactiveError } from './subscriptions.js';
+import { SecondBrain } from './second-brain.js';
+import { GeminiNoteWriter, NoteCaptureError } from './second-brain-gemini.js';
 
 const pool = databasePool();
 const key = inboxKey();
@@ -29,13 +35,17 @@ const usageLedger = new UsageLedger(pool, key);
 const modelLimit = modelRequestsPerMinute();
 const clarifications = new ClarificationStore(pool, key);
 const conversations = new ConversationMemory(pool, key);
+const secondBrain = new SecondBrain(pool, key);
 const plannerKey = process.env.GEMINI_API_KEY?.trim();
-const agent = plannerKey ? new BrainAgent(new GeminiPlanner(plannerKey, process.env.GEMINI_MODEL?.trim() || undefined), journal, Date.now, clarifications, conversations) : null;
+const model = process.env.GEMINI_MODEL?.trim() || undefined;
+const agent = plannerKey ? new BrainAgent(new GeminiPlanner(plannerKey, model), journal, Date.now, clarifications, conversations) : null;
+const noteWriter = plannerKey ? new GeminiNoteWriter(plannerKey, model) : null;
 const telegram = new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN'));
 const telegramAccount = requireEnv('TELEGRAM_ACCOUNT_ID');
 const activeUsers = telegramActiveUsers();
 const subscriptions = new SubscriptionAccess(pool, key, (identity) => activeUsers.has(identity.senderId));
 const onboarding = configuredNotionOnboarding(pool, key);
+const googleOnboarding = configuredGoogleOnboarding(pool, key);
 const notion = new TelegramNotion(undefined, onboarding, (request, beforeDispatch) =>
   createNotionBudgetedFetch(pool, key, request, { beforeDispatch }));
 const profiles = new TelegramProfiles(pool, key);
@@ -74,7 +84,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     const erased = await privacy.erase(event, event.input.data, id);
     if (erased) {
       await notion.drop(identity);
-      return { text: 'Your brAIn data was removed. Your Notion pages stay in Notion. Remove the integration in Notion settings if you want to revoke its grant there.' };
+      return { text: 'Your brAIn data was removed. Your Notion pages and Google records stay in those services. You can revoke the brAIn grants in each account’s settings.' };
     }
     return { text: 'That confirmation is no longer available. Send /delete-my-data to start again.' };
   }
@@ -89,7 +99,8 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     const notice = agentMessages().inactive;
     return { text: isStart ? `${notice}\nTo request access, send /whoami and share the returned sender ID with the pilot owner.` : notice };
   }
-  if (notion.manual.has(event.senderId) && erasedAt) {
+  const manualNotionErased = Boolean(notion.manual.has(event.senderId) && erasedAt);
+  if (manualNotionErased && /^\/connect(?:@[\w_]+)?(?:\s|$)/u.test(text)) {
     return { text: 'Your brAIn data was removed. Ask the owner to remove the previous manual connection before reconnecting Notion.' };
   }
   if (event.input.kind === 'decision' && event.input.data.startsWith('np:')) {
@@ -100,6 +111,12 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     const confirmed = await profiles.confirmNotification(identity, event.chatId, event.input.data.slice(3), event.eventId);
     return { text: confirmed ? messages.notificationSaved : messages.buttonExpired };
   }
+  const googleReply = await googleConnectionCommand(event, {
+    onboarding: googleOnboarding,
+    isActive,
+    checkLease: () => lease.check(),
+  });
+  if (googleReply) return googleReply;
   const notionReply = await telegramNotionCommand(event, {
     accountId: telegramAccount, onboarding,
     manuallyLinked: (senderId) => notion.manual.has(senderId), manualSources: () => notion.manualSources(),
@@ -119,40 +136,62 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     await profiles.update(identity, settingsCommand.changes);
     return { text: settingsCommand.acknowledgement };
   }
-  const settings = await notion.settings(identity);
+  const checkAccess = async () => {
+    await lease.check();
+    if (!await isActive()) throw new SubscriptionInactiveError();
+  };
+  const google = await googleOnboarding?.get(identity, checkAccess) ?? undefined;
+  const taskReply = await googleTaskListCommand(event, google);
+  if (taskReply) return taskReply;
+  const settings = manualNotionErased ? null : await notion.settings(identity);
   const profile = await profiles.get(identity);
+  const subject = privacySubject(key, 'telegram', telegramAccount, event.senderId);
+  const vault: NoteVault = { store: secondBrain, subject };
+  const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess });
+  if (noteReply) return noteReply;
   if (settingsCommand?.kind === 'show') {
     const reminder = profile.reminderMinutes === undefined ? settings?.reminderMinutes : profile.reminderMinutes;
     const briefing = profile.briefingTime === undefined ? settings?.briefingTime : profile.briefingTime;
-    return { text: [`Notion: ${settings ? 'connected' : 'unconnected'}`, `Time zone: ${profile.timezone ?? settings?.timezone ?? 'Asia/Almaty'}`,
+    return { text: [`Google: ${google ? 'connected' : 'unconnected'}`, `Notion: ${settings ? 'connected' : 'unconnected'}`,
+      `Note style: ${await secondBrain.style(subject)}`, `Time zone: ${profile.timezone ?? settings?.timezone ?? 'Asia/Almaty'}`,
       `Language: ${profile.language ?? 'en'}`, `Reminder: ${reminder == null ? 'off' : `${reminder} min`}`, `Briefing: ${briefing ?? 'off'}`,
-      '/timezone Asia/Almaty · /language en · /reminder 15 · /briefing 08:30'].join('\n') };
+      '/google · /connect · /note-style · /timezone Asia/Almaty · /language en · /reminder 15 · /briefing 08:30'].join('\n') };
   }
-  if (!settings) {
-    if (onboarding) return { text: 'Send /connect to link your Notion workspace.' };
-    const notice = 'Your Notion setup is pending.';
-    return { text: isStart ? `${notice} Ask the pilot owner to connect your workspace.` : notice };
-  }
-  const binding = workspaceKey(settings.dataSourceIds);
+  const binding = settings ? workspaceKey(settings.dataSourceIds) : 'personal';
   if (isActionHistoryCommand(event)) return { text: formatActionHistory(await journal.recent(workspaceEvent(event, binding))) };
+  if (isStart || /^\/help(?:@[\w_]+)?$/u.test(text)) {
+    return { text: [
+      'Напиши или надиктуй встречу, задачу или заметку. Для встречи укажи дату и время.',
+      'Заметки: /note <текст> · /notes · /note-style',
+      google ? 'Google подключён. Встречи идут в Calendar, задачи в Tasks (/tasks), копии заметок в Docs.'
+        : 'Подключить Google: /google. Подключить Notion: /connect.',
+    ].join('\n') };
+  }
   if (!agent) return { text: 'Gemini setup is pending. Ask the owner to configure the model for this bot.' };
-  const timezone = profile.timezone ?? settings.timezone;
+  const timezone = profile.timezone ?? settings?.timezone ?? 'Asia/Almaty';
   const messages = agentMessages(profile.language);
-  if (isStart) return { text: messages.welcome(timezone) };
-  const workspace = await notion.workspace(identity, settings, () => lease.check());
+  const notionWorkspace = settings ? await notion.workspace(identity, settings, checkAccess) : undefined;
+  const workspace = new AssistantWorkspace({ notion: notionWorkspace, google, vault, timezone, now: event.receivedAt,
+    googleAiGrounding: process.env.GOOGLE_WORKSPACE_AI_GROUNDING === 'true' });
+  const allowModel = async () => {
+    await checkAccess();
+    return usageLedger.allowAttempt(event, modelLimit);
+  };
+  const reportUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
+    usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
   try {
     const reply = await agent.respond(event, {
       workspace, timezone, workspaceKey: binding,
       isActive,
       checkLease: () => lease.check(),
-      subjectKey: privacySubject(key, 'telegram', telegramAccount, event.senderId),
-      supportsPeople: Boolean(settings.dataSourceIds.person),
+      subjectKey: subject,
+      supportsPeople: Boolean(settings?.dataSourceIds.person),
+      linkPeople: !google,
+      privateReplies: Boolean(google),
       language: profile.language,
-      allowModel: async () => {
-        await lease.check();
-        return usageLedger.allowAttempt(event, modelLimit);
-      },
-      reportUsage: (usage) => usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed')),
+      allowModel,
+      reportUsage,
+      ...notePlanning(event, { store: secondBrain, subject, writer: noteWriter, workspace, allowModel, reportUsage }),
       proposeNotification: async (preference) => {
         await lease.check();
         const token = await profiles.proposeNotification(identity, event.chatId, preference);
@@ -167,12 +206,16 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     return { ...reply, measuredAs };
   } catch (error) {
     lease.assertOwned();
+    if (error instanceof NoteRateLimitError) return { text: messages.rateLimited };
+    if (error instanceof NoteCaptureError) return { text: 'Не удалось разобрать заметку. Попробуй короче или отправь /note и её текст.' };
     if (error instanceof SubscriptionInactiveError) return { text: 'Your brAIn access is inactive.' };
     if (event.input.kind === 'voice' && error instanceof TelegramBotApiError && [400, 413, 415, 422].includes(error.status ?? 0)) {
       return { text: 'I couldn’t read that voice note. Send a shorter voice note or type the request.' };
     }
     if (error instanceof GeminiPlannerError && (!error.status || error.status < 500) && error.status !== 429) {
-      return { text: 'I couldn’t interpret that request. Try a shorter message with the exact date and time.' };
+      console.warn('Gemini request could not be interpreted:', error.message);
+      return event.input.kind === 'voice' ? { text: 'Не удалось разобрать голосовое. Попробуй чуть короче или напиши текстом.' }
+        : { text: 'I couldn’t interpret that request. Try a shorter message.' };
     }
     if (error instanceof GeminiPlannerError || (error instanceof TelegramBotApiError
       && (error.status === undefined || error.status === 429 || error.status >= 500))) {
@@ -182,11 +225,12 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       return { text: await isActive() ? messages.inputUnavailable : messages.inactive, measuredAs: 'input-provider-error' };
     }
     if (error instanceof NotionWorkspaceError && error.code === 'rejected') {
-      return { text: 'I couldn’t read the Notion data. Check the connected data sources or ask the workspace owner.' };
+      return { text: google ? 'Не удалось прочитать записи. Проверь подключение через /settings.'
+        : 'I couldn’t read the Notion data. Check the connected data sources or ask the workspace owner.' };
     }
     throw error;
   } finally {
-    await workspace.close();
+    await notionWorkspace?.close();
   }
 }
 
@@ -249,6 +293,7 @@ try {
         await journal.purge();
         await usageLedger.purge();
         await onboarding?.purge();
+        await googleOnboarding?.purge();
         await clarifications.purge();
         await conversations.purge();
         await privacy.purge();

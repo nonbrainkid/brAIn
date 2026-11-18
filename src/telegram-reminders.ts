@@ -1,6 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { AssistantWorkspace } from './assistant-workspace.js';
 import { databasePool, inboxKey, requireEnv, telegramActiveUsers } from './config.js';
+import { configuredGoogleOnboarding } from './google-oauth.js';
 import { configuredNotionOnboarding } from './notion-oauth.js';
 import { createNotionBudgetedFetch } from './notion-request-budget.js';
 import { purgeReminders, runReminders } from './reminders.js';
@@ -19,6 +21,7 @@ const subscriptions = new SubscriptionAccess(pool, key, (identity) => active.has
 const notion = new TelegramNotion(undefined, configuredNotionOnboarding(pool, key),
   (request, beforeDispatch) => createNotionBudgetedFetch(pool, key, request, { beforeDispatch }));
 const profiles = new TelegramProfiles(pool, key);
+const googleOnboarding = configuredGoogleOnboarding(pool, key);
 const privacy = new TelegramPrivacy(pool, key);
 const stopper = new AbortController();
 const stop = () => stopper.abort();
@@ -47,24 +50,32 @@ try {
             const user = { accountId: botAccount, senderId };
             const entitlement = { provider: 'telegram' as const, ...user };
             if (!await subscriptions.isActive(entitlement)) continue;
-            if (notion.manual.has(senderId) && await privacy.hasErased(user)) continue;
-            const settings = await notion.settings(user);
-            if (!settings) continue;
+            const manualErased = notion.manual.has(senderId) && await privacy.hasErased(user);
+            const settings = manualErased ? null : await notion.settings(user);
             const profile = await profiles.get(user);
-            const reminderMinutes = profile.reminderMinutes === undefined ? settings.reminderMinutes ?? null : profile.reminderMinutes;
-            const briefingTime = profile.briefingTime === undefined ? settings.briefingTime ?? null : profile.briefingTime;
+            const reminderMinutes = profile.reminderMinutes === undefined ? settings?.reminderMinutes ?? null : profile.reminderMinutes;
+            const briefingTime = profile.briefingTime === undefined ? settings?.briefingTime ?? null : profile.briefingTime;
             if (reminderMinutes === null && briefingTime === null) continue;
-            const workspace = await notion.workspace(user, settings);
+            const google = await googleOnboarding?.get(user, async () => {
+              if (!await subscriptions.isActive(entitlement)) throw new Error('Subscription access expired');
+            }) ?? undefined;
+            if (!settings && !google) continue;
+            const timezone = profile.timezone ?? settings?.timezone ?? 'Asia/Almaty';
+            const workspace = new AssistantWorkspace({ notion: settings ? await notion.workspace(user, settings) : undefined, google,
+              timezone, now: new Date().toISOString() });
             const identity = createHmac('sha256', key).update(JSON.stringify(['telegram-reminders', botAccount, senderId])).digest('hex');
-            await runReminders({ pool, workspace, timezone: profile.timezone ?? settings.timezone, identity,
+            await runReminders({ pool, workspace, timezone, identity,
               subjectKey: privacySubject(key, 'telegram', botAccount, senderId),
               reminderMinutes, briefingTime, language: profile.language,
               send: async (message) => {
                 if (!await subscriptions.isActive(entitlement)) throw new Error('Subscription access expired');
-                if (notion.manual.has(senderId) && await privacy.hasErased(user)) throw new Error('Workspace access was removed');
-                const currentWorkspace = await notion.settings(user);
+                const nowErased = notion.manual.has(senderId) && await privacy.hasErased(user);
+                if (manualErased !== nowErased) throw new Error('Workspace access was removed');
+                const currentWorkspace = nowErased ? null : await notion.settings(user);
+                const currentGoogle = await googleOnboarding?.get(user);
                 const current = await profiles.get(user);
-                if (!currentWorkspace || workspaceKey(currentWorkspace.dataSourceIds) !== workspaceKey(settings.dataSourceIds)
+                if ((currentWorkspace ? workspaceKey(currentWorkspace.dataSourceIds) : undefined) !== (settings ? workspaceKey(settings.dataSourceIds) : undefined)
+                  || currentGoogle?.binding !== google?.binding
                   || JSON.stringify(current) !== JSON.stringify(profile)) throw new Error('Reminder preferences changed');
                 await bot.sendText(senderId, message);
               },

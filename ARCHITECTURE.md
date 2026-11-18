@@ -1,12 +1,6 @@
 # brAIn architecture
 
-brAIn uses one application for Telegram and WhatsApp. Each provider adapter translates messages into the same input format. Subscription access, write policy, Notion, audit history, and reminders belong to the shared application. Users choose their channel. The pilot can measure channel preference by audience without using age to route messages.
-
-## Telegram MVP implementation order
-
-1. Connect private Telegram text and voice to a Gemini planner. Validate structured output. Keep the model behind the `Planner` interface so another provider can be evaluated with the same cases.
-2. Execute typed operations through a scoped Notion MCP connection. Bind each Telegram sender to its own workspace settings. Record writes before dispatch, verify outcomes, and support approval and conflict-aware undo.
-3. Verify the first complete Telegram workflow, then connect WhatsApp through the same runtime. Build and behavior checks go in the tests. Keep design decisions in this file.
+brAIn uses one application for Telegram and WhatsApp. Transport adapters normalize messages before the planner sees them. Access checks, write policy, recent chat, and action history sit in the shared application. Workspace adapters perform provider-specific reads and writes. Telegram onboards users. WhatsApp runs as a separate pilot route. Users choose their channel.
 
 ## Where things live
 
@@ -18,7 +12,7 @@ brAIn uses one application for Telegram and WhatsApp. Each provider adapter tran
 | `src/waha.ts`, `src/waha-media.ts`, and `src/waha-webhook.ts` | Experimental WAHA HTTP adapter. Verifies a signature over raw bytes and handles text and validated Ogg voice for one configured demo chat. |
 | `src/whatsapp-agent.ts`, `src/whatsapp-identify.ts`, and `src/whatsapp-pilot.ts` | Official Agent Platform media and polling, plus the shared worker for the official and WAHA sandboxes. |
 | `src/waha-identify.ts` | Finds one dedicated test chat from an exact recent incoming marker after the WAHA session is linked. |
-| `src/http.ts` and `src/webhook.ts` | Fastify serves the Telegram webhook and Notion OAuth callback. Telegram intake authenticates before processing and acknowledges after Postgres commits. |
+| `src/http.ts` and `src/webhook.ts` | Fastify serves Telegram ingress and workspace OAuth callbacks. Telegram intake authenticates before processing and acknowledges after Postgres commits. |
 | `src/telegram-poll.ts` and `src/telegram-updates.ts` | Telegram long polling for a local test bot. Stores its cursor only after the inbox accepts the update batch. |
 | `src/reminders.ts` and `src/telegram-reminders.ts` | Opt-in morning briefings and meeting reminders, with a durable claim for each delivery. |
 | `src/inbox.ts` and `migrations/` | Durable queue and its PostgreSQL schema. Contains deduplication, encrypted payloads, expiring worker leases, retries, and cleanup. |
@@ -28,8 +22,11 @@ brAIn uses one application for Telegram and WhatsApp. Each provider adapter tran
 | `src/planner-context.ts` and `src/benchmark-providers.ts` | Shared bounded chat/memory context and reference validation, plus text-only DeepSeek/Qwen benchmark adapters. The running workers still select Gemini. |
 | `src/notion-mcp.ts` and `src/notion-api.ts` | brAIn’s local MCP client and server. The server restricts calls to the sender’s Meetings, Tasks, Notes, and People data sources. |
 | `src/notion-oauth.ts`, `src/telegram-notion-commands.ts` and `src/telegram-notion.ts` | Notion consent, state-aware setup and inline confirmation, account-bound activation, encrypted token storage and refresh, and scoped worker sessions. |
+| `src/google-oauth.ts`, `src/google-commands.ts` and `src/google-api.ts` | Google consent and chat confirmation, encrypted credentials and refresh, and Calendar, Tasks, Docs and Drive adapters. See [Google setup](docs/GOOGLE_WORKSPACE_SETUP.md). |
+| `src/assistant-workspace.ts` | Combines the authorized provider adapters and saved notes behind the application’s existing workspace contract. |
 | `src/telegram-profiles.ts` and `src/clarifications.ts` | In-chat preferences, short-lived notification proposals, and encrypted follow-up context. |
 | `src/conversation-memory.ts` | Encrypted recent chat, including the words Gemini heard in voice notes. Keeps six exchanges for 24 hours, scoped to the account, workspace, chat, and sender. |
+| `src/assistant-notes.ts`, `src/second-brain.ts` and `src/second-brain-gemini.ts` | Note commands, durable storage, per-user presentation settings, bounded recall and a scoped Gemini rewrite. |
 | `src/notion-request-budget.ts` and `src/job-lease.ts` | Shared Notion admission/cooldown and job ownership checks before dispatching provider requests and replies. |
 | `src/telegram-privacy.ts` | One-use Telegram data-erasure confirmation and transactional cleanup of account-owned app data. |
 | `src/subscriptions.ts` and `src/manage-access.ts` | Database-backed subscription checks and the operator command to grant or revoke access. |
@@ -54,8 +51,8 @@ brAIn uses one application for Telegram and WhatsApp. Each provider adapter tran
 flowchart LR
     T[Telegram Bot API] --> H[Verified Telegram ingress]
     H --> I[(Encrypted Postgres inbox)]
-    B[Browser consent] --> C[Notion OAuth callback]
-    C --> S[Encrypted Notion connections]
+    B[Browser consent] --> C[Workspace OAuth callback]
+    C --> S[Encrypted connections]
     I --> W[Workers by provider account]
     W --> A[Subscription and identity check]
     S --> A
@@ -64,10 +61,13 @@ flowchart LR
     G --> E[New-meeting clock evidence check]
     E --> D[Write policy and journal]
     G --> R[Bounded read-only memory search]
-    R --> N
+    R --> V[Scoped workspace adapters]
     M[Encrypted recent chat] --> G
-    D --> N[Scoped Notion MCP]
-    N --> O[Reply and conflict-aware undo]
+    D --> V
+    V --> N[Notion MCP]
+    V --> P[Google Calendar, Tasks, Docs and Drive]
+    V --> F[(Encrypted saved notes)]
+    V --> O[Reply and conflict-aware undo]
     O --> T
     O --> Q[WhatsApp sender]
 ```
@@ -76,9 +76,23 @@ The Telegram onboarding flow uses state-aware `/connect`: it starts new authoriz
 
 A previous real consent/token exchange/template-copy flow reached the callback and displayed a confirmation code; the cause of the reported new-link loop was not proved. The state-aware and inline-button implementation is deployed. A scoped database read confirmed an active four-source OAuth binding, recorded activation at 2026-11-17T22:05:19.667Z and no pending confirmation. Three scripted real-provider checks in that copy passed with two records cleaned up, without Gemini or chat traffic. A later real Telegram acceptance on Gemini 3.1 and the memory-grounded schema also passed: Russian meeting creation with inline Undo, another creation followed by a short reschedule on the same page/date, Undo back to the original time, and `/connect` reporting already connected without changing the binding. Both chat-test records were verified inactive after cleanup. The original manual Sandbox was restored at 23:15:32Z and remains the bot's primary workspace, preserving existing memory. See [the OAuth handoff](docs/NOTION_OAUTH_SETUP.md) for scope and evidence. This proves local OAuth activation and chat operations, not public hosting.
 
-Gemini receives text or Ogg audio after access and quota checks. The worker validates the plan and calls brAIn’s scoped MCP tools over a local SDK connection. The MCP server uses the OAuth token or a manually scoped integration token. [Notion MCP](https://developers.notion.com/guides/mcp/overview) · [Notion OAuth](https://developers.notion.com/guides/authorization/overview)
+Gemini receives text or Ogg audio after access and quota checks. The worker validates the plan before dispatch to the selected workspace. For Notion, brAIn calls its scoped MCP tools over a local SDK connection using the bound OAuth token or a manually scoped integration token. [Notion MCP](https://developers.notion.com/guides/mcp/overview) · [Notion OAuth](https://developers.notion.com/guides/authorization/overview)
 
 The Telegram bot supports a brief follow-up answer when a date or record is unclear. Pending clarification stores encrypted text or an opaque voice-file reference for up to 10 minutes; recent chat has its separate retention below. Linked contacts support name and alias retrieval for meeting history and rescheduling. The planner compares bounded memory candidates from the bound Notion workspace and selects a retrieved record ID; multiple plausible records require clarification. The private Telegram text create-and-undo flow passed live acceptance on 17 November 2026, followed by the Russian/English conversational voice evidence below. Cross-channel account linking remains open. [Notion data-source filters](https://developers.notion.com/reference/filter-data-source-entries)
+
+### Google Workspace and saved notes
+
+Google OAuth is separate from the Notion connection. Start from `/google` or `/google-connect` in the authorized chat, complete browser consent, and confirm in the originating chat. Telegram can use an inline confirmation, and the WhatsApp pilot uses the browser's one-use command. The callback uses expiring state and the token exchange uses PKCE. Credentials are encrypted and refreshed for subsequent requests. `/google-disconnect` clears the channel's app access. See [Google setup](docs/GOOGLE_WORKSPACE_SETUP.md).
+
+When Google is linked, the composite workspace defaults new events to the user's primary Calendar and new tasks to the default Tasks list. It retains the Notion path for bound workspaces and carries the source identity of existing records so writes and undo return to the original provider. Google Tasks records due days. Calendar records scheduled times. Invited, locked and recurring-series Calendar events are read-only for the pilot write adapter. Google Calendar cancellation uses Calendar's recovery path. Docs for saved notes use app-scoped Drive access. [Google Tasks fields](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks) · [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+
+Google-sourced content is eligible for model grounding only when the operator explicitly configures `GOOGLE_WORKSPACE_AI_GROUNDING` for a provider and tier whose terms exclude training with that data. The default keeps retrieved Google records out of model inputs. Provide the exact event or task title when asking for a Google change. The application resolves it and handles supported list queries itself. Short-lived provenance and action state support the requested behavior. Broad corpus copying and model training have separate provider-policy restrictions. [Workspace developer policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)
+
+Deliberately saved notes form a separate encrypted store. `/note [verbatim|clean|polished] <text>` saves a note and optionally overrides its presentation. `/notes [keywords]` searches the current user's notes. `/note-show ID` and `/note-original ID` retrieve the two versions. `/note-style [verbatim|clean|polished]` sets the default. The store keeps original and transformed bodies independently. A voice note keeps the heard transcript as provenance. Recent chat remains short-lived and supports conversational references while saved notes remain available for recall.
+
+The local save and the Docs publication are separate results. Use `/note-sync ID` to retry publishing an existing note after a failure or to publish one saved before Google was connected. The adapter uses a stable operation marker to reconcile a timeout. Keep tests for confirmed duplicates, partial publication, revocation, wrong-user retrieval, and stale edits. See [the rollout acceptance record](PLAN.md#acceptance-record) for the required chat and provider evidence.
+
+The 18 November integration test snapshot passed 380 tests, including five scenarios executed against isolated PostgreSQL schemas. The Google OAuth scenario uses synthetic provider responses. It verifies PKCE, single-use confirmation, token refresh and scoped write reconciliation. The new workspace fixtures cover Google destination and due-day routing, duration-preserving Calendar rescheduling, Docs publication recovery, and rejection of operations tied to an earlier account connection. A separate native migration check applied all 18 migrations twice. Live Google chat acceptance follows the provider setup runbook.
 
 ### Notion memory and conversational voice
 
@@ -86,7 +100,7 @@ The user’s ongoing memory lives in the connected Meetings, Tasks, Notes, and P
 
 Memory-enabled requests now enforce grounding in the response schema as well as application validation. Before a read supplies candidates, existing-record mutation, sourced-answer and last-meeting branches are unavailable. After retrieval, mutation targets are required enums of supplied open records of the right kind; answer source IDs and person-filter IDs are also constrained to supplied records. Last-meeting selectors use full stored meeting/person titles and aliases. Schemas are cloned per request rather than mutating a shared tree; regressions cover cross-account enum isolation. The application still validates references, rereads the tenant-scoped target and applies write policy and optimistic state checks. Record contents and older assistant messages remain data, not write authority.
 
-Recent chat is a separate, encrypted store: six user/assistant exchanges, with a 24-hour expiry. For voice messages it stores Gemini’s heard transcript rather than an audio blob. This gives a short reply such as “tomorrow at four in the afternoon” the preceding request and question. Repeated clarifications save the next step rather than forcing the user to repeat the whole request. Persistent facts and commitments belong in Notion; the short chat window does not replace it. `/delete-my-data` removes these conversations in the same account-deletion transaction.
+Recent chat is a separate, encrypted store with six user/assistant exchanges and a 24-hour expiry. For voice messages it stores Gemini’s heard transcript. This gives a short reply such as “tomorrow at four in the afternoon” the preceding request and question. Repeated clarifications preserve the next step. Persistent facts and commitments stay in deliberately saved notes and provider-owned records. `/delete-my-data` removes brief conversations in the account-deletion transaction.
 
 This change addresses the observed exact-name failures and second-clarification reset. Local tests cover a heard nickname, a short voice answer, retrieval through a contact alias, an ID-based meeting move, and undo. A first live read-only search showed that a nominative query could miss an inflected title, so empty literal matching now supplies bounded recent/upcoming candidates with the same type, date, and person constraints. The live query “На какое время назначена встреча с Бодей?” searched “Бодя,” received the actual “Встреча с Бодей” record, and answered with its saved time and source ID. No hand-maintained name-declension table is used.
 
@@ -108,9 +122,11 @@ To import a forwarded text invite, reply to it in the same private Telegram chat
 
 ### Scaling the pilot
 
-Run multiple HTTP replicas and workers against one Postgres instance. The inbox key is `(provider, account_id, event_id)`. Workers lease jobs scoped to their provider account and use `SKIP LOCKED`. Events for one channel identity are processed in enqueue order. Different identities can run concurrently. Lease IDs prevent an expired worker from finalizing another worker’s claim. Each message payload expires after 15 minutes or is cleared after completion. Dedupe keys live for seven days. All workers sharing the database must use the same inbox key.
+Scale HTTP ingress and workers independently against one Postgres instance. Long polling requires one active polling owner per Telegram bot. Replicated ingress can use verified webhooks. The inbox key is `(provider, account_id, event_id)`. Workers lease jobs scoped to their provider account and use `SKIP LOCKED`. Events for one channel identity are processed in enqueue order. Different identities can run concurrently. Lease IDs prevent an expired worker from finalizing another worker’s claim. Each message payload expires after 15 minutes or is cleared after completion. Dedupe keys live for seven days. All workers sharing the database must use the same inbox key.
 
 The queue provides at-least-once processing. The action journal and stable Notion action IDs prevent a replay from blindly creating another page. An ambiguous update stays unverified when the application cannot prove the result. Undo checks for newer edits before applying. Notion’s separate read and write calls leave a race with simultaneous changes in the Notion UI. The reminder scheduler claims each occurrence before sending. It retries explicit rate-limit rejections within the delivery window. Bind Telegram and WhatsApp identities to one user before enabling cross-channel reminders and serialize writes at the user level. Track queue age, retry rate, provider throttling, and connection count before increasing worker replicas.
+
+Treat OAuth refresh and dispatch limits as capacity dependencies alongside worker concurrency. Provider rate limits can apply to the Cloud project, the Google user, or a high-write resource. Track queue wait, Gemini calls per command, provider cooldowns, uncertain writes, and OAuth reconnect rates. Rate-limit recovery and action reconciliation need to hold across replicas before a wider rollout. See [the rollout and scaling plan](PLAN.md#scale-after-dependable-capture-and-recall). [Calendar limits](https://developers.google.com/workspace/calendar/api/guides/quota) · [Drive limits](https://developers.google.com/workspace/drive/api/guides/limits)
 
 Job ownership is sticky: failed renewal or a database renewal error stops that worker from dispatching another mutation or reply. Guards run after the awaited action transition and access check, and again after a Notion budget wait. An HTTP request already dispatched cannot be atomically revoked. A live PostgreSQL exercise verified four unique concurrent claims, duplicate suppression, per-sender ordering, lease replacement, and rejection of stale completion. A separate compiled-worker fixture replaced its lease while the model was pending; the old worker made no further provider write, reply, retry, or completion.
 
@@ -119,6 +135,8 @@ Notion calls from workers and the scheduler share a PostgreSQL request budget, k
 Live Notion queries exposed provider date-filter bounds being truncated to minutes despite documented millisecond precision. The adapter now floors provider start bounds and ceils end bounds to fetch the boundary minute, then applies the original exact range locally. Filtered cursor scans retain their output cap and scan at most ten pages and 200 provider rows; missing/repeated cursors, duplicate rows or an unresolved scan limit fail closed instead of reporting an absent record. This boundary fix was exercised against the real provider during reminder acceptance.
 
 ### Model selection
+
+[Model selection](docs/MODEL_SELECTION.md) compares current candidate prices, voice inputs and the evidence required to change the default.
 
 The running Telegram worker and WAHA pilot now use the explicit `GEMINI_MODEL=gemini-3.1-flash-lite` environment setting, and `.env.example` names that model. Both services restarted successfully after the change. The adapter's source default remains `gemini-3.5-flash-lite` when no override is supplied; this change is an operator configuration switch, not automatic failover or a billing upgrade. Review the selected tier's data-use terms before private pilot data. [Gemini model documentation](https://ai.google.dev/gemini-api/docs/models) · [Gemini pricing and data use](https://ai.google.dev/gemini-api/docs/pricing)
 
@@ -165,15 +183,16 @@ npm.cmd run report:usage -- --provider telegram --account <account-id> --sender 
 - **Official Agent Platform.** Each participant creates a WhatsApp agent and supplies its own API credential. The documented API uses long polling, receives voice notes, and sends text to the creator. This route requires an explicit confirmation for all writes because the provider lacks a native forwarded-message flag. The creator can request an agenda in chat. The manual documents unquoted outbound text, with scheduled reminders and any timing limits still unverified. Telegram handles opt-in scheduled delivery. [WhatsApp developer manual](https://www.whatsapp.com/developer/WhatsApp-Agent-Platform-Developer-Manual.pdf?source=research) · [WhatsApp availability](https://faq.whatsapp.com/1050934623978152)
 - **WAHA prototype.** The separate service uses a linked device and exposes HTTP sends and signed webhooks. Keep the experiment on a dedicated account with synthetic data. Upstream session access can change or be restricted. The adapter supports WEBJS and GOWS provenance shapes and incoming Ogg voice, with downloads authenticated only to the configured local WAHA origin and session path. The current GOWS session is paired: real text create/reschedule and a contextual voice reschedule with its exact generated Undo have passed, with receipts reaching `ACK_READ`, as detailed below. Broader channel acceptance remains open. This linked-device evidence does not verify the Official Agent Platform or Cloud API route. [WAHA repository](https://github.com/devlikeapro/waha) · [WAHA webhooks](https://waha.devlike.pro/docs/how-to/events/#hmac-authentication) · [WhatsApp media](https://waha.devlike.pro/docs/how-to/receive-messages/#media-files) · [WhatsApp terms](https://www.whatsapp.com/legal/terms-of-service)
 
-Telegram implements the full user-facing management path: settings, OAuth, export guidance, app-data erasure and opt-in reminders/briefings. The owner-authorized WAHA prototype shares text/voice planning, scoped Notion operations, recent chat, history, approvals and undo, but has no WhatsApp notification scheduler, settings, OAuth, export or erasure commands. The prototype is not feature-equivalent to Telegram. Its deployed worker returns a brief input-provider failure reply when eligible planning/media retries are exhausted, with lease and access checks; eight local regressions cover that feedback path. Telegram's new-model OAuth chat acceptance does not expand the WAHA feature scope or independently rerun every WhatsApp workflow.
+Telegram implements settings, Notion OAuth, export guidance, app-data erasure and opt-in reminders and briefings. The owner-authorized WAHA prototype shares text and voice planning, scoped Notion operations, recent chat, history, approvals and undo. WhatsApp Google authorization uses its own chat-bound confirmation and requires separate acceptance. WhatsApp notifications, Notion OAuth, general settings, export and erasure have separate channel scope. The WAHA worker returns a short provider failure reply when eligible planning or media retries are exhausted, with lease and access checks. Eight earlier local regressions cover that feedback path.
 
 ## Pilot threat model
 
-Scope covers private Telegram and the creator-bound WhatsApp sandbox. Assume TLS on public routes, an operator-managed allowlist, a private PostgreSQL service, and secrets held outside source control. The assets are workspace credentials, the action journal, founder messages and audio, data-source mappings, and provider quota. External actors can send messages, forward text, or reach published endpoints. The operator controls template and deployment configuration.
+Scope covers private Telegram and the creator-bound WhatsApp sandbox. Assume TLS on public routes, an operator-managed allowlist, a private PostgreSQL service, and secrets held outside source control. The assets are workspace credentials, the action journal, founder messages and audio, saved notes, data-source mappings, and provider quota. External actors can send messages, forward text, or reach published endpoints. The operator controls template and deployment configuration.
 
 | Priority and threat | Boundary and controls | Residual risk |
 | --- | --- | --- |
 | **High. Cross-tenant Notion access** | `notion-oauth.ts` binds consent to a short-lived state and an original-chat confirmation. Unique resource claims prevent concurrent activations over the same data sources. `notion-api.ts` checks the source parent on returned records. | Deployment secrets grant broad access to the application. Keep shared keys in a secret manager and periodically review Notion integration grants. |
+| **High. Unintended Google access and saved-note disclosure** | State, PKCE, scoped permissions, original-chat confirmation and encrypted storage bind Google operations to the connection. Saved notes are retrieved for the authorized subject. Google data sent for AI grounding depends on the explicit model/tier setting. | Revocation and partial Google consent need reconnect handling. Check Workspace transfer, model retention and backup terms before expanding beyond test accounts. |
 | **High. Private data leakage** | `inbox.ts`, `action-journal.ts`, `clarifications.ts`, and `notion-oauth.ts` encrypt content or credentials. The callback suppresses caching and referrers. The ledger records tokens and durations. | Provider processing and inherited backup retention remain separate from app storage. Use synthetic data on the free Gemini tier. Omit OAuth query strings from reverse-proxy and CDN logs. Verify data region and provider terms before handling pilot data. |
 | **High. Incorrect or repeated Notion mutations** | `agent-contracts.ts` bounds model output. `write-policy.ts` gates unclear and risky requests. Approval IDs bind to chat, account, and workspace. The action journal and Notion action ID distinguish verified from uncertain creation. | Separate Notion API reads and writes leave a race with direct workspace edits. The official WhatsApp Agent route requires confirmation for writes. WAHA requires validated engine-specific provenance; absent or conflicting source data remains untrusted. Broader contextual and natural-voice accuracy remain unverified. |
 | **Medium. Provider quota and duplicate reminders** | `worker.ts` checks entitlement before media or model traffic. `usage-ledger.ts` applies a per-sender model limit. `reminders.ts` claims deliveries once and retries explicit rejections in their delivery window. | Public ingress and polling still depend on provider and deployment limits. Monitor queue age, provider throttling and reminder outcomes. |

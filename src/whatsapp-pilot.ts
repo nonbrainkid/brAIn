@@ -7,11 +7,15 @@ import { formatActionHistory, isActionHistoryCommand } from './action-history.js
 import { ActionJournal } from './action-journal.js';
 import { BrainAgent, type AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
+import { noteCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
+import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { ClarificationStore } from './clarifications.js';
 import { ConversationMemory } from './conversation-memory.js';
 import type { ChannelEvent, ChannelSender } from './channels.js';
 import { databasePool, inboxKey, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
+import { googleConnectionCommand, googleTaskListCommand } from './google-commands.js';
+import { configuredGoogleOnboarding } from './google-oauth.js';
 import { Inbox, type InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
 import { createNotionWorkspace, NotionWorkspaceError } from './notion-mcp.js';
@@ -19,6 +23,8 @@ import { createNotionBudgetedFetch } from './notion-request-budget.js';
 import { UsageLedger } from './usage-ledger.js';
 import { privacySubject } from './telegram-privacy.js';
 import { SubscriptionAccess, SubscriptionInactiveError } from './subscriptions.js';
+import { SecondBrain } from './second-brain.js';
+import { GeminiNoteWriter, NoteCaptureError } from './second-brain-gemini.js';
 import { WahaMediaError, WahaSender } from './waha.js';
 import { makeWahaWebhook } from './waha-webhook.js';
 import { WhatsAppAgent, WhatsAppAgentError } from './whatsapp-agent.js';
@@ -285,8 +291,13 @@ async function main(useWaha: boolean): Promise<void> {
   const active = process.env[`${prefix}_SUBSCRIPTION_ACTIVE`] === 'true';
   const settings = readWorkspace(`${prefix}_WORKSPACE_JSON`);
   const key = inboxKey();
-  const planner = new GeminiPlanner(requireEnv('GEMINI_API_KEY'), process.env.GEMINI_MODEL?.trim() || undefined);
+  const plannerKey = requireEnv('GEMINI_API_KEY');
+  const model = process.env.GEMINI_MODEL?.trim() || undefined;
+  const planner = new GeminiPlanner(plannerKey, model);
+  const noteWriter = new GeminiNoteWriter(plannerKey, model);
   const pool = databasePool();
+  const secondBrain = new SecondBrain(pool, key);
+  const googleOnboarding = configuredGoogleOnboarding(pool, key);
   const subscriptions = new SubscriptionAccess(pool, key, () => active);
   const isActive = () => subscriptions.isActive({ provider: 'whatsapp', accountId, senderId: creatorId });
   const inbox = new Inbox(pool, key);
@@ -322,6 +333,19 @@ async function main(useWaha: boolean): Promise<void> {
         const replyFor = async (event: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply> => {
           await checkLease();
           if (!await isActive()) return { text: 'Your brAIn access is inactive.' };
+          const checkAccess = async () => {
+            await checkLease();
+            if (!await isActive()) throw new SubscriptionInactiveError();
+          };
+          const googleReply = await googleConnectionCommand(event, { onboarding: googleOnboarding, isActive, checkLease: checkAccess });
+          if (googleReply) return googleReply;
+          const google = await googleOnboarding?.get({ provider: 'whatsapp', accountId, senderId: event.senderId }, checkAccess) ?? undefined;
+          const taskReply = await googleTaskListCommand(event, google);
+          if (taskReply) return taskReply;
+          const subject = privacySubject(key, 'whatsapp', accountId, event.senderId);
+          const vault: NoteVault = { store: secondBrain, subject };
+          const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess });
+          if (noteReply) return noteReply;
           let scoped = decodeWhatsAppDecision({ ...event, accountId: binding });
           if (isActionHistoryCommand(scoped)) return { text: formatActionHistory(await journal.recent(scoped)) };
           const shortUndo = await resolveWhatsAppShortUndo(scoped, journal);
@@ -330,21 +354,34 @@ async function main(useWaha: boolean): Promise<void> {
           if (scoped.input.kind === 'text' && /^\/(confirm|decline|undo)\b/u.test(scoped.input.text.trim())) {
             return { text: 'Send the full approval or undo command exactly as shown.' };
           }
-          const workspace = await createNotionWorkspace(settings, createNotionBudgetedFetch(pool, key, fetch, { beforeDispatch: checkLease }));
+          const legacy = await createNotionWorkspace(settings, createNotionBudgetedFetch(pool, key, fetch, { beforeDispatch: checkAccess }));
+          const workspace = new AssistantWorkspace({ notion: legacy, google, vault, timezone: settings.timezone, now: event.receivedAt,
+            googleAiGrounding: process.env.GOOGLE_WORKSPACE_AI_GROUNDING === 'true' });
+          const allowModel = async () => {
+            await checkAccess();
+            return usage.allowAttempt(event, modelLimit);
+          };
+          const reportUsage = (metrics: Parameters<UsageLedger['record']>[1]) =>
+            usage.record(event, metrics).catch(() => console.error('Model usage recording failed'));
           try {
             return await brain.respond(scoped, {
               workspace, timezone: settings.timezone, requireApproval: !waha, supportsPeople: Boolean(settings.dataSourceIds.person),
               isActive,
               checkLease,
-              subjectKey: privacySubject(key, 'whatsapp', accountId, event.senderId),
-              allowModel: () => usage.allowAttempt(event, modelLimit),
-              reportUsage: (metrics) => usage.record(event, metrics).catch(() => console.error('Model usage recording failed')),
+              subjectKey: subject,
+              linkPeople: !google,
+              privateReplies: Boolean(google),
+              allowModel,
+              reportUsage,
+              ...notePlanning(event, { store: secondBrain, subject, writer: noteWriter, workspace, allowModel, reportUsage }),
             }, async (id) => {
               await checkLease();
               if (!await isActive()) throw new SubscriptionInactiveError();
               return api.downloadVoice(id);
             });
           } catch (error) {
+            if (error instanceof NoteRateLimitError) return { text: agentMessages().rateLimited };
+            if (error instanceof NoteCaptureError) return { text: 'Не удалось разобрать заметку. Попробуй короче или отправь /note и её текст.' };
             if (error instanceof SubscriptionInactiveError) return { text: 'Your brAIn access is inactive.' };
             if (event.input.kind === 'voice' && (error instanceof WhatsAppAgentError || error instanceof WahaMediaError)
               && [400, 404, 413, 415, 422].includes(error.status ?? 0)) {
@@ -358,7 +395,7 @@ async function main(useWaha: boolean): Promise<void> {
             }
             throw error;
           } finally {
-            await workspace.close();
+            await legacy.close();
           }
         };
         if (webhook && waha) await webhook.listen({ host: waha.host, port: waha.port });

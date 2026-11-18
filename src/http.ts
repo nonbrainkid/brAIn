@@ -1,5 +1,7 @@
 import { databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces } from './config.js';
 import { Inbox } from './inbox.js';
+import { configuredGoogleOnboarding, type GoogleConnectionIdentity } from './google-oauth.js';
+import { googleConfirmationReply } from './google-commands.js';
 import { configuredNotionOnboarding } from './notion-oauth.js';
 import { SubscriptionAccess } from './subscriptions.js';
 import { notionConfirmationReply } from './telegram-notion-commands.js';
@@ -11,10 +13,25 @@ const key = inboxKey();
 const inbox = new Inbox(pool, key);
 const accountId = requireEnv('TELEGRAM_ACCOUNT_ID');
 const onboarding = configuredNotionOnboarding(pool, key);
-const telegram = onboarding ? new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN')) : undefined;
+const google = configuredGoogleOnboarding(pool, key);
+const telegram = onboarding || google ? new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN')) : undefined;
 const active = telegramActiveUsers();
 const subscriptions = new SubscriptionAccess(pool, key, (identity) => active.has(identity.senderId));
 const manuallyLinked = telegramWorkspaces();
+const whatsappAccess = new SubscriptionAccess(pool, key, (identity) => {
+  const waha = identity.accountId === `waha:${process.env.WAHA_SESSION?.trim() || 'default'}`
+    && identity.senderId === process.env.WAHA_TEST_CHAT_ID?.trim();
+  return process.env[waha ? 'WAHA_SUBSCRIPTION_ACTIVE' : 'WHATSAPP_SUBSCRIPTION_ACTIVE'] === 'true';
+});
+const googleAccess = async (identity: GoogleConnectionIdentity): Promise<boolean> => {
+  if (identity.provider !== 'whatsapp') {
+    return identity.accountId === accountId && subscriptions.isActive({ ...identity, provider: 'telegram' });
+  }
+  const matchesPilot = (identity.accountId === `waha:${process.env.WAHA_SESSION?.trim() || 'default'}`
+      && identity.senderId === process.env.WAHA_TEST_CHAT_ID?.trim())
+    || (identity.accountId === process.env.WHATSAPP_AGENT_ID?.trim() && identity.senderId === process.env.WHATSAPP_CREATOR_ID?.trim());
+  return matchesPilot && whatsappAccess.isActive({ ...identity, provider: 'whatsapp' });
+};
 const app = makeHttp({
   accountId,
   secret: process.env.TELEGRAM_WEBHOOK_SECRET ? telegramWebhookSecret() : undefined,
@@ -28,6 +45,14 @@ const app = makeHttp({
       await telegram!.sendText(identity.senderId, reply.text, reply.buttons);
     },
     cancel: (state) => onboarding.cancel(state),
+  } : undefined,
+  google: google ? {
+    complete: (state, code) => google.complete({ state, code }, googleAccess),
+    cancel: (state) => google.cancel(state),
+    notify: async ({ identity, confirmationCode }) => {
+      const reply = googleConfirmationReply(confirmationCode);
+      await telegram!.sendText(identity.senderId, reply.text, reply.buttons);
+    },
   } : undefined,
 });
 
