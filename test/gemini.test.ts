@@ -151,6 +151,62 @@ test('Gemini classifies a failed response body stream as a retryable transport e
   await assert.rejects(planner.plan(prompt), (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
 });
 
+test('Gemini uses one configured fallback for 503 and records the model actually used', async () => {
+  const requests: string[] = [];
+  const usage: ModelUsage[] = [];
+  let permitFallback = true;
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url) => {
+    const name = new URL(String(url)).pathname.split('/').at(-1)!;
+    requests.push(name);
+    if (name.startsWith('gemini-primary:')) return new Response(null, { status: 503 });
+    return Response.json({
+      candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(meeting) }] } }],
+      usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 4, totalTokenCount: 19 },
+    });
+  }, 'gemini-backup');
+  const input = { ...prompt, allowFallback: async () => permitFallback,
+    reportUsage: async (value: ModelUsage) => { usage.push(value); } };
+  assert.deepEqual(await planner.plan(input), meeting);
+  assert.deepEqual(requests, ['gemini-primary:generateContent', 'gemini-backup:generateContent']);
+  assert.deepEqual(usage.map(({ model }) => model), ['gemini-backup']);
+  permitFallback = false;
+  await assert.rejects(planner.plan(input), (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
+  assert.equal(requests.at(-1), 'gemini-primary:generateContent');
+  assert.equal(requests.length, 3);
+});
+
+test('Gemini does not restart memory reads on a backup model after a lookup', async () => {
+  let requests = 0;
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url) => {
+    assert.match(String(url), /gemini-primary:generateContent$/);
+    if (++requests === 1) return responseFor({ kind: 'memory-search', search: { query: 'prototype', kinds: ['note'] } });
+    return new Response(null, { status: 503 });
+  }, 'gemini-backup');
+  let reads = 0;
+  await assert.rejects(planner.plan({ ...prompt, searchMemory: async () => { reads++; return []; },
+    allowFallback: async () => assert.fail('Keep the existing read budget') }),
+  (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
+  assert.equal(requests, 2);
+  assert.equal(reads, 1);
+});
+
+test('Gemini retries malformed audio output on the backup but honors a safety finish', async () => {
+  const transcript = 'Take a note. Uh, we could show the prototype.';
+  const note = { kind: 'create', entry: { kind: 'note', title: 'Prototype', body: transcript, scheduledAt: null } };
+  let finishReason = 'STOP';
+  let backupCalls = 0;
+  const planner = new GeminiPlanner('fixture', 'gemini-primary', async (url) => {
+    if (String(url).includes('gemini-primary:')) return responseFor({ proposal: note }, finishReason);
+    backupCalls++;
+    return responseFor({ transcript, proposal: note });
+  }, 'gemini-backup');
+  const input = { ...prompt, noteCapture: true, content: { kind: 'audio' as const, mimeType: 'audio/ogg', bytes: Buffer.from('OggS') } };
+  assert.deepEqual(await planner.plan(input), note);
+  finishReason = 'SAFETY';
+  await assert.rejects(planner.plan(input), /invalid proposal/);
+  assert.equal(backupCalls, 1);
+});
+
 test('Gemini accepts a batch proposal for confirmed capture without calling tools', async () => {
   const batch = { kind: 'batch', entries: [meeting.entry, { kind: 'task', title: 'Confirm room', body: null, scheduledAt: null }] };
   const planner = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor(batch));

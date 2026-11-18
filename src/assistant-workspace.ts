@@ -3,7 +3,7 @@ import {
   NotionWorkspaceError,
 } from './agent-contracts.js';
 import { GoogleApiError, type GoogleEvent, type GoogleTask, type GoogleWorkspace } from './google-api.js';
-import { boundNoteText, SecondBrainConflictError, type SecondBrain, type SecondBrainNote } from './second-brain.js';
+import { boundNoteText, noteBodyHash, SecondBrainConflictError, type SecondBrain, type SecondBrainNote } from './second-brain.js';
 import { JobLeaseLostError } from './job-lease.js';
 
 const day = 86_400_000;
@@ -79,11 +79,30 @@ function viaGoogle(kind: RecordKind): boolean {
 
 export async function mirrorNote(vault: NoteVault, google: GoogleWorkspace, note: SecondBrainNote): Promise<SecondBrainNote> {
   if (note.status !== 'open') throw new NotionWorkspaceError('conflict');
-  if (note.documentId) return note;
-  const document = await googleCall(() => google.createNote({ title: note.title, body: note.body }, note.id));
-  const attached = await vault.store.attachDocument(vault.subject, note.id, { id: document.id, url: document.url, binding: google.binding });
+  const desiredHash = noteBodyHash(note.body);
+  if (note.documentId && note.documentBinding !== google.binding) throw new NotionWorkspaceError('conflict');
+  const document = note.documentId
+    ? await syncLinkedDocument(google, note, desiredHash)
+    : await googleCall(() => google.createNote({ title: note.title, body: note.body }, note.id));
+  if (document.body === undefined || noteBodyHash(document.body) !== desiredHash) throw new NotionWorkspaceError('conflict');
+  const attached = await vault.store.attachDocument(vault.subject, note.id, {
+    id: document.id, url: document.url, binding: google.binding, publishedBodyHash: desiredHash,
+  }, note.lastEditedAt).catch((error: unknown) => {
+    if (error instanceof SecondBrainConflictError) throw new NotionWorkspaceError('conflict');
+    throw error;
+  });
   if (!attached) throw new NotionWorkspaceError('conflict');
   return attached;
+}
+
+async function syncLinkedDocument(google: GoogleWorkspace, note: SecondBrainNote, desiredHash: string) {
+  const id = note.documentId!;
+  const document = await googleCall(() => google.getNote(id));
+  if (!document || document.body === undefined) throw new NotionWorkspaceError('conflict');
+  const currentHash = noteBodyHash(document.body);
+  if (currentHash === desiredHash) return document;
+  if (!document.revision || currentHash !== note.publishedBodyHash) throw new NotionWorkspaceError('conflict');
+  return googleCall(() => google.updateNote(id, { body: note.body }, document.revision));
 }
 
 export class AssistantWorkspace implements Workspace {
@@ -244,7 +263,8 @@ export class AssistantWorkspace implements Workspace {
         if (!note.documentBinding) throw new NotionWorkspaceError('conflict');
         const google = this.requireGoogle(note.documentBinding);
         const document = await googleCall(() => google.getNote(note.documentId!));
-        if (document && (document.title !== note.title || document.body?.trimEnd() !== note.body.trimEnd())) {
+        if (document && (document.title !== note.title || document.body === undefined
+          || noteBodyHash(document.body) !== noteBodyHash(note.body))) {
           throw new NotionWorkspaceError('conflict');
         }
         if (document) await googleCall(() => google.deleteNote(document.id));

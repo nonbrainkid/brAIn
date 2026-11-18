@@ -6,7 +6,9 @@ Keep `gemini-3.1-flash-lite` as the measured baseline for text planning and dire
 
 The local model-selection record dated 18 November 2026 shows the Telegram and WhatsApp workers switched from Gemini 3.5 Flash-Lite after its observed free-tier daily quota was exhausted. Gemini 3.1 Flash-Lite passed 95 of 99 text cases and 9 of 9 separately scored quoted-content checks, with planner p50 of 1,421 ms. It passed 5 of 5 reference-audio cases with planner p50 of 2,668 ms. The reference set combines two original English Ogg clips and three synthetic reference-language recordings. These results cover the earlier planning protocol and fixture set. They provide no measured note-rewrite quality, new Google Workspace flow quality or field evidence for human Kazakh and mixed speech. See [the dated architecture evidence](../ARCHITECTURE.md#model-selection).
 
-The 18 November Workspace check used six typed cases and two synthetic voice cases. Gemini 3.1 Flash-Lite passed all eight planner cases, including mixed and Kazakh audio. Planner median was 4.18 seconds. The two note-editor requests in that run encountered provider or transport failures. Separate live note-editor checks succeeded on mixed-language text and synthetic English speech. The local Telegram pilot also saved, found and displayed an edited synthetic Russian note. These checks show end-to-end capability and intermittent availability. Gemini 3.8 Flash returned valid metadata, then six generation failures and a 429. The run stopped at the quota error with no 3.8 quality observations.
+The 18 November Workspace check used six typed cases and two synthetic voice cases. Gemini 3.1 Flash-Lite passed all eight planner cases, including mixed and Kazakh audio. Planner median was 4.18 seconds. The two note-editor requests in that run encountered provider or transport failures. Separate live note-editor checks succeeded on mixed-language text and synthetic English speech. The local Telegram pilot also saved, found and displayed an edited synthetic Russian note. Gemini 3.8 Flash returned valid metadata, then six generation failures and a 429. The run stopped at the quota error with no 3.8 quality observations.
+
+Two independent probes using one synthetic English Ogg fixture succeeded with Gemini 3.5 Flash-Lite through transcription, cleanup and storage of both versions in isolated PostgreSQL. The timed probe took 8.8 seconds for planning and 2.2 seconds for editing. The sample establishes a working fallback path for this fixture and gives no estimate of population latency. The runtime can try `GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite` once after a 503 at each eligible stage or a malformed voice plan, within the same user's request budget and before the planner admits a transcript or memory read. The usage ledger labels each model that returned usage.
 
 An earlier Telegram acceptance captured 10,542 input tokens and 396 output tokens across four model calls. Three text replies had median ingress-to-Telegram-API-acceptance latency of 3,504 ms in that run. Use these quantities as small diagnostic samples. Audio and planning costs depend on model calls per request, audio duration, retries, model-specific token usage and reasoning output.
 
@@ -19,6 +21,7 @@ Prices checked 18 November 2026 in USD per million tokens at standard uncached t
 | Model | Input | Output | Implication for brAIn |
 | --- | ---: | ---: | --- |
 | Gemini 3.1 Flash-Lite | $0.25 | $1.50 | Existing text and direct audio planner. Paid audio input is $0.50 per million tokens. [Google pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) |
+| Gemini 3.5 Flash-Lite | $0.30 | $2.50 | Text and audio input at the same rate. Qualified on a synthetic English voice fixture for optional 503 fallback. [Google pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) |
 | Gemini 3.8 Flash through 31 December 2026 | $0.75 | $3.75 | Text and audio input. Posted standard rates rise to $1.50 in and $7.50 out starting 1 January 2027. [Google model capabilities](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) · [Google pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash) |
 | Grok 4.7 below 200K input | $2.00 | $6.00 | Structured text output from text or images. Separate file speech-to-text costs $0.10 per audio hour. 200K-plus requests fall in a different text price tier. [xAI pricing](https://docs.x.ai/developers/pricing) · [Grok 4.7 capabilities](https://docs.x.ai/developers/grok-4-7) · [xAI speech-to-text](https://docs.x.ai/developers/models/speech-to-text) |
 | DeepSeek V4.1 Flash | $0.15 off-peak, $0.30 peak | $0.60 off-peak, $1.20 peak | Existing `deepseek-flash` text benchmark. Separate transcription needed for the current adapter. [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) |
@@ -35,6 +38,7 @@ At 1.5 generation calls per input, 2,500 uncached input tokens and 100 billable 
 | Model | Illustrative text generation cost |
 | --- | ---: |
 | Gemini 3.1 Flash-Lite | $1.16 |
+| Gemini 3.5 Flash-Lite | $1.50 |
 | Gemini 3.8 Flash through 31 December 2026 | $3.38 |
 | Gemini 3.8 Flash starting 1 January 2027 | $6.75 |
 | Grok 4.7 | $8.40 |

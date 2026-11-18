@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import type { ChannelEvent } from '../src/channels.js';
 import { GeminiNoteWriter, NoteCaptureError } from '../src/second-brain-gemini.js';
-import { deleteSecondBrainData, parseNoteCommand, SecondBrain, SecondBrainConflictError, type NoteDraft } from '../src/second-brain.js';
+import { deleteSecondBrainData, noteBodyHash, parseNoteCommand, SecondBrain, SecondBrainConflictError, type NoteDraft } from '../src/second-brain.js';
 
 test('note commands expose presets, a literal mode escape, retrieval and exact typed content', () => {
   assert.deepEqual(parseNoteCommand('/note@Brain_Bot polished Идея\n\nЖоспар '),
@@ -32,6 +32,12 @@ test('verbatim typed capture preserves exact whitespace and punctuation without 
   assert.equal(result.format, 'text');
 });
 
+test('Docs body fingerprints account for its paragraph newline without hiding internal edits', () => {
+  assert.match(noteBodyHash('Жазба'), /^[0-9a-f]{64}$/u);
+  assert.equal(noteBodyHash('Жазба\r\nСтрока  \n'), noteBodyHash('Жазба\nСтрока'));
+  assert.notEqual(noteBodyHash('Жазба\nСтрока'), noteBodyHash('Жазба\n Строка'));
+});
+
 function noteResponse(value: { usable: boolean; title: string; source: string; body: string; transcript: string }): Response {
   return Response.json({
     candidates: [{ finishReason: 'STOP', content: { parts: [
@@ -41,6 +47,23 @@ function noteResponse(value: { usable: boolean; title: string; source: string; b
       promptTokensDetails: [{ modality: 'TEXT', tokenCount: 2 }, { modality: 'AUDIO', tokenCount: 3 }] },
   });
 }
+
+test('the note editor can use one backup on transient unavailability', async () => {
+  const requested: string[] = [];
+  const used: string[] = [];
+  const source = 'Uh, we could, we could send a draft.';
+  const writer = new GeminiNoteWriter('fixture', 'gemini-primary', async (url) => {
+    requested.push(new URL(String(url)).pathname.split('/').at(-1)!);
+    if (requested.length === 1) return new Response(null, { status: 503 });
+    return noteResponse({ usable: true, source, body: 'We could send a draft.', title: 'Draft', transcript: '' });
+  }, 'gemini-backup');
+  const result = await writer.write({ content: { kind: 'text', text: source }, origin: 'command', mode: 'clean',
+    allowFallback: async () => true, reportUsage: async (usage) => { used.push(usage.model); } });
+  assert.deepEqual(requested, ['gemini-primary:generateContent', 'gemini-backup:generateContent']);
+  assert.deepEqual(used, ['gemini-backup']);
+  assert.equal(result.source, source);
+  assert.equal(result.body, 'We could send a draft.');
+});
 
 test('direct audio keeps the literal transcript and separate cleaned note in mixed languages', async () => {
   const source = 'Эм, жоспар, жоспарда we can try апта соңында.';
@@ -110,7 +133,9 @@ if (nativeUrl) {
       assert.equal(await brain.style('owner-one'), 'polished');
       assert.equal(await brain.style('owner-two'), 'clean');
       const [first, replay] = await Promise.all([brain.save('owner-one', event, draft), brain.save('owner-one', event, draft)]);
-      const other = await brain.save('owner-two', event, draft);
+      const originalRequest = 'Запиши заметку: «' + draft.source + '»';
+      const other = await brain.save('owner-two', { ...event, input: { kind: 'text', text: originalRequest } },
+        { ...draft, format: 'text', transcript: undefined, originalRequest });
       assert.equal(first.id, replay.id);
       assert.equal(first.id, (await brain.findByEvent('owner-one', event))?.id);
       assert.notEqual(other.id, first.id);
@@ -130,10 +155,35 @@ if (nativeUrl) {
       await assert.rejects(brain.attachDocument('owner-one', first.id, { ...doc, binding: 'account-two' }), SecondBrainConflictError);
       await assert.rejects(brain.attachDocument('owner-one', first.id,
         { id: 'second', url: 'https://docs.google.com/document/d/second/edit' }), /already linked/);
-      const edited = await brain.update('owner-one', first.id, { body: 'Обсудить проект с Данияром.', status: 'cancelled' }, first.lastEditedAt);
+      const polished = await brain.rewrite('owner-one', first.id, { body: 'С Данияром обсудим презентацию.', mode: 'polished' }, first.lastEditedAt);
+      assert.equal(polished?.mode, 'polished');
+      assert.equal(polished?.body, 'С Данияром обсудим презентацию.');
+      assert.equal(polished?.source, draft.source);
+      assert.equal(polished?.transcript, draft.transcript);
+      assert.equal(polished?.publishedBodyHash, noteBodyHash(draft.body));
+      assert.deepEqual(await brain.rewrite('owner-one', first.id, { body: polished!.body, mode: 'polished' }, polished!.lastEditedAt), polished);
+      assert.equal(await brain.rewrite('owner-two', first.id, { body: 'Forged rewrite', mode: 'polished' }, polished!.lastEditedAt), null);
+      const rewrittenText = await brain.rewrite('owner-two', other.id, { body: polished!.body, mode: 'polished' }, other.lastEditedAt);
+      assert.equal(rewrittenText?.originalRequest, originalRequest);
+      assert.equal(rewrittenText?.source, draft.source);
+      await assert.rejects(brain.rewrite('owner-one', first.id, { body: 'Stale rewrite', mode: 'polished' }, first.lastEditedAt),
+        SecondBrainConflictError);
+      await assert.rejects(brain.attachDocument('owner-one', first.id, doc, first.lastEditedAt), SecondBrainConflictError);
+      const verbatim = await brain.rewrite('owner-one', first.id, { body: 'Use the stored source instead', mode: 'verbatim' }, polished!.lastEditedAt);
+      assert.equal(verbatim?.body, draft.source);
+      const publishedBodyHash = noteBodyHash(verbatim!.body);
+      const published = await brain.attachDocument('owner-one', first.id, { ...doc, publishedBodyHash }, verbatim!.lastEditedAt);
+      assert.equal(published?.publishedBodyHash, publishedBodyHash);
+      assert.equal(published?.lastEditedAt, verbatim!.lastEditedAt);
+      assert.deepEqual(await brain.attachDocument('owner-one', first.id, doc, verbatim!.lastEditedAt), published);
+
+      const edited = await brain.update('owner-one', first.id, { body: 'Обсудить проект с Данияром.', mode: 'clean', status: 'cancelled' },
+        published!.lastEditedAt);
       assert.equal(edited?.source, draft.source);
       assert.equal(edited?.status, 'cancelled');
       assert.deepEqual(await brain.recall('owner-one'), []);
+      assert.equal(await brain.rewrite('owner-one', first.id, { body: 'Cannot rewrite archived note', mode: 'polished' }, edited!.lastEditedAt), null);
+      assert.deepEqual(await brain.get('owner-one', first.id), edited);
       await assert.rejects(brain.update('owner-one', first.id, { status: 'open' }, first.lastEditedAt), SecondBrainConflictError);
       await brain.update('owner-one', first.id, { status: 'open' }, edited?.lastEditedAt);
       assert.equal((await brain.recall('owner-one', 'проект'))[0]?.id, first.id);

@@ -141,6 +141,7 @@ export class BrainAgent {
     const content = await this.#content(event.input, loadVoice);
     const now = event.receivedAt;
     const input: PlannerInput = { content, timezone: account.timezone, now };
+    if (account.allowModel) input.allowFallback = account.allowModel;
     if (account.workspace.findExact) input.exactLookup = true;
     if (account.prepareCreate) input.noteCapture = true;
     let heardText: string | undefined;

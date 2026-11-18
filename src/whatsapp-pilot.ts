@@ -293,8 +293,9 @@ async function main(useWaha: boolean): Promise<void> {
   const key = inboxKey();
   const plannerKey = requireEnv('GEMINI_API_KEY');
   const model = process.env.GEMINI_MODEL?.trim() || undefined;
-  const planner = new GeminiPlanner(plannerKey, model);
-  const noteWriter = new GeminiNoteWriter(plannerKey, model);
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || undefined;
+  const planner = new GeminiPlanner(plannerKey, model, fetch, fallbackModel);
+  const noteWriter = new GeminiNoteWriter(plannerKey, model, fetch, fallbackModel);
   const pool = databasePool();
   const secondBrain = new SecondBrain(pool, key);
   const googleOnboarding = configuredGoogleOnboarding(pool, key);
@@ -342,9 +343,16 @@ async function main(useWaha: boolean): Promise<void> {
           const google = await googleOnboarding?.get({ provider: 'whatsapp', accountId, senderId: event.senderId }, checkAccess) ?? undefined;
           const taskReply = await googleTaskListCommand(event, google);
           if (taskReply) return taskReply;
+          const allowModel = async () => {
+            await checkAccess();
+            return usage.allowAttempt(event, modelLimit);
+          };
+          const reportUsage = (metrics: Parameters<UsageLedger['record']>[1]) =>
+            usage.record(event, metrics).catch(() => console.error('Model usage recording failed'));
           const subject = privacySubject(key, 'whatsapp', accountId, event.senderId);
           const vault: NoteVault = { store: secondBrain, subject };
-          const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess });
+          const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess,
+            writer: noteWriter, allowModel, reportUsage });
           if (noteReply) return noteReply;
           let scoped = decodeWhatsAppDecision({ ...event, accountId: binding });
           if (isActionHistoryCommand(scoped)) return { text: formatActionHistory(await journal.recent(scoped)) };
@@ -357,12 +365,6 @@ async function main(useWaha: boolean): Promise<void> {
           const legacy = await createNotionWorkspace(settings, createNotionBudgetedFetch(pool, key, fetch, { beforeDispatch: checkAccess }));
           const workspace = new AssistantWorkspace({ notion: legacy, google, vault, timezone: settings.timezone, now: event.receivedAt,
             googleAiGrounding: process.env.GOOGLE_WORKSPACE_AI_GROUNDING === 'true' });
-          const allowModel = async () => {
-            await checkAccess();
-            return usage.allowAttempt(event, modelLimit);
-          };
-          const reportUsage = (metrics: Parameters<UsageLedger['record']>[1]) =>
-            usage.record(event, metrics).catch(() => console.error('Model usage recording failed'));
           try {
             return await brain.respond(scoped, {
               workspace, timezone: settings.timezone, requireApproval: !waha, supportsPeople: Boolean(settings.dataSourceIds.person),

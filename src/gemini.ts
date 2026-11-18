@@ -143,19 +143,44 @@ export function planningInstructions(input: PlannerInput): string {
 
 export class GeminiPlanner implements Planner {
   readonly #url: string;
+  readonly #fallback?: GeminiPlanner;
 
   constructor(
     private readonly key: string,
     private readonly model: string = defaultGeminiModel,
     private readonly request: typeof fetch = globalThis.fetch,
+    fallbackModel?: string,
   ) {
     if (!key.trim() || !/^gemini-[a-z0-9.-]+$/.test(model)) {
       throw new GeminiPlannerError('Invalid Gemini planner configuration');
     }
     this.#url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
+    if (fallbackModel && fallbackModel !== model) this.#fallback = new GeminiPlanner(key, fallbackModel, request);
   }
 
   async plan(input: PlannerInput): Promise<Plan> {
+    if (!this.#fallback) return this.#plan(input);
+    let progress = false;
+    try {
+      return await this.#plan({
+        ...input,
+        reportTranscript: async (text) => {
+          progress = true;
+          await input.reportTranscript?.(text);
+        },
+        ...(input.searchMemory ? { searchMemory: async (search) => {
+          progress = true;
+          return input.searchMemory!(search);
+        } } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof GeminiPlannerError) || (error.status !== 502 && error.status !== 503) || progress
+        || (input.allowFallback && !await input.allowFallback())) throw error;
+      return this.#fallback.plan(input);
+    }
+  }
+
+  async #plan(input: PlannerInput): Promise<Plan> {
     const { content, earlierTurn, forwardedMeetingText } = input;
     const instructions = planningInstructions(input);
 
@@ -244,9 +269,14 @@ export class GeminiPlanner implements Planner {
         // Reuse the first valid transcript if the model failed to structure the action.
         if (input.noteCapture && transcript && !reportedTranscript) {
           await input.reportTranscript?.(transcript);
-          return this.plan({ ...input, content: { kind: 'text', text: transcript }, reportTranscript: undefined });
+          return this.#plan({ ...input, content: { kind: 'text', text: transcript }, reportTranscript: undefined });
         }
-        throw new GeminiPlannerError('Gemini planner returned an invalid proposal');
+        const completion = z.object({ candidates: z.tuple([z.object({
+          finishReason: z.enum(['STOP', 'MAX_TOKENS']),
+        })]) }).safeParse(payload);
+        // An incomplete or malformed audio proposal can be retried. Respect explicit provider blocks.
+        const invalidAudioStatus = needsTranscript && input.noteCapture && completion.success ? 502 : undefined;
+        throw new GeminiPlannerError('Gemini planner returned an invalid proposal', invalidAudioStatus);
       }
 
       if (transcript !== undefined && !reportedTranscript && input.reportTranscript) {

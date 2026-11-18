@@ -119,6 +119,7 @@ export interface PlannerInput {
   reportTranscript?: (text: string) => Promise<void>;
   exactLookup?: boolean;
   noteCapture?: boolean;
+  allowFallback?: () => Promise<boolean>;
 }
 
 export type PlannerContent = { kind: 'text'; text: string } | { kind: 'audio'; mimeType: string; bytes: Uint8Array };

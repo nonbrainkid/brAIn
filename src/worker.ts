@@ -38,8 +38,10 @@ const conversations = new ConversationMemory(pool, key);
 const secondBrain = new SecondBrain(pool, key);
 const plannerKey = process.env.GEMINI_API_KEY?.trim();
 const model = process.env.GEMINI_MODEL?.trim() || undefined;
-const agent = plannerKey ? new BrainAgent(new GeminiPlanner(plannerKey, model), journal, Date.now, clarifications, conversations) : null;
-const noteWriter = plannerKey ? new GeminiNoteWriter(plannerKey, model) : null;
+const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || undefined;
+const agent = plannerKey ? new BrainAgent(new GeminiPlanner(plannerKey, model, fetch, fallbackModel),
+  journal, Date.now, clarifications, conversations) : null;
+const noteWriter = plannerKey ? new GeminiNoteWriter(plannerKey, model, fetch, fallbackModel) : null;
 const telegram = new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN'));
 const telegramAccount = requireEnv('TELEGRAM_ACCOUNT_ID');
 const activeUsers = telegramActiveUsers();
@@ -143,12 +145,19 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   const google = await googleOnboarding?.get(identity, checkAccess) ?? undefined;
   const taskReply = await googleTaskListCommand(event, google);
   if (taskReply) return taskReply;
-  const settings = manualNotionErased ? null : await notion.settings(identity);
-  const profile = await profiles.get(identity);
+  const allowModel = async () => {
+    await checkAccess();
+    return usageLedger.allowAttempt(event, modelLimit);
+  };
+  const reportUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
+    usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
   const subject = privacySubject(key, 'telegram', telegramAccount, event.senderId);
   const vault: NoteVault = { store: secondBrain, subject };
-  const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess });
+  const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess,
+    writer: noteWriter, allowModel, reportUsage });
   if (noteReply) return noteReply;
+  const settings = manualNotionErased ? null : await notion.settings(identity);
+  const profile = await profiles.get(identity);
   if (settingsCommand?.kind === 'show') {
     const reminder = profile.reminderMinutes === undefined ? settings?.reminderMinutes : profile.reminderMinutes;
     const briefing = profile.briefingTime === undefined ? settings?.briefingTime : profile.briefingTime;
@@ -162,7 +171,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   if (isStart || /^\/help(?:@[\w_]+)?$/u.test(text)) {
     return { text: [
       'Напиши или надиктуй встречу, задачу или заметку. Для встречи укажи дату и время.',
-      'Заметки: /note <текст> · /notes · /note-style',
+      'Заметки: /note <текст> · /notes · /note-style · /note-rewrite',
       google ? 'Google подключён. Встречи идут в Calendar, задачи в Tasks (/tasks), копии заметок в Docs.'
         : 'Подключить Google: /google. Подключить Notion: /connect.',
     ].join('\n') };
@@ -173,12 +182,6 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   const notionWorkspace = settings ? await notion.workspace(identity, settings, checkAccess) : undefined;
   const workspace = new AssistantWorkspace({ notion: notionWorkspace, google, vault, timezone, now: event.receivedAt,
     googleAiGrounding: process.env.GOOGLE_WORKSPACE_AI_GROUNDING === 'true' });
-  const allowModel = async () => {
-    await checkAccess();
-    return usageLedger.allowAttempt(event, modelLimit);
-  };
-  const reportUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
-    usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
   try {
     const reply = await agent.respond(event, {
       workspace, timezone, workspaceKey: binding,

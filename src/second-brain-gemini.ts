@@ -14,6 +14,7 @@ export interface GeminiNoteInput {
   body?: string | null;
   receivedAt?: string;
   reportUsage?: (usage: ModelUsage) => Promise<void>;
+  allowFallback?: () => Promise<boolean>;
 }
 
 export class NoteCaptureError extends Error {
@@ -68,14 +69,26 @@ function quotedNoteBody(payload: string): string | undefined {
 
 export class GeminiNoteWriter {
   readonly #url: string;
+  readonly #fallback?: GeminiNoteWriter;
 
   constructor(private readonly key: string, private readonly model: string = defaultGeminiModel,
-    private readonly request: typeof fetch = globalThis.fetch) {
+    private readonly request: typeof fetch = globalThis.fetch, fallbackModel?: string) {
     if (!key.trim() || !/^gemini-[a-z0-9.-]+$/u.test(model)) throw new GeminiPlannerError('Invalid Gemini note configuration');
     this.#url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
+    if (fallbackModel && fallbackModel !== model) this.#fallback = new GeminiNoteWriter(key, fallbackModel, request);
   }
 
   async write(input: GeminiNoteInput): Promise<NoteDraft> {
+    try {
+      return await this.#write(input);
+    } catch (error) {
+      if (!this.#fallback || !(error instanceof GeminiPlannerError) || error.status !== 503
+        || (input.allowFallback && !await input.allowFallback())) throw error;
+      return this.#fallback.write(input);
+    }
+  }
+
+  async #write(input: GeminiNoteInput): Promise<NoteDraft> {
     const { content, mode, origin, receivedAt } = input;
     const format = input.format ?? (content.kind === 'audio' ? 'audio' : 'text');
     if (content.kind === 'text') {

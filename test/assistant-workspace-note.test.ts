@@ -7,7 +7,7 @@ import { ActionJournal } from '../src/action-journal.js';
 import { BrainAgent } from '../src/agent.js';
 import type { Planner } from '../src/agent-contracts.js';
 import { noteCommand, notePlanning } from '../src/assistant-notes.js';
-import { AssistantWorkspace } from '../src/assistant-workspace.js';
+import { AssistantWorkspace, mirrorNote } from '../src/assistant-workspace.js';
 import type { ChannelEvent } from '../src/channels.js';
 import type { GoogleNote, GoogleWorkspace } from '../src/google-api.js';
 import { GeminiNoteWriter, NoteCaptureError } from '../src/second-brain-gemini.js';
@@ -45,16 +45,24 @@ if (nativeUrl) {
           assert.ok(operationId);
           assert.deepEqual(doc, { title, body });
           writes.push('create');
-          copied = { ...doc, id: 'fake_document', url: 'https://docs.google.com/document/d/fake_document/edit' };
+          copied = { ...doc, id: 'fake_document', url: 'https://docs.google.com/document/d/fake_document/edit', revision: 'original-revision' };
           return copied;
         },
         getNote: async (id) => copied?.id === id ? copied : null,
+        updateNote: async (id, patch, expectedRevision) => {
+          assert.equal(id, copied?.id);
+          assert.equal(expectedRevision, copied?.revision);
+          assert.ok(copied);
+          writes.push('edit');
+          copied = { ...copied, ...patch, revision: 'updated-revision' };
+          return copied;
+        },
         deleteNote: async (id) => {
           assert.equal(id, copied?.id);
           writes.push('delete');
           copied = null;
         },
-      } satisfies Pick<GoogleWorkspace, 'binding' | 'createNote' | 'getNote' | 'deleteNote'>;
+      } satisfies Pick<GoogleWorkspace, 'binding' | 'createNote' | 'getNote' | 'deleteNote' | 'updateNote'>;
       const workspace = new AssistantWorkspace({ vault, timezone, now, google: google as GoogleWorkspace });
       let drafts = 0;
       let refused = false;
@@ -129,6 +137,28 @@ if (nativeUrl) {
       assert.deepEqual(writes, ['create', 'delete']);
       assert.equal((await store.get(vault.subject, saved!.id))?.status, 'cancelled');
       assert.deepEqual(await store.recall(vault.subject), []);
+
+      const second = await store.create(vault.subject, 'second-capture', { title, body, source, transcript, mode: 'clean', format: 'audio' });
+      await mirrorNote(vault, google as GoogleWorkspace, second);
+      const rewrite = request('12', { kind: 'text', text: '/note-rewrite ' + second.id + ' verbatim' });
+      const rewritten = await noteCommand(rewrite, noteCommands);
+      assert.match(rewritten?.text ?? '', /verbatim[\s\S]*docs\.google\.com/);
+      const raw = await store.get(vault.subject, second.id);
+      assert.equal(raw?.body, source);
+      assert.equal(raw?.transcript, transcript);
+      assert.equal((await google.getNote('fake_document'))?.body, source);
+      assert.deepEqual(await noteCommand(rewrite, noteCommands), rewritten);
+      assert.deepEqual(writes, ['create', 'delete', 'create', 'edit']);
+
+      const document = await google.getNote('fake_document');
+      assert.ok(document);
+      copied = { ...document, revision: 'external-revision', body: 'Changed directly in Google Docs.' };
+      await store.rewrite(vault.subject, second.id, { mode: 'clean', body }, raw!.lastEditedAt);
+      const sync = request('13', { kind: 'text', text: '/note-sync ' + second.id });
+      assert.match((await noteCommand(sync, noteCommands))?.text ?? '', /отличается от последней сохранённой версии/);
+      assert.equal((await google.getNote('fake_document'))?.body, 'Changed directly in Google Docs.');
+      assert.equal((await store.get(vault.subject, second.id))?.body, body);
+      assert.deepEqual(writes, ['create', 'delete', 'create', 'edit']);
     } finally {
       await pool.end();
       await schemaOwner.query('DROP SCHEMA ' + schema + ' CASCADE');

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { Entry, MemorySearch } from './agent-contracts.js';
@@ -29,6 +29,7 @@ const attachedDocument = z.strictObject({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,180}$/u),
   url: z.string().url().max(600),
   binding: z.string().min(1).max(300).optional(),
+  publishedBodyHash: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 }).refine(({ id, url }) => {
   const parsed = new URL(url);
   return parsed.origin === 'https://docs.google.com'
@@ -41,9 +42,22 @@ type NotePayload = z.infer<typeof payloadSchema>;
 type NoteStatus = 'open' | 'cancelled';
 export type SecondBrainNote = NoteDraft & {
   id: string; status: NoteStatus; receivedAt: string; lastEditedAt: string;
-  documentId?: string; documentBinding?: string; url?: string;
+  documentId?: string; documentBinding?: string; publishedBodyHash?: string; url?: string;
 };
-export type NoteChanges = Partial<Pick<SecondBrainNote, 'title' | 'body' | 'status'>>;
+export type NoteChanges = Partial<Pick<SecondBrainNote, 'title' | 'body' | 'mode' | 'status'>>;
+type NoteRewrite = Pick<NoteDraft, 'mode' | 'body'>;
+
+export function noteBodyHash(text: string): string {
+  return createHash('sha256').update(text.replaceAll('\r\n', '\n').trimEnd(), 'utf8').digest('hex');
+}
+
+function editPayload(before: NotePayload, changes: Omit<NoteChanges, 'status'>): NotePayload {
+  const mode = changes.mode ?? before.mode;
+  const body = changes.mode === 'verbatim' ? before.source : changes.body ?? before.body;
+  const document = before.document && !before.document.publishedBodyHash && body !== before.body
+    ? { ...before.document, publishedBodyHash: noteBodyHash(before.body) } : before.document;
+  return { ...before, title: changes.title ?? before.title, body, mode, ...(document ? { document } : {}) };
+}
 
 export class SecondBrainConflictError extends Error {
   constructor() {
@@ -195,24 +209,28 @@ export class SecondBrain {
   }
 
   async update(subjectKey: string, id: string, changes: NoteChanges, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
-    const checked = z.strictObject({
-      title: noteTitle.optional(), body: noteText.optional(), status: z.enum(['open', 'cancelled']).optional(),
+    const { status, ...checked } = z.strictObject({
+      title: noteTitle.optional(), body: noteText.optional(), mode: noteStyle.optional(), status: z.enum(['open', 'cancelled']).optional(),
     }).parse(changes);
-    return this.#update(subjectKey, id, (before) => ({
-      payload: { ...before,
-        ...(checked.title === undefined ? {} : { title: checked.title }),
-        ...(checked.body === undefined ? {} : { body: checked.body }) },
-      status: checked.status,
-    }), expectedEditedAt);
+    return this.#update(subjectKey, id, (before) => ({ payload: editPayload(before, checked), status }),
+      expectedEditedAt, checked.mode !== undefined || checked.body !== undefined);
   }
 
-  async attachDocument(subjectKey: string, id: string, document: NoteDocument): Promise<SecondBrainNote | null> {
+  async rewrite(subjectKey: string, id: string, changes: NoteRewrite, expectedEditedAt: string): Promise<SecondBrainNote | null> {
+    const checked = z.strictObject({ mode: noteStyle, body: noteText }).parse(changes);
+    const expected = z.iso.datetime().parse(expectedEditedAt);
+    return this.#update(subjectKey, id, (before) => ({ payload: editPayload(before, checked) }), expected, true);
+  }
+
+  async attachDocument(subjectKey: string, id: string, document: NoteDocument, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
     const value = attachedDocument.parse(document);
     return this.#update(subjectKey, id, (before) => {
       if (before.document && before.document.id !== value.id) throw new Error('Note is already linked to another document');
       if (before.document?.binding && before.document.binding !== value.binding) throw new SecondBrainConflictError();
-      return { payload: { ...before, document: value }, contentChanged: false };
-    });
+      const publishedBodyHash = value.publishedBodyHash ?? before.document?.publishedBodyHash;
+      return { payload: { ...before, document: { ...value, ...(publishedBodyHash ? { publishedBodyHash } : {}) } },
+        contentChanged: false };
+    }, expectedEditedAt, true);
   }
 
   async recall(subjectKey: string, query = '', limit = 10): Promise<SecondBrainNote[]> {
@@ -280,18 +298,19 @@ export class SecondBrain {
     const { document, ...payload } = this.#decode(subjectKey, row);
     return { ...payload, id: row.id, status: row.status, receivedAt: row.received_at.toISOString(),
       lastEditedAt: row.updated_at.toISOString(), ...(document ? { documentId: document.id, url: document.url,
-        ...(document.binding ? { documentBinding: document.binding } : {}) } : {}) };
+        ...(document.binding ? { documentBinding: document.binding } : {}),
+        ...(document.publishedBodyHash ? { publishedBodyHash: document.publishedBodyHash } : {}) } : {}) };
   }
 
   async #update(subjectKey: string, id: string,
     change: (before: NotePayload) => { payload: NotePayload; status?: NoteStatus; contentChanged?: boolean },
-    expectedEditedAt?: string): Promise<SecondBrainNote | null> {
+    expectedEditedAt?: string, openOnly = false): Promise<SecondBrainNote | null> {
     if (!noteId.safeParse(id).success) return null;
     return this.#write(subjectKey, undefined, async (client) => {
       const { rows: [row] } = await client.query<NoteRow>(`
         SELECT * FROM second_brain_notes WHERE subject_key = $1 AND id = $2 FOR UPDATE
       `, [subjectKey, id]);
-      if (!row) return null;
+      if (!row || (openOnly && row.status !== 'open')) return null;
       if (expectedEditedAt !== undefined && row.updated_at.toISOString() !== expectedEditedAt) throw new SecondBrainConflictError();
       const before = this.#decode(subjectKey, row);
       const { payload, status = row.status, contentChanged = true } = change(before);
