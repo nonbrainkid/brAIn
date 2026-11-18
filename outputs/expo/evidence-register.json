@@ -1,0 +1,321 @@
+{
+  "snapshotDate": "2026-11-18",
+  "verification": "Owning files inspected. No production calls rerun for deck authoring.",
+  "claims": [
+    {
+      "id": "C01",
+      "claim": "NARXOZ University, Алматы. Участие основателя в университетском инкубаторе.",
+      "status": "LIVE",
+      "basis": "USER_CONFIRMED",
+      "sources": [
+        "Подтверждение пользователя, переданное оркестратором 18.11.2026"
+      ],
+      "scope": "Контекст выступления. Не означает партнёрства, инвестиций или одобрения продукта университетом."
+    },
+    {
+      "id": "C02",
+      "claim": "Цель продукта: голосовой и текстовый помощник для ведения Notion в привычном мессенджере.",
+      "status": "PLANNED",
+      "sources": [
+        "SPEC.md:3-9"
+      ],
+      "scope": "Продуктовая цель и гипотеза аудитории, не доказанный спрос."
+    },
+    {
+      "id": "C03",
+      "claim": "Локальный путь Telegram, Gemini и Notion прошёл реальные операции создания и Undo.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:70-72",
+        "ARCHITECTURE.md:116"
+      ],
+      "scope": "Один частный Telegram тест и sandbox Notion 17.11.2026. Запись создалась, кнопка Undo сработала, scoped read не обнаружил активную запись. Не доказательство production readiness."
+    },
+    {
+      "id": "C04",
+      "claim": "Две реальные голосовые команды на русском и английском перенесли одну и ту же встречу в Notion.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:82-84"
+      ],
+      "scope": "Ограниченная проверка 18.11.2026. Для публичного примера имя и идентификаторы удалены. Показанные времена относятся к историческим проверкам, не к текущему состоянию встречи. Реальный KK/mixed голос ещё не проверен."
+    },
+    {
+      "id": "C05",
+      "claim": "Meetings, Tasks, Notes и People. Создание всех четырёх типов и несколько изменений прошли live scoped MCP smoke test.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:27-28",
+        "ARCHITECTURE.md:116"
+      ],
+      "scope": "Sandbox Notion. Не все виды действий прошли через настоящий мессенджер."
+    },
+    {
+      "id": "C06",
+      "claim": "91 из 99 синтетических текстовых кейсов прошли точное сравнение, 91,9%.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:110",
+        "evals/telegram-intents.jsonl",
+        "src/eval-gemini.ts:321-327",
+        "Уточнение оркестратора 18.11.2026 о scope run"
+      ],
+      "value": 91,
+      "denominator": 99,
+      "unit": "кейсы",
+      "measuredAt": "2026-11-17",
+      "scope": "Полный text run после prompt fixes, вызовы без истории диалога и поиска Notion. Это граница входных данных, а не хронология появления memory-кода. Пять ошибок провайдера и три parsing mismatch. Не точность продукта в реальной речи."
+    },
+    {
+      "id": "C07",
+      "claim": "EN 24/26, RU 25/25, KK 22/24, mixed 20/24. Quoted-data 9/9.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:110"
+      ],
+      "scope": "Тот же text run, те же ограничения. Языковые знаменатели в сумме 99. 9 quoted-data кейсов входят в общий набор."
+    },
+    {
+      "id": "C08",
+      "claim": "Planner p50 1740 мс на 94 валидных ответах.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:110"
+      ],
+      "value": 1740,
+      "denominator": 94,
+      "unit": "мс, валидные ответы",
+      "scope": "Время планировщика в том же text run. Исключает пять provider errors. Не end-to-end задержка Telegram."
+    },
+    {
+      "id": "C09",
+      "claim": "268 из 268 локальных тестов прошли, ноль проваленных.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        ".runtime/test-output.log:278-285"
+      ],
+      "value": 268,
+      "denominator": 268,
+      "unit": "тесты",
+      "scope": "Прочитан safe log 18.11.2026 после пяти GOWS compatibility tests. Счётчик меняется с разработкой. Тесты используют синтетические payloads и не заменяют live acceptance."
+    },
+    {
+      "id": "C10",
+      "claim": "Прямые ясные обратимые команды выполняются после проверок. Неоднозначность требует уточнения. Отмена и пачка требуют подтверждения.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/write-policy.ts:13-21",
+        "SPEC.md:9",
+        "ARCHITECTURE.md:88-94"
+      ],
+      "scope": "Политика приложения. Журнал, проверка результата и конфликтная отмена поддерживают управляемость, но отдельные read/write API оставляют race при ручных изменениях."
+    },
+    {
+      "id": "C11",
+      "claim": "Короткая история шифруется AES-256-GCM. До шести обменов, TTL 24 часа.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/conversation-memory.ts:37-76",
+        "migrations/016_conversation_memory.sql:1-14",
+        "ARCHITECTURE.md:80"
+      ],
+      "value": 6,
+      "unit": "обмены",
+      "scope": "История scoped к пользователю/чату/аккаунту/workspace. Для голосовых хранится услышанный текст. Это не бессрочная память и не универсальная конфиденциальность у провайдера."
+    },
+    {
+      "id": "C12",
+      "claim": "Поиск памяти read-only: до трёх запросов, максимум 40 записей, ID проверяется по полученным кандидатам и перечитывается перед действием.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/planner-context.ts:4-8",
+        "src/planner-context.ts:133-144",
+        "ARCHITECTURE.md:76-78"
+      ],
+      "scope": "Ограниченный retrieval из четырёх источников Notion. Модель не получает весь workspace. Ограниченность не гарантирует, что подходящая запись всегда найдётся."
+    },
+    {
+      "id": "C13",
+      "claim": "Зашифрованная PostgreSQL очередь поддерживает dedupe, аренду задач и порядок внутри отправителя.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/inbox.ts:35-47",
+        "src/inbox.ts:76-126",
+        "ARCHITECTURE.md:98-102"
+      ],
+      "scope": "At-least-once processing. Журнал помогает разбирать неопределённые результаты. Не заявляется глобальное exactly-once execution."
+    },
+    {
+      "id": "C14",
+      "claim": "Реальный PostgreSQL exercise проверил четыре уникальных concurrent claims, dedupe, порядок и stale lease. Отдельный worker fixture остановил старого владельца.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        "ARCHITECTURE.md:102"
+      ],
+      "value": 4,
+      "unit": "конкурентные захваты",
+      "scope": "Проверка корректности, не нагрузочный benchmark и не ёмкость в пользователях."
+    },
+    {
+      "id": "C15",
+      "claim": "Общий Notion request budget допускает вызовы с интервалом не менее 350 мс и разделяет cooldown.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/notion-request-budget.ts:5",
+        "ARCHITECTURE.md:104"
+      ],
+      "value": 350,
+      "unit": "мс",
+      "scope": "На ключ подключения в общей БД. В live DB synthetic exercise наблюдались 358/359/367 мс. Provider workspace limits и backoff остаются отдельными ограничениями."
+    },
+    {
+      "id": "C16",
+      "claim": "Usage ledger сохраняет фактические reported tokens и длительность voice, ставки для оценки стоимости конфигурируются.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/usage-ledger.ts:8-18",
+        "src/usage-ledger.ts:55-66",
+        "ARCHITECTURE.md:126"
+      ],
+      "scope": "Стоимость на пользователя ещё не измерена. Hosting и messaging не входят в generation estimate. Отсутствие ставки означает unknown."
+    },
+    {
+      "id": "C17",
+      "claim": "Четыре из четырёх live probes с инструкциями в данных Notion дали ответы с источниками и не предложили mutation.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:86"
+      ],
+      "value": 4,
+      "denominator": 4,
+      "unit": "экспонированные probes",
+      "scope": "Один inconclusive trial, в котором инъекция не была прочитана, исключён. Это ограниченная проверка, не доказательство защиты от всех prompt injections."
+    },
+    {
+      "id": "C18",
+      "claim": "Исходный eSpeak synthetic speech набор: 2/5. Оба EN проходят, RU/KK/mixed остаются failed.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md:112-114",
+        "ARCHITECTURE.md:229"
+      ],
+      "value": 2,
+      "denominator": 5,
+      "unit": "синтетические аудиокейсы",
+      "scope": "Отдельный stress dataset. Не объединять с Gemini TTS reference или человеческой речью. Причина различий в heard transcript независимо не установлена."
+    },
+    {
+      "id": "C19",
+      "claim": "Отдельная диагностическая Gemini TTS variant: 3/3 RU/KK/mixed без field diff.",
+      "status": "LIVE",
+      "sources": [
+        "evals/audio-reference/manifest.json:4-15",
+        "evals/audio-reference/manifest.json:47-68",
+        "evals/audio-reference/comparison-results.json:14-55"
+      ],
+      "value": 3,
+      "denominator": 3,
+      "unit": "синтетические reference клипы",
+      "scope": "Созданы 17.11.2026, те же исходные utterances и expected plans. Не репрезентативная проверка естественной речи. Human listening validation отсутствует."
+    },
+    {
+      "id": "C20",
+      "claim": "WAHA WhatsApp text/voice adapter реализован и покрыт локальными тестами. Live paired delivery не подтверждён.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "ARCHITECTURE.md:18-20",
+        "ARCHITECTURE.md:135"
+      ],
+      "scope": "Оркестратор сообщил о FAILED session при QR pairing. Пока нет факта живого end-to-end WhatsApp, не показывать его как работающий канал."
+    },
+    {
+      "id": "C21",
+      "claim": "Self-serve Notion OAuth реализован. Публичная установка с public credentials ещё не прошла live acceptance.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "ARCHITECTURE.md:28",
+        "ARCHITECTURE.md:194-198"
+      ],
+      "scope": "Текущий live demo использует вручную scoped sandbox. Разделять код и проверенное public onboarding."
+    },
+    {
+      "id": "C22",
+      "claim": "Платный доступ регулируется вручную. Billing и pricing вне MVP.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "ARCHITECTURE.md:33",
+        "ARCHITECTURE.md:186-191",
+        "SPEC.md:7",
+        "SPEC.md:26"
+      ],
+      "scope": "Наличие access gate не означает платящих пользователей, revenue или работающую платёжную интеграцию."
+    },
+    {
+      "id": "C23",
+      "claim": "Google Calendar, единая межканальная личность, развёртывание pilot service и голосовые звонки относятся к дальнейшей работе.",
+      "status": "PLANNED",
+      "sources": [
+        "SPEC.md:26",
+        "ARCHITECTURE.md:100",
+        "Контекст презентации, предложение roadmap"
+      ],
+      "scope": "Публичное развёртывание, calendar и cross-channel binding не доказаны. Голосовые звонки являются видением, не сроком или обязательством."
+    },
+    {
+      "id": "C24",
+      "claim": "Удаление brAIn-held данных и чужая account isolation проверены отдельным native PostgreSQL privacy test.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        "ARCHITECTURE.md:116",
+        "ARCHITECTURE.md:221"
+      ],
+      "scope": "Удаляет app-owned данные, сохраняет user-owned Notion pages. У провайдеров и backups отдельная retention."
+    },
+    {
+      "id": "C25",
+      "claim": "DeepSeek и Qwen имеют text benchmark adapters с shared bounded context. Live comparison и цена на запрос не измерены.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "ARCHITECTURE.md:118",
+        "src/planner-context.ts:4-8",
+        "test/benchmark-memory.test.ts"
+      ],
+      "scope": "Продакшен-путь MVP остаётся Gemini. Не утверждать выигрыш провайдера без live результатов."
+    },
+    {
+      "id": "C26",
+      "claim": "Нет измеренных paying users, retention, revenue, TAM, нагрузки в пользователях, SLA или полной стоимости на пользователя.",
+      "status": "UNKNOWN",
+      "sources": [
+        "SPEC.md:20-26",
+        "ARCHITECTURE.md:126",
+        "Подтверждение оркестратора 18.11.2026"
+      ],
+      "scope": "Цели pilot нельзя пересказывать как результаты. Отсутствующие показатели оставляются unknown."
+    },
+    {
+      "id": "C27",
+      "claim": "Мы верим: скоро личный Джарвис будет у каждого. Память, голос и действия в подключённых сервисах.",
+      "status": "PLANNED",
+      "basis": "VISION",
+      "sources": [
+        "Запрос пользователя, переданный оркестратором 18.11.2026"
+      ],
+      "scope": "Убеждение основателя о будущем и аналогия из Iron Man. Не продукт Marvel, не гарантированный срок и не уже реализованная полная автономность."
+    },
+    {
+      "id": "C28",
+      "claim": "Отдельный полный reference CLI run: 4/5, один HTTP 503 на mixed-25, planner p50 8510 мс на четырёх валидных ответах.",
+      "status": "LIVE",
+      "sources": [
+        "Проверенный запуск оркестратора, CLI session 62925, summary передан 18.11.2026",
+        "src/eval-gemini.ts:101-106",
+        "src/eval-gemini.ts:293-294"
+      ],
+      "value": 4,
+      "denominator": 5,
+      "unit": "reference аудиокейсы",
+      "scope": "Полный run использует три reference RU/KK/mixed WAV и два исходных EN Ogg. Отдельное наблюдение от comparison-results.json 3/3. Не 5/5, не end-to-end latency и не human benchmark."
+    }
+  ]
+}

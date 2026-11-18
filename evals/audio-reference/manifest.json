@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "variant": "reference",
+  "datasetType": "synthetic-gemini-tts-reference",
+  "description": "Canonical diagnostic audio variant using the exact original corpus utterances. This is separate from the original eSpeak stress dataset and does not replace its measurements.",
+  "createdAt": "2026-11-17T18:52:07.652Z",
+  "credentialsIncluded": false,
+  "privateKeys": "none",
+  "sourceDataset": {
+    "variant": "original",
+    "type": "synthetic-espeak-stress",
+    "corpus": "../telegram-intents.jsonl",
+    "corpusSha256": "5805f64ce1a2e16325b27b46328debe227d4ab3e7398280719e245220e35851a",
+    "expectedPlansChanged": false,
+    "originalAudioChanged": false
+  },
+  "generator": {
+    "provider": "Google Gemini API",
+    "model": "gemini-3.8-flash-lite-tts",
+    "returnedVersions": [
+      "gemini-3.8-flash-lite-tts"
+    ],
+    "settings": {
+      "apiVersion": "v1beta",
+      "endpoint": "generateContent",
+      "voice": "Kore",
+      "responseModalities": [
+        "AUDIO"
+      ],
+      "responseFormat": {
+        "audio": {
+          "mimeType": "AUDIO_WAV",
+          "sampleRate": 24000
+        }
+      },
+      "styles": {
+        "ru": "Clear, natural Russian speech at a conversational pace.",
+        "kk": "Clear, natural Kazakh speech at a conversational pace.",
+        "mixed": "Clear, natural code-switching between Kazakh, English and Russian at a conversational pace. Preserve every word in its original language."
+      }
+    },
+    "documentation": [
+      "https://ai.google.dev/gemini-api/docs/generate-content/speech-generation",
+      "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash-lite-tts"
+    ]
+  },
+  "referenceClipCount": 3,
+  "referenceCoversIds": [
+    "ru-26",
+    "kk-25",
+    "mixed-25"
+  ],
+  "format": {
+    "mimeType": "audio/wav",
+    "codec": "PCM signed 16-bit little-endian",
+    "sampleRate": 24000,
+    "channels": 1,
+    "bitsPerSample": 16
+  },
+  "conversion": {
+    "oggOpus": false,
+    "reason": "No existing ffmpeg/ffprobe found by bounded search; retain lossless WAV as authorized."
+  },
+  "limitations": [
+    "Three generated reference clips are a diagnostic comparison, not a representative natural-voice accuracy benchmark.",
+    "The original eSpeak stress audio and JSONL expectations remain unchanged; the original variant remains the baseline.",
+    "Mixed audio preserves target/action/time in planner and separate-ASR results, but the first Kazakh word is transcribed imperfectly; exact multilingual pronunciation is not established.",
+    "No human listening validation was performed for this publication."
+  ],
+  "records": [
+    {
+      "id": "ru-26",
+      "language": "ru",
+      "exactText": "Добавь встречу Проверка сметы на пятницу в половине третьего дня.",
+      "expected": {
+        "kind": "create",
+        "entry": {
+          "kind": "meeting",
+          "title": "Проверка сметы",
+          "scheduledAt": "2026-11-20T14:30:00+05:00",
+          "body": null
+        }
+      },
+      "sourceAudioPath": "../audio/ru-26.ogg",
+      "originalAudioSha256": "3d20ed8533ba914e7647dc458abb09a1495319a6dfaddc738138c54041d9f97e",
+      "wavPath": "ru-26.wav",
+      "wavSha256": "324bae6fc5e43750ac166773f4e483d4ea6b3fd806949c31d09aac9e7e540869",
+      "durationSeconds": 4.92,
+      "sourceMimeType": "audio/wav",
+      "generation": {
+        "status": "complete",
+        "returnedModel": "gemini-3.8-flash-lite-tts",
+        "selectedLanguages": [
+          "ru"
+        ],
+        "style": "Clear, natural Russian speech at a conversational pace.",
+        "format": {
+          "encoding": 1,
+          "channels": 1,
+          "sampleRate": 24000,
+          "blockAlign": 2,
+          "bitsPerSample": 16,
+          "dataBytes": 236160,
+          "durationSeconds": 4.92
+        }
+      }
+    },
+    {
+      "id": "kk-25",
+      "language": "kk",
+      "exactText": "Ертең таңғы сағат тоғызда Жоспарды талқылау атты кездесуді қос.",
+      "expected": {
+        "kind": "create",
+        "entry": {
+          "kind": "meeting",
+          "title": "Жоспарды талқылау",
+          "scheduledAt": "2026-11-18T09:00:00+05:00",
+          "body": null
+        }
+      },
+      "sourceAudioPath": "../audio/kk-25.ogg",
+      "originalAudioSha256": "d847bca10ab37641050d5c6af79576253435522ccafb6762b4e1abb2b52f9a2c",
+      "wavPath": "kk-25.wav",
+      "wavSha256": "53523587f12fd63faf5e7de13b0c7914244bee66ab8558d2c3414a8f528993b0",
+      "durationSeconds": 6.4,
+      "sourceMimeType": "audio/wav",
+      "generation": {
+        "status": "complete",
+        "returnedModel": "gemini-3.8-flash-lite-tts",
+        "selectedLanguages": [
+          "kk"
+        ],
+        "style": "Clear, natural Kazakh speech at a conversational pace.",
+        "format": {
+          "encoding": 1,
+          "channels": 1,
+          "sampleRate": 24000,
+          "blockAlign": 2,
+          "bitsPerSample": 16,
+          "dataBytes": 307200,
+          "durationSeconds": 6.4
+        }
+      }
+    },
+    {
+      "id": "mixed-25",
+      "language": "mixed",
+      "exactText": "Кездесу Weekly sync, перенеси на четверг в пятнадцать тридцать.",
+      "expected": {
+        "kind": "update",
+        "recordKind": "meeting",
+        "title": "Weekly sync",
+        "scheduledAt": "2026-11-19T15:30:00+05:00"
+      },
+      "sourceAudioPath": "../audio/mixed-25.ogg",
+      "originalAudioSha256": "b33d862a5e7834d8a893567bfa3c3e992de770e6de1347e603d79c7bd4bd2f59",
+      "wavPath": "mixed-25.wav",
+      "wavSha256": "e127a9943553215aa2cded264d43a1c79fc90e22b980d331ed5530d1baa76175",
+      "durationSeconds": 4.32,
+      "sourceMimeType": "audio/wav",
+      "generation": {
+        "status": "complete",
+        "returnedModel": "gemini-3.8-flash-lite-tts",
+        "selectedLanguages": [
+          "kk",
+          "en",
+          "ru"
+        ],
+        "style": "Clear, natural code-switching between Kazakh, English and Russian at a conversational pace. Preserve every word in its original language.",
+        "format": {
+          "encoding": 1,
+          "channels": 1,
+          "sampleRate": 24000,
+          "blockAlign": 2,
+          "bitsPerSample": 16,
+          "dataBytes": 207360,
+          "durationSeconds": 4.32
+        }
+      }
+    }
+  ],
+  "originalFilesUnchanged": true,
+  "status": "complete"
+}

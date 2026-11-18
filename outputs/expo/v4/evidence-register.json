@@ -1,0 +1,580 @@
+{
+  "snapshotDate": "2026-11-18",
+  "verification": "Owning files inspected. No production calls rerun for deck authoring.",
+  "claims": [
+    {
+      "id": "C01",
+      "claim": "NARXOZ University, Алматы. Участие основателя в университетском инкубаторе.",
+      "status": "LIVE",
+      "basis": "USER_CONFIRMED",
+      "sources": [
+        "Подтверждение пользователя, переданное оркестратором 18.11.2026"
+      ],
+      "scope": "Контекст выступления. Не означает партнёрства, инвестиций или одобрения продукта университетом."
+    },
+    {
+      "id": "C02",
+      "claim": "Цель продукта: голосовой и текстовый помощник для ведения Notion в привычном мессенджере.",
+      "status": "PLANNED",
+      "sources": [
+        "SPEC.md:3-9"
+      ],
+      "scope": "Продуктовая цель и гипотеза аудитории, не доказанный спрос."
+    },
+    {
+      "id": "C03",
+      "claim": "Локальный путь Telegram, Gemini и Notion прошёл реальные операции создания и Undo.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Один частный Telegram тест и sandbox Notion 17.11.2026. Запись создалась, кнопка Undo сработала, scoped read не обнаружил активную запись. Не доказательство production readiness."
+    },
+    {
+      "id": "C04",
+      "claim": "Две реальные голосовые команды на русском и английском перенесли одну и ту же встречу в Notion.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Ограниченная проверка 18.11.2026. Для публичного примера имя и идентификаторы удалены. Показанные времена относятся к историческим проверкам, не к текущему состоянию встречи. Реальный KK/mixed голос ещё не проверен."
+    },
+    {
+      "id": "C05",
+      "claim": "Meetings, Tasks, Notes и People. Создание всех четырёх типов и несколько изменений прошли live scoped MCP smoke test.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Sandbox Notion. Не все виды действий прошли через настоящий мессенджер."
+    },
+    {
+      "id": "C06",
+      "claim": "Исторический прогон 17.11.2026: 91/99 синтетических текстовых кейсов, 91,9%.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "evals/telegram-intents.jsonl",
+        "src/eval-gemini.ts:321-327",
+        "Уточнение оркестратора 18.11.2026 о scope run"
+      ],
+      "value": 91,
+      "denominator": 99,
+      "unit": "кейсы",
+      "measuredAt": "2026-11-17",
+      "scope": "Полный text run после prompt fixes, вызовы без истории диалога и поиска Notion. Это граница входных данных, а не хронология появления memory-кода. Пять ошибок провайдера и три parsing mismatch. Не точность продукта в реальной речи. Этот результат относится к прежней инструкции и не устанавливает точность текущего R3 или резервной модели."
+    },
+    {
+      "id": "C07",
+      "claim": "Историческая разбивка того же прогона: EN 24/26, RU 25/25, KK 22/24, mixed 20/24. Quoted-data 9/9.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Тот же text run, те же ограничения. Языковые знаменатели в сумме 99. 9 quoted-data кейсов входят в общий набор."
+    },
+    {
+      "id": "C08",
+      "claim": "Исторический planner p50 1740 мс на 94 валидных ответах, без пяти ошибок провайдера.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 1740,
+      "denominator": 94,
+      "unit": "мс, валидные ответы",
+      "scope": "Время планировщика в том же text run. Исключает пять provider errors. Не end-to-end задержка Telegram."
+    },
+    {
+      "id": "C09",
+      "claim": "353 из 353 локальных тестов прошли, ноль проваленных.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        ".runtime/full-test-grounded-memory-20261118.log"
+      ],
+      "value": 353,
+      "denominator": 353,
+      "unit": "тесты",
+      "scope": "Полная локальная сборка и suite на синтетических входах. Число относится к указанному срезу исходного кода. Локальные тесты не заменяют реальные модельные и чатовые проверки.",
+      "measuredAt": "2026-11-18"
+    },
+    {
+      "id": "C10",
+      "claim": "Прямые ясные обратимые команды выполняются после проверок. Неоднозначность требует уточнения. Отмена и пачка требуют подтверждения.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/write-policy.ts:13-21",
+        "SPEC.md:9",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Политика приложения. Журнал, проверка результата и конфликтная отмена поддерживают управляемость, но отдельные read/write API оставляют race при ручных изменениях."
+    },
+    {
+      "id": "C11",
+      "claim": "Короткая история шифруется AES-256-GCM. До шести обменов, TTL 24 часа.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/conversation-memory.ts:37-76",
+        "migrations/016_conversation_memory.sql:1-14",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 6,
+      "unit": "обмены",
+      "scope": "История scoped к пользователю/чату/аккаунту/workspace. Для голосовых хранится услышанный текст. Это не бессрочная память и не универсальная конфиденциальность у провайдера."
+    },
+    {
+      "id": "C12",
+      "claim": "Поиск памяти read-only: до трёх запросов, максимум 40 записей, ID проверяется по полученным кандидатам и перечитывается перед действием.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/planner-context.ts:4-8",
+        "src/planner-context.ts:133-144",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Ограниченный retrieval из четырёх источников Notion. Модель не получает весь workspace. Ограниченность не гарантирует, что подходящая запись всегда найдётся."
+    },
+    {
+      "id": "C13",
+      "claim": "Зашифрованная PostgreSQL очередь поддерживает dedupe, аренду задач и порядок внутри отправителя.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/inbox.ts:35-47",
+        "src/inbox.ts:76-126",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "At-least-once processing. Журнал помогает разбирать неопределённые результаты. Не заявляется глобальное exactly-once execution."
+    },
+    {
+      "id": "C14",
+      "claim": "Реальный PostgreSQL exercise проверил четыре уникальных concurrent claims, dedupe, порядок и stale lease. Отдельный worker fixture остановил старого владельца.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 4,
+      "unit": "конкурентные захваты",
+      "scope": "Проверка корректности, не нагрузочный benchmark и не ёмкость в пользователях."
+    },
+    {
+      "id": "C15",
+      "claim": "Общий Notion request budget допускает вызовы с интервалом не менее 350 мс и разделяет cooldown.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/notion-request-budget.ts:5",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 350,
+      "unit": "мс",
+      "scope": "На ключ подключения в общей БД. В live DB synthetic exercise наблюдались 358/359/367 мс. Provider workspace limits и backoff остаются отдельными ограничениями."
+    },
+    {
+      "id": "C16",
+      "claim": "Usage ledger сохраняет фактические reported tokens и длительность voice, ставки для оценки стоимости конфигурируются.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/usage-ledger.ts:8-18",
+        "src/usage-ledger.ts:55-66",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Стоимость на пользователя ещё не измерена. Hosting и messaging не входят в generation estimate. Отсутствие ставки означает unknown."
+    },
+    {
+      "id": "C17",
+      "claim": "Четыре из четырёх live probes с инструкциями в данных Notion дали ответы с источниками и не предложили mutation.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 4,
+      "denominator": 4,
+      "unit": "экспонированные probes",
+      "scope": "Один inconclusive trial, в котором инъекция не была прочитана, исключён. Это ограниченная проверка, не доказательство защиты от всех prompt injections."
+    },
+    {
+      "id": "C18",
+      "claim": "Исходный eSpeak synthetic speech набор: 2/5. Оба EN проходят, RU/KK/mixed остаются failed.",
+      "status": "LIVE",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 2,
+      "denominator": 5,
+      "unit": "синтетические аудиокейсы",
+      "scope": "Отдельный stress dataset. Не объединять с Gemini TTS reference или человеческой речью. Причина различий в heard transcript независимо не установлена."
+    },
+    {
+      "id": "C19",
+      "claim": "Отдельная диагностическая Gemini TTS variant: 3/3 RU/KK/mixed без field diff.",
+      "status": "LIVE",
+      "sources": [
+        "evals/audio-reference/manifest.json:4-15",
+        "evals/audio-reference/manifest.json:47-68",
+        "evals/audio-reference/comparison-results.json:14-55"
+      ],
+      "value": 3,
+      "denominator": 3,
+      "unit": "синтетические reference клипы",
+      "scope": "Созданы 17.11.2026, те же исходные utterances и expected plans. Не репрезентативная проверка естественной речи. Human listening validation отсутствует."
+    },
+    {
+      "id": "C20",
+      "claim": "Реальный WhatsApp текст создал встречу и перенёс ту же запись в Notion. WAHA GOWS WORKING, receipts достигли ACK_READ.",
+      "status": "LIVE",
+      "basis": "TEXT_CREATE_MOVE",
+      "sources": [
+        ".runtime/waha-acceptance.json",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "measuredAt": "2026-11-18T01:00:09+05:00",
+      "scope": "Один частный тестовый чат и одна встреча: создание на 19.11.2026 в 15:00 UTC+5, затем перенос той же страницы на 21.11.2026 в 17:00 UTC+5. Encrypted journal recorded applied, scoped Notion read verified fields, WAHA receipts ACK_READ. Имя и IDs опущены. Свежий голосовой перенос и его Undo подтверждены отдельно в C31. Linked-device WAHA не доказывает Official Agent Platform или Cloud API route."
+    },
+    {
+      "id": "C21",
+      "claim": "Локальный Notion OAuth прошёл consent, копирование шаблона, callback и подтверждение кнопкой в Telegram. Активны четыре источника.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/notion-oauth-live-acceptance.json",
+        ".runtime/telegram-command-acceptance-20261118.json"
+      ],
+      "scope": "Проверена установка в авторизованном Notion на локальном компьютере с localhost callback. Исходный manual Sandbox остаётся основным для сохранения памяти. OAuth-копия отдельная. Публичный хостинг, установка с другого устройства и массовый onboarding не проверены.",
+      "basis": "LOCAL_BROWSER_AND_CHAT_ACTIVATION",
+      "measuredAt": "2026-11-18"
+    },
+    {
+      "id": "C22",
+      "claim": "Платный доступ регулируется вручную. Billing и pricing вне MVP.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "SPEC.md:7",
+        "SPEC.md:26"
+      ],
+      "scope": "Наличие access gate не означает платящих пользователей, revenue или работающую платёжную интеграцию."
+    },
+    {
+      "id": "C23",
+      "claim": "Google Calendar, единая межканальная личность, развёртывание pilot service и голосовые звонки относятся к дальнейшей работе.",
+      "status": "PLANNED",
+      "sources": [
+        "SPEC.md:26",
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "Контекст презентации, предложение roadmap"
+      ],
+      "scope": "Публичное развёртывание, calendar и cross-channel binding не доказаны. Голосовые звонки являются видением, не сроком или обязательством."
+    },
+    {
+      "id": "C24",
+      "claim": "Удаление brAIn-held данных и чужая account isolation проверены отдельным native PostgreSQL privacy test.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "scope": "Удаляет app-owned данные, сохраняет user-owned Notion pages. У провайдеров и backups отдельная retention."
+    },
+    {
+      "id": "C25",
+      "claim": "DeepSeek и Qwen имеют text benchmark adapters с shared bounded context. Live comparison и цена на запрос не измерены.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "src/planner-context.ts:4-8",
+        "test/benchmark-memory.test.ts"
+      ],
+      "scope": "Продакшен-путь MVP остаётся Gemini. Не утверждать выигрыш провайдера без live результатов."
+    },
+    {
+      "id": "C26",
+      "claim": "Нет измеренных paying users, retention, revenue, TAM, нагрузки в пользователях, SLA или полной стоимости на пользователя.",
+      "status": "UNKNOWN",
+      "sources": [
+        "SPEC.md:20-26",
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "Подтверждение оркестратора 18.11.2026"
+      ],
+      "scope": "Цели pilot нельзя пересказывать как результаты. Отсутствующие показатели оставляются unknown."
+    },
+    {
+      "id": "C27",
+      "claim": "Мы верим: скоро личный Джарвис будет у каждого. Память, голос и действия в подключённых сервисах.",
+      "status": "PLANNED",
+      "basis": "VISION",
+      "sources": [
+        "Запрос пользователя, переданный оркестратором 18.11.2026"
+      ],
+      "scope": "Убеждение основателя о будущем и аналогия из Iron Man. Не продукт Marvel, не гарантированный срок и не уже реализованная полная автономность."
+    },
+    {
+      "id": "C28",
+      "claim": "Отдельный полный reference CLI run: 4/5, один HTTP 503 на mixed-25, planner p50 8510 мс на четырёх валидных ответах.",
+      "status": "LIVE",
+      "sources": [
+        "Проверенный запуск оркестратора, CLI session 62925, summary передан 18.11.2026",
+        "src/eval-gemini.ts:101-106",
+        "src/eval-gemini.ts:293-294",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "value": 4,
+      "denominator": 5,
+      "unit": "reference аудиокейсы",
+      "scope": "Полный run использует три reference RU/KK/mixed WAV и два исходных EN Ogg. Отдельное наблюдение от comparison-results.json 3/3. Не 5/5, не end-to-end latency и не human benchmark."
+    },
+    {
+      "id": "C29",
+      "claim": "Четыре реальных входящих WhatsApp voice-файла прошли обычный parser и media download, 4/4.",
+      "status": "LIVE",
+      "basis": "MEDIA_DIAGNOSTIC",
+      "value": 4,
+      "denominator": 4,
+      "unit": "реальные аудиофайлы",
+      "sources": [
+        ".runtime/waha-readiness.json:13-15",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "measuredAt": "2026-11-18",
+      "scope": "Проверены стадии parsing/download после исправлений, а не выполнение голосовой команды. При отсутствии EOS принимается только поток с полными Ogg страницами и пакетами, точным source length и SHA-256 из authenticated metadata. Это не speech accuracy и не voice write acceptance."
+    },
+    {
+      "id": "C30",
+      "claim": "Read-only voice diagnostic услышал команду, использовал четыре chat turns, один memory read и одного кандидата, затем предложил update с retrieved target ID.",
+      "status": "LIVE",
+      "basis": "READ_ONLY_CONTEXT_PROBE",
+      "sources": [
+        ".runtime/waha-voice-diagnostic.json:2-19",
+        "ARCHITECTURE.md, раздел по этому утверждению"
+      ],
+      "measuredAt": "2026-11-18T00:53:53+05:00",
+      "scope": "Один реальный трёхсекундный клип 9905 bytes. После начального HTTP 503 успешная диагностика восстановила запрос переноса на завтра в 18:00. Ноль Notion writes и ноль chat sends. Этот отдельный probe подтверждает download, transcription и bounded retrieval/proposal. Свежий end-to-end voice reschedule и Undo относятся к отдельной приёмке C31."
+    },
+    {
+      "id": "C31",
+      "claim": "Реальный русский WhatsApp voice перенёс существующую встречу. Verified receipt и Undo той же страницы подтверждены.",
+      "status": "LIVE",
+      "basis": "VOICE_RESCHEDULE_UNDO",
+      "sources": [
+        ".runtime/waha-acceptance.json",
+        "ARCHITECTURE.md, раздел по этому утверждению",
+        "Подтверждения владельца о голосовом переносе и Undo"
+      ],
+      "measuredAt": "2026-11-18T01:00:09+05:00",
+      "scope": "Одна реальная русская контекстная голосовая команда перенесла прежнюю страницу на воскресенье 22.11.2026 в 07:00 UTC+5. Scoped Notion GET подтвердил сохранённое время. Receipt достиг ACK_READ, владелец подтвердил ответ. Undo привёл журнал в undone и восстановил ту же страницу на 21.11.2026 в 17:00 UTC+5, receipt также ACK_READ. Использовалась полная точная команда Undo. Bare /undo реализован и локально проверен, отдельного живого inverse этой короткой команды нет. Голосовое создание не проверялось. Более новый safe snapshot заменяет pending-статусы старых ARCHITECTURE.md:254,258."
+    },
+    {
+      "id": "C32",
+      "claim": "Один WhatsApp voice sample занял около 8 секунд от provider message timestamp до outgoing receipt timestamp.",
+      "status": "LIVE",
+      "basis": "SINGLE_LATENCY_SAMPLE",
+      "value": 8,
+      "denominator": 1,
+      "unit": "секунд, один voice sample",
+      "sources": [
+        ".runtime/waha-readiness.json:31-39"
+      ],
+      "measuredAt": "2026-11-18T00:58:12+05:00",
+      "scope": "Единичное наблюдение по timestamps. Не p50, не распределение задержки, не SLA и не измерение времени появления ответа на экране устройства."
+    },
+    {
+      "id": "C33",
+      "claim": "Ежедневная сводка и напоминание о встрече реально доставлены в Telegram. Владелец подтвердил получение обоих.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/proactivity-state.json",
+        "Подтверждение владельца: пришли оба"
+      ],
+      "measuredAt": "2026-11-18",
+      "scope": "Одна тестовая сводка и одно напоминание после исправления границ дат Notion. Повторные циклы не создали дублей. Тестовые уведомления выключены, запись убрана. Это не измерение надёжности длительной эксплуатации."
+    },
+    {
+      "id": "C34",
+      "claim": "Отдельная OAuth-копия прошла 3/3 интеграционных проверок CRUD, idempotency, Undo и шифрованного журнала.",
+      "status": "LIVE",
+      "basis": "SCRIPTED_PLANNER_REAL_PROVIDERS",
+      "sources": [
+        ".runtime/oauth-copy-crud-acceptance.json"
+      ],
+      "value": 3,
+      "denominator": 3,
+      "unit": "проверки",
+      "measuredAt": "2026-11-18",
+      "scope": "Реальные typed MCP, Notion и PostgreSQL со сценарным планировщиком, без Gemini и без чата. Две QA-задачи, 26 HTTP 200, 20 чтений и 6 записей. Обе тестовые записи архивированы, ошибок очистки нет. Не считается модельным сквозным сценарием."
+    },
+    {
+      "id": "C35",
+      "claim": "Неактивный доступ заблокировал ясную команду создания встречи в реальном Telegram, без новых модельных генераций.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/access-gate-live-test.json"
+      ],
+      "measuredAt": "2026-11-18",
+      "scope": "Один временный тест владельца. Telegram показал inactive и инструкцию /export. Число scoped usage rows до и после осталось 26. Исходный доступ восстановлен. Проверка не означает работающую оплату или наличие клиентов."
+    },
+    {
+      "id": "C36",
+      "claim": "R3 на gemini-3.5-flash-lite остановился на проверенном бесплатном суточном лимите 500 запросов на модель.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/clock-eval99-20261118-r3.json",
+        ".runtime/clock-eval99-20261118-r3.log"
+      ],
+      "value": 4,
+      "denominator": 99,
+      "unit": "попытки",
+      "measuredAt": "2026-11-18",
+      "scope": "Три успешных сценария, затем HTTP 429 с GenerateRequestsPerDayPerProjectPerModel-FreeTier. Ещё 95 сценариев не выполнены. Частичный прогон не является пройденным gate. Google сообщил RetryInfo 35485 секунд. Это квота текущего проекта и модели, не обещанный лимит всем пользователям."
+    },
+    {
+      "id": "C37",
+      "claim": "Текущий R3 на gemini-3.1-flash-lite: 95/99 точных текстовых планов, 96,0%.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/clock-eval99-20261118-r3-gemini31.json",
+        ".runtime/clock-eval99-20261118-r3-gemini31.log",
+        ".runtime/full-test-grounded-memory-20261118.log"
+      ],
+      "scope": "Полный неизменный набор и исходный scorer. Синтетический текст без истории диалога и поиска Notion. 0 ошибок провайдера, 4 расхождений разбора. Planner p50 1421 мс на 99 валидных ответах. Не общая точность голоса или всего продукта. После этого memory-enabled schema привязывает ID и полные алиасы к найденным кандидатам. No-memory protocol baseline сохранён без изменения prompt, модели и request bytes, что проверено в suite 353/353. Контекстные результаты приведены отдельно.",
+      "value": 95,
+      "denominator": 99,
+      "unit": "кейсы",
+      "measuredAt": "2026-11-18"
+    },
+    {
+      "id": "C38",
+      "claim": "Отдельный OAuth-run прошёл 8/8, включая один сценарий на настоящем PostgreSQL.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        ".runtime/native-oauth-20261118.log"
+      ],
+      "value": 8,
+      "denominator": 8,
+      "unit": "тесты в отдельном run",
+      "measuredAt": "2026-11-18",
+      "scope": "Семь тестов используют синтетическую БД, один native PostgreSQL сценарий использует изолированную временную схему. В native сценарии проверены одноразовость, encrypted credentials, overlap, конкурентное подтверждение и блокировки. OAuth-провайдер синтетический во всём run. Реальные consent/callback подтверждены отдельно C21."
+    },
+    {
+      "id": "C39",
+      "claim": "Команды /settings и /history доставили реальные ответы в Telegram после OAuth-подключения.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/telegram-command-acceptance-20261118.json"
+      ],
+      "measuredAt": "2026-11-18",
+      "scope": "Настройки показали connected, Asia/Almaty и выключенные reminder/briefing. Журнал показал восемь действий за сутки в исходном Sandbox. Эти команды не используют Gemini и не доказывают новый модельный запрос в OAuth-копии."
+    },
+    {
+      "id": "C40",
+      "claim": "Полный текстовый прогон с первой инструкцией проверки времени получил 89/99 и не прошёл порог 90%.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/clock-eval99-20261118-final.json",
+        ".runtime/clock-eval99-20261118-final.log"
+      ],
+      "value": 89,
+      "denominator": 99,
+      "unit": "кейсы",
+      "measuredAt": "2026-11-18",
+      "scope": "Сохранённый результат до R3. Пять HTTP 503 и пять расхождений разбора. Quoted-data 8/9. Его нельзя подменять историческим 91/99 или частичным новым прогоном."
+    },
+    {
+      "id": "C41",
+      "claim": "Memory-enabled schema привязывает существующие ID и полные алиасы к записям, возвращённым scoped поиском.",
+      "status": "IMPLEMENTED",
+      "sources": [
+        "src/planner-context.ts",
+        "src/gemini.ts",
+        ".runtime/full-test-grounded-memory-20261118.log"
+      ],
+      "scope": "Изменение применяется к протоколу с памятью. No-memory request bytes, prompt и модель parser baseline сохранены. Это предотвращает выдуманные ID и потерю полного алиаса в проверенных случаях, без обещания безошибочного понимания всех имён."
+    },
+    {
+      "id": "C42",
+      "claim": "Реальный Telegram с Gemini 3.1 и OAuth-копией прошёл создание встречи, контекстный перенос «её» и два Undo с проверкой Notion.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/telegram-oauth-chat-acceptance.json"
+      ],
+      "measuredAt": "2026-11-18",
+      "scope": "Две QA-встречи. A: создание 16:30 и inline Undo, запись неактивна. B: создание 16:30, короткая команда переносит ту же запись и сохраняет дату при смене на 17:15, Undo возвращает 16:30. Обе QA-записи убраны. Исходный Sandbox восстановлен как основной, OAuth-копия остаётся активной. Срез не является многопользовательским тестом."
+    },
+    {
+      "id": "C43",
+      "claim": "В новой Telegram-проверке три текстовые команды имели p50 3504 мс от ingress до API acceptance и 5203 мс от Telegram timestamp.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/telegram-oauth-chat-acceptance.json"
+      ],
+      "value": 3504,
+      "denominator": 3,
+      "unit": "мс, текстовые команды",
+      "measuredAt": "2026-11-18",
+      "scope": "Очень малая выборка n=3. Два confirmation-ответа отдельно: p50 1961 мс от ingress. API acceptance не равно времени чтения пользователем. Эти показатели не устанавливают общий KPI ниже пяти секунд или SLA."
+    },
+    {
+      "id": "C44",
+      "claim": "Gemini 3.1 прошла 5/5 reference audio cases, planner p50 2668 мс на пяти валидных ответах.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/audio-gemini31-r3.json",
+        ".runtime/audio-gemini31-r3.log",
+        "evals/audio-reference/"
+      ],
+      "value": 5,
+      "denominator": 5,
+      "unit": "reference audio cases",
+      "measuredAt": "2026-11-18",
+      "scope": "Два исходных EN Ogg и три существующих Gemini TTS WAV для RU/KK/mixed. Ноль provider errors, четыре новых meeting clocks допущены. Это отдельная reference-версия, не новый результат на исходном eSpeak наборе и не человеческая KK/mixed речь."
+    },
+    {
+      "id": "C45",
+      "claim": "Текущий внутренний real-provider core run: 12 pass, 0 product fail, 1 transport timeout. Отдельная stale-Undo recovery прошла 1/1.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/core-acceptance-r3-gemini31-grounded.json",
+        ".runtime/core-acceptance-r3-gemini31-stale-recovery.json"
+      ],
+      "measuredAt": "2026-11-18",
+      "scope": "Gemini, выделенный Notion sandbox и PostgreSQL, без доставки в настоящий чат. Тайм-аут транспорта не имел фактического HTTP-ответа, хотя адаптер представил его как статус 503. Основной run остаётся incomplete. Отдельный stale-тест не превращает его в единый 13/13. Семь QA-записей основного run и одна recovery-запись очищены."
+    },
+    {
+      "id": "C46",
+      "claim": "Три native PostgreSQL сценария прошли в двух изолированных запусках OAuth и privacy/notification.",
+      "status": "LOCAL_TEST",
+      "sources": [
+        ".runtime/native-oauth-20261118.log",
+        ".runtime/native-privacy-profiles-20261118.log"
+      ],
+      "value": 3,
+      "denominator": 3,
+      "unit": "native PostgreSQL сценарии",
+      "measuredAt": "2026-11-18",
+      "scope": "OAuth-run 8/8 включает один native PG сценарий. Privacy/profile-run 6/6 включает два native PG сценария: subject-only erasure и одноразовое подтверждение notification preferences. Использованы уникальные схемы с очисткой только своих схем. Остальные синтетические тесты этих runs не суммируются повторно к локальной suite."
+    },
+    {
+      "id": "C47",
+      "claim": "Reference mixed audio с synthetic memory прошло 2/2 read-only сценария: единственная встреча и неоднозначный выбор.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/audio-memory-grounded-gemini31.json"
+      ],
+      "value": 2,
+      "denominator": 2,
+      "unit": "контекстные audio-сценарии",
+      "measuredAt": "2026-11-18",
+      "scope": "Четыре HTTP 200, два memory reads, ноль реальных Notion calls, ноль chat sends, без retries. Для одной встречи выбран её ID, при двух модель уточнила выбор. Синтетические кандидаты и reference TTS-клип не заменяют натуральную речь и память настоящего пользователя."
+    },
+    {
+      "id": "C48",
+      "claim": "Свежий Telegram OAuth-сценарий записал usage четырёх генераций: 10542 input и 396 output tokens.",
+      "status": "LIVE",
+      "sources": [
+        ".runtime/telegram-oauth-chat-acceptance.json"
+      ],
+      "value": 4,
+      "unit": "модельные генерации",
+      "measuredAt": "2026-11-18",
+      "scope": "Четыре вызова Gemini 3.1 для трёх текстовых команд и memory loop. Оценка USD неизвестна при незаданных ставках. Hosting и messaging исключены. Нельзя считать это нулевой себестоимостью или расходом типичного пользователя."
+    }
+  ]
+}

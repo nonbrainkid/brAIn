@@ -1,0 +1,144 @@
+import { z } from 'zod';
+
+export type NotionErrorCode = 'rejected' | 'unknown' | 'conflict' | 'unavailable';
+
+export class NotionWorkspaceError extends Error {
+  constructor(readonly code: NotionErrorCode, readonly retryAfterSeconds?: number) {
+    super(`Notion operation ${code}`);
+    this.name = 'NotionWorkspaceError';
+  }
+}
+
+const recordKind = z.enum(['meeting', 'task', 'note', 'person']);
+const title = z.string().trim().min(1).max(180);
+const meetingEdit = z.strictObject({
+  title: title.optional(),
+  body: z.string().trim().min(1).max(1500).nullable().optional(),
+}).refine(({ title, body }) => title !== undefined || body !== undefined);
+const date = z.iso.datetime({ offset: true });
+const targetId = z.string().trim().min(1).max(100);
+export const memorySearchSchema = z.strictObject({
+  query: z.string().trim().max(180),
+  kinds: z.array(recordKind).min(1).max(4).optional(),
+  personId: z.string().uuid().optional(),
+  start: date.optional(),
+  end: date.optional(),
+});
+export type MemorySearch = z.infer<typeof memorySearchSchema>;
+export interface ConversationTurn { role: 'user' | 'assistant'; text: string; receivedAt: string }
+const timeQuote = z.string().min(1).max(220);
+export const meetingTimeEvidenceSchema = z.discriminatedUnion('source', [
+  z.strictObject({ source: z.literal('current'), quote: timeQuote }),
+  z.strictObject({ source: z.literal('earlier'), quote: timeQuote }),
+  z.strictObject({ source: z.literal('forwarded'), quote: timeQuote }),
+  z.strictObject({ source: z.literal('user-history'), quote: timeQuote,
+    historyIndex: z.number().int().min(0).max(11), referenceQuote: timeQuote }),
+]);
+export type MeetingTimeEvidence = z.infer<typeof meetingTimeEvidenceSchema>;
+const entry = z.object({
+  kind: recordKind,
+  title,
+  scheduledAt: date.nullable(),
+  body: z.string().trim().max(1500).nullable(),
+  aliases: z.array(title).max(5).optional(),
+  personNames: z.array(title).max(5).optional(),
+  timeEvidence: meetingTimeEvidenceSchema.optional(),
+}).refine((item) => item.kind !== 'meeting' || item.scheduledAt !== null)
+  .refine((item) => (item.kind !== 'note' && item.kind !== 'person') || item.scheduledAt === null)
+  .refine((item) => !item.aliases?.length || item.kind === 'person')
+  .refine((item) => !item.personNames?.length || item.kind === 'meeting' || item.kind === 'task')
+  .refine((item) => item.timeEvidence === undefined || item.kind === 'meeting');
+
+const query = z.discriminatedUnion('query', [
+  z.object({ query: z.literal('agenda'), start: date, end: date }).refine((range) => {
+    const duration = Date.parse(range.end) - Date.parse(range.start);
+    return duration > 0 && duration <= 8 * 24 * 60 * 60 * 1000;
+  }),
+  z.object({ query: z.literal('overdue'), before: date }),
+  z.object({ query: z.literal('last-meeting'), title, before: date }),
+]);
+
+export const notificationPreferenceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('reminder'), minutes: z.number().int().min(1).max(120).nullable() }),
+  z.strictObject({ kind: z.literal('briefing'), time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u).nullable() }),
+]);
+
+export type NotificationPreference = z.infer<typeof notificationPreferenceSchema>;
+
+const plan = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('create'), entry }),
+  z.object({ kind: z.literal('batch'), entries: z.array(entry).min(2).max(5) }),
+  z.object({ kind: z.literal('update'), recordKind: z.enum(['meeting', 'task']), title, scheduledAt: date, personName: title.optional(), targetId: targetId.optional() })
+    .refine((update) => update.recordKind === 'meeting' || update.personName === undefined),
+  z.strictObject({ kind: z.literal('edit'), recordKind: z.literal('meeting'), title, changes: meetingEdit, targetId: targetId.optional() }),
+  z.object({ kind: z.literal('cancel'), recordKind: z.literal('meeting'), title, targetId: targetId.optional() }),
+  z.object({ kind: z.literal('complete'), recordKind: z.literal('task'), title, targetId: targetId.optional() }),
+  z.strictObject({ kind: z.literal('answer'), text: z.string().trim().min(1).max(1800), sourceIds: z.array(targetId).min(1).max(8) }),
+  z.object({ kind: z.literal('query'), query }),
+  z.strictObject({ kind: z.literal('notification-preference'), preference: notificationPreferenceSchema }),
+  z.object({ kind: z.literal('clarify'), question: z.string().trim().min(1).max(220) }),
+]);
+
+export type RecordKind = z.infer<typeof recordKind>;
+type ProposedEntry = z.infer<typeof entry>;
+export type EntryInput = Omit<ProposedEntry, 'personNames' | 'timeEvidence'> & { peopleIds?: string[] };
+export type DataSourceIds = Record<Exclude<RecordKind, 'person'>, string> & { person?: string };
+export type Query = z.infer<typeof query>;
+export type Plan = z.infer<typeof plan>;
+
+export interface Entry extends EntryInput {
+  id: string;
+  status: 'open' | 'done' | 'cancelled';
+  url?: string;
+  lastEditedAt?: string;
+  protectedTextFields?: Array<'title' | 'body'>;
+}
+
+export type EntryChanges = Partial<Pick<Entry, 'title' | 'body' | 'scheduledAt' | 'status'>>;
+
+export interface PlannerInput {
+  content: PlannerContent;
+  timezone: string;
+  now: string;
+  earlierTurn?: { content: PlannerContent; question: string; receivedAt: string };
+  forwardedMeetingText?: string;
+  replyLanguage?: 'en' | 'ru' | 'kk';
+  reportUsage?: (usage: ModelUsage) => Promise<void>;
+  conversation?: ConversationTurn[];
+  searchMemory?: (search: MemorySearch) => Promise<Entry[]>;
+  reportTranscript?: (text: string) => Promise<void>;
+}
+
+export type PlannerContent = { kind: 'text'; text: string } | { kind: 'audio'; mimeType: string; bytes: Uint8Array };
+
+export interface ModelUsage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  totalTokens: number;
+  inputTextTokens?: number;
+  inputAudioTokens?: number;
+}
+
+export interface Planner {
+  plan(input: PlannerInput): Promise<Plan>;
+}
+
+export interface Workspace {
+  searchMemory?(search: MemorySearch): Promise<Entry[]>;
+  findByTitle(kind: RecordKind, title: string): Promise<Entry[]>;
+  findUpcomingMeetingsByPerson?(title: string, personName: string, after: string): Promise<Entry[]>;
+  findByAction(kind: RecordKind, actionId: string): Promise<Entry | null>;
+  create(input: EntryInput, actionId: string): Promise<Entry>;
+  get(kind: RecordKind, id: string): Promise<Entry | null>;
+  update(entry: Entry, changes: EntryChanges): Promise<Entry>;
+  archive(entry: Entry): Promise<void>;
+  query(query: Query): Promise<Entry[]>;
+}
+
+export function parsePlan(input: unknown): Plan {
+  const result = plan.safeParse(input);
+  if (!result.success) throw new Error('Invalid planner output');
+  return result.data;
+}

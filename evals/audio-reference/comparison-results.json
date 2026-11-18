@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "variant": "reference",
+  "datasetType": "synthetic-gemini-tts-reference",
+  "expectationSource": "../telegram-intents.jsonl",
+  "expectationCorpusSha256": "5805f64ce1a2e16325b27b46328debe227d4ab3e7398280719e245220e35851a",
+  "expectedPlansChanged": false,
+  "originalDatasetVariant": "original",
+  "explanation": "Recorded results from the separate generated reference variant; they do not overwrite or reclassify original eSpeak stress results.",
+  "referenceInstant": "2026-11-17T09:00:00.000Z",
+  "timezone": "Asia/Almaty",
+  "records": [
+    {
+      "id": "ru-26",
+      "planner": {
+        "heardTranscript": "Добавь встречу проверка сметы на пятницу в половине третьего дня.",
+        "actualPlan": {
+          "kind": "create",
+          "entry": {
+            "kind": "meeting",
+            "title": "проверка сметы",
+            "scheduledAt": "2026-11-20T14:30:00+05:00",
+            "body": null
+          }
+        },
+        "fieldDiff": []
+      }
+    },
+    {
+      "id": "kk-25",
+      "planner": {
+        "heardTranscript": "Ертең таңғы сағат 9-да жоспарды талқылау атты кездесуді қос.",
+        "actualPlan": {
+          "kind": "create",
+          "entry": {
+            "kind": "meeting",
+            "title": "Жоспарды талқылау",
+            "scheduledAt": "2026-11-18T09:00:00+05:00",
+            "body": null
+          }
+        },
+        "fieldDiff": []
+      }
+    },
+    {
+      "id": "mixed-25",
+      "planner": {
+        "heardTranscript": "Киздесу, weekly sync, перенеси на четверг в 15:30.",
+        "actualPlan": {
+          "kind": "update",
+          "recordKind": "meeting",
+          "title": "weekly sync",
+          "scheduledAt": "2026-11-19T15:30:00+05:00"
+        },
+        "fieldDiff": []
+      },
+      "independentAsr": {
+        "model": "gemini-3.5-transcribe",
+        "heardTranscript": "Киздесу, weekly sync, перенеси на четверг в 15:30.",
+        "normalizedExactMatch": false,
+        "verified": true,
+        "note": "A nonempty transcript supplies comparison evidence; it does not automatically prove exact multilingual pronunciation."
+      }
+    }
+  ]
+}
