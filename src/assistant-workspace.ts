@@ -1,22 +1,65 @@
 import {
-  type Entry, type EntryChanges, type EntryInput, type MemorySearch, type Query, type RecordKind, type Workspace,
+  type Entry, type EntryChanges, type EntryInput, type MeetingTimeChange, type MeetingTimeCheck, type MemorySearch, type Query,
+  type RecordKind, type Workspace,
   NotionWorkspaceError,
 } from './agent-contracts.js';
-import { GoogleApiError, type GoogleEvent, type GoogleTask, type GoogleWorkspace } from './google-api.js';
-import { boundNoteText, noteBodyHash, SecondBrainConflictError, type SecondBrain, type SecondBrainNote } from './second-brain.js';
+import { GoogleApiError, listGoogleTaskGroups, maxTasksPerListForLookup, type GoogleBusyExclusion, type GoogleEvent,
+  type GoogleRecurringSeries, type GoogleTask, type GoogleWorkspace, type TaskListing } from './google-api.js';
+import { boundNoteText, noteBodyHash, SecondBrainConflictError, SecondBrainForgottenError, type SecondBrain, type SecondBrainNote } from './second-brain.js';
 import { JobLeaseLostError } from './job-lease.js';
-import { matchingTaskTitles } from './task-reference.js';
+import { expandedTaskMatches, matchingTaskContexts } from './task-reference.js';
+import { localClock, unambiguousLocalMinute } from './reminders.js';
 
 const day = 86_400_000;
+const defaultMeetingMinutes = 60;
 const dateAt = (instant: number) => new Date(instant).toISOString();
 const words = (text: string) => text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ') ?? '';
+const noteQueryIdentifiers = (text: string) => [...new Set((text.normalize('NFKC').toLowerCase()
+  .replace(/\p{Pd}/gu, '-')
+  .match(/[\p{L}\p{N}]+(?:[-/][\p{L}\p{N}]+)*/gu) ?? []).filter((part) => /\p{N}/u.test(part)))].sort().join(' ');
 const titleKey = (text: string) => text.normalize('NFKC').trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/gu, ' ');
+
+const cyrillicToLatin: Readonly<Record<string, string>> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm',
+  н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch',
+  ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya', ә: 'a', ғ: 'g', қ: 'q', ң: 'ng', ө: 'o', ұ: 'u', ү: 'u', һ: 'h', і: 'i',
+};
+
+export function calendarTitleWords(title: string): Set<string> {
+  const tokens = words(title).split(' ').filter(Boolean).map((token) => {
+    if (/^(?:daily|дейли|ежедневн[а-я]*|күнделікті)$/u.test(token)) return 'daily';
+    if (/^(?:weekly|викли|еженедельн[а-я]*|апталық)$/u.test(token)) return 'weekly';
+    if (/^(?:meetings?|митинг[а-я]*|встреч[а-я]*|кездесу[а-яәғқңөұүһі]*|жиналыс[а-яәғқңөұүһі]*)$/u.test(token)) return 'meeting';
+    if (/^(?:incubators?|инкубатор[а-я]*)$/u.test(token)) return 'incubator';
+    return token.replace(/[а-яәғқңөұүһі]/gu, (letter) => cyrillicToLatin[letter] ?? letter);
+  });
+  return new Set(tokens.filter(Boolean));
+}
+
+function calendarRange(firstDay: string, lastDay: string, timezone: string): { timeMin: string; timeMax: string } {
+  const first = Date.parse(`${firstDay}T00:00:00Z`);
+  const last = Date.parse(`${lastDay}T00:00:00Z`);
+  if (!Number.isFinite(first) || !Number.isFinite(last) || dateAt(first).slice(0, 10) !== firstDay
+    || dateAt(last).slice(0, 10) !== lastDay || last < first || last - first >= 31 * day) {
+    throw new NotionWorkspaceError('rejected');
+  }
+  const clock = localClock(timezone);
+  const timeMin = unambiguousLocalMinute(clock, `${firstDay}T00:00`);
+  const timeMax = unambiguousLocalMinute(clock, `${dateAt(last + day).slice(0, 10)}T00:00`);
+  if (timeMin === null || timeMax === null || timeMax <= timeMin) throw new NotionWorkspaceError('rejected');
+  return { timeMin: dateAt(timeMin), timeMax: dateAt(timeMax) };
+}
 
 export function mentionsExactTitle(title: string, source: string): boolean {
   const target = titleKey(title);
   if (!target) return false;
   const escaped = target.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   return new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{M}\\p{N}])`, 'u').test(titleKey(source));
+}
+
+export function savedNoteId(entry: Entry): string | undefined {
+  if (entry.kind !== 'note') return undefined;
+  return /^brain:([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/iu.exec(entry.id)?.[1];
 }
 
 export function localDate(value: string, timezone: string): string {
@@ -51,9 +94,23 @@ function eventEntry(binding: string, event: GoogleEvent): Entry {
   };
 }
 
-function taskEntry(binding: string, task: GoogleTask): Entry {
+function meetingInterval(start: string, durationMs: number): { start: string; end: string } {
+  const end = new Date(Date.parse(start) + durationMs);
+  if (!start.includes('T') || !(durationMs > 0) || !Number.isFinite(end.getTime())) throw new NotionWorkspaceError('rejected');
+  return { start, end: end.toISOString() };
+}
+
+export function seriesEntry(binding: string, event: GoogleRecurringSeries): Entry {
+  return { ...eventEntry(binding, event), id: `gseries:${binding}:${event.id}`,
+    series: { timeZone: event.timeZone, recurrence: event.recurrence,
+      durationMillis: Date.parse(event.end) - Date.parse(event.start) } };
+}
+
+export function taskEntry(binding: string, task: GoogleTask): Entry {
+  // The legacy shape addresses a task through the default list alias.
+  const list = task.listId === '@default' ? '' : `${task.listId}:`;
   return {
-    kind: 'task', id: `gtask:${binding}:${task.id}`, title: task.title, scheduledAt: task.due || null,
+    kind: 'task', id: `gtask:${binding}:${list}${task.id}`, title: task.title, scheduledAt: task.due || null,
     body: task.notes || null, status: task.status === 'completed' ? 'done' : 'open',
     storageLabel: 'Google Tasks', lastEditedAt: task.etag, url: task.url,
   };
@@ -73,6 +130,11 @@ async function googleCall<T>(run: () => Promise<T>): Promise<T> {
     if (error.status === 429) throw new NotionWorkspaceError('unavailable');
     throw new NotionWorkspaceError('rejected');
   }
+}
+
+async function googleTasksWithLists(google: GoogleWorkspace, options: TaskListing): Promise<Array<GoogleTask & { listTitle: string }>> {
+  const groups = await googleCall(() => listGoogleTaskGroups(google, options));
+  return groups.flatMap(({ list, tasks }) => tasks.map((task) => ({ ...task, listTitle: list.title })));
 }
 
 function viaGoogle(kind: RecordKind): boolean {
@@ -110,9 +172,14 @@ async function syncLinkedDocument(google: GoogleWorkspace, note: SecondBrainNote
 export class AssistantWorkspace implements Workspace {
   readonly findExact?: NonNullable<Workspace['findExact']>;
   readonly findOccurrence?: NonNullable<Workspace['findOccurrence']>;
+  readonly recurringOccurrenceCancellation?: Workspace['recurringOccurrenceCancellation'];
   readonly findTaskReference?: NonNullable<Workspace['findTaskReference']>;
   readonly findExactTasks?: NonNullable<Workspace['findExactTasks']>;
+  readonly findGoogleTaskTargets?: NonNullable<Workspace['findGoogleTaskTargets']>;
+  readonly findLegacyTaskTargets?: NonNullable<Workspace['findLegacyTaskTargets']>;
   readonly findUpcomingMeetingsByPerson?: NonNullable<Workspace['findUpcomingMeetingsByPerson']>;
+  readonly findRecurringSeries?: NonNullable<Workspace['findRecurringSeries']>;
+  readonly findGoogleMeetingsForCancellation?: NonNullable<Workspace['findGoogleMeetingsForCancellation']>;
   private readonly notion?: Workspace;
   private readonly google?: GoogleWorkspace;
   private readonly vault?: NoteVault;
@@ -134,14 +201,70 @@ export class AssistantWorkspace implements Workspace {
           : (await this.findByTitle(kind, title)).filter((entry) => entry.status === 'open')
         : [];
       this.findOccurrence = (title, localDay) => this.findDatedMeetings(google, title, localDay);
-      const openTasks = async () => (await googleCall(() => google.listTasks(undefined, { limit: 100, requireComplete: true })))
-        .filter((task) => task.status === 'needsAction');
-      this.findTaskReference = async (reference) => matchingTaskTitles(reference, await openTasks()).map((task) => taskEntry(google.binding, task));
+      const occurrenceCancellations = google.occurrenceCancellations;
+      if (occurrenceCancellations) {
+        const selected = (before: Entry) => {
+          const route = this.googleRoute(before.kind, before.id);
+          if (before.kind !== 'meeting' || before.status !== 'open' || route?.google !== google || route.series
+            || !before.recurring || !before.scheduledAt || !before.lastEditedAt) return null;
+          return { ...before.recurring, id: route.id, start: before.scheduledAt, etag: before.lastEditedAt };
+        };
+        this.recurringOccurrenceCancellation = {
+          find: (title, localDay, lastDay) => this.findGoogleOccurrencesForCancellation(google, title, localDay, lastDay),
+          inspect: async (before) => {
+            const target = selected(before);
+            return target ? googleCall(() => occurrenceCancellations.inspect(target)) : 'unavailable';
+          },
+          ...(occurrenceCancellations.reviewVersion ? {
+            reviewVersion: async (before: Entry, approvedFingerprint?: string) => {
+              const target = selected(before);
+              return target ? googleCall(() => occurrenceCancellations.reviewVersion!(target, approvedFingerprint)) : null;
+            },
+          } : {}),
+          cancel: async (before) => {
+            const target = selected(before);
+            if (!target) throw new NotionWorkspaceError('conflict');
+            await googleCall(() => occurrenceCancellations.cancel(target));
+          },
+        };
+      }
+      this.findGoogleMeetingsForCancellation = (search) => this.findCalendarCancellationCandidates(google, search);
+      if (google.listRecurringSeries && google.getRecurringSeries && google.moveRecurringSeries && google.findRecurringSeriesMove) {
+        this.findRecurringSeries = async (title) => (await googleCall(() => google.listRecurringSeries!(title)))
+          .map((event) => seriesEntry(google.binding, event));
+      }
+      const tasks = async (showCompleted: boolean) => (await googleTasksWithLists(google, {
+        limit: maxTasksPerListForLookup, requireComplete: true, ...(showCompleted ? { showCompleted: true } : {}),
+      })).filter((task) => task.status === (showCompleted ? 'completed' : 'needsAction'));
+      this.findGoogleTaskTargets = async (title, mode, includeCompleted = false, expand) => {
+        const expectedTitle = titleKey(title);
+        const titleMatches = (task: GoogleTask) => titleKey(task.title) === expectedTitle;
+        const open = await tasks(false);
+        const exact = open.filter(titleMatches);
+        const openReference = !exact.length && mode === 'reference' ? matchingTaskContexts(title, open) : [];
+        let found = exact.length ? exact : openReference;
+        let completedReference: typeof open = [];
+        if (!exact.length && includeCompleted) {
+          const completed = await tasks(true);
+          const exactCompleted = completed.filter(titleMatches);
+          if (exactCompleted.length) found = exactCompleted;
+          else if (!found.length && mode === 'reference') completedReference = matchingTaskContexts(title, completed);
+        }
+        if (!found.length) found = completedReference;
+        if (!found.length && mode === 'reference' && expand) found = await expandedTaskMatches(title, open, expand);
+        return found.map((task) => ({ ...taskEntry(google.binding, task),
+          ...(mode === 'reference' && found.length > 1 ? { taskListTitle: task.listTitle } : {}) }));
+      };
+      this.findTaskReference = (reference) => this.findGoogleTaskTargets!(reference, 'reference');
+      this.findLegacyTaskTargets = async (title) => {
+        const expectedTitle = titleKey(title);
+        return (await this.notion?.findByTitle('task', title) ?? [])
+          .filter((entry) => entry.kind === 'task' && entry.status === 'open' && titleKey(entry.title) === expectedTitle);
+      };
       this.findExactTasks = async (titles) => {
         const names = new Set(titles.map(titleKey));
-        const [tasks, legacy] = await Promise.all([openTasks(), Promise.all(titles.map((title) => this.notion?.findByTitle('task', title) ?? []))]);
-        return [...tasks.filter((task) => names.has(titleKey(task.title))).map((task) => taskEntry(google.binding, task)),
-          ...legacy.flat().filter((entry) => entry.status === 'open' && names.has(titleKey(entry.title)))];
+        const [open, legacy] = await Promise.all([tasks(false), Promise.all(titles.map(this.findLegacyTaskTargets!))]);
+        return [...open.filter((task) => names.has(titleKey(task.title))).map((task) => taskEntry(google.binding, task)), ...legacy.flat()];
       };
     }
     if (this.notion?.findUpcomingMeetingsByPerson) {
@@ -150,6 +273,7 @@ export class AssistantWorkspace implements Workspace {
   }
 
   get localTimezone(): string { return this.timezone; }
+  get seriesSplits(): Workspace['seriesSplits'] { return this.google?.seriesSplits; }
 
   destination(input: EntryInput): EntryInput {
     if (input.noteDraft && this.vault) return { ...input, destination: this.google ? `brain:${this.google.binding}` : 'brain' };
@@ -164,10 +288,10 @@ export class AssistantWorkspace implements Workspace {
   }
 
   async searchMemory(search: MemorySearch): Promise<Entry[]> {
-    const local = this.vault?.store.search(this.vault.subject, search).then((entries) => entries
-      .map(({ url, ...entry }) => ({ ...entry, id: `brain:${entry.id}`, ...(this.googleAiGrounding && url ? { url } : {}) }))) ?? [];
-    const google = this.google && this.googleAiGrounding && !search.personId ? this.googleMemory(this.google, search) : [];
-    const [notes, legacy, remote] = await Promise.all([local, this.notion?.searchMemory?.(search) ?? [], google]);
+    const { alternateQueries, ...base } = search;
+    const local = this.vault ? this.searchSavedNotes(this.vault, base, alternateQueries) : [];
+    const google = this.google && this.googleAiGrounding && !base.personId ? this.googleMemory(this.google, base) : [];
+    const [notes, legacy, remote] = await Promise.all([local, this.notion?.searchMemory?.(base) ?? [], google]);
     // Local notes are source-of-truth for Docs mirrors.
     const boundedRemote = remote.filter((entry) => entry.id.length <= 100).slice(0, 16).map((entry) => ({
       ...entry, title: boundNoteText(entry.title, 180), body: entry.body ? boundNoteText(entry.body, 1500) : null,
@@ -175,7 +299,35 @@ export class AssistantWorkspace implements Workspace {
     return [...notes.slice(0, 12), ...boundedRemote, ...legacy].slice(0, 40);
   }
 
+  private async searchSavedNotes(vault: NoteVault, base: MemorySearch, proposed: string[] = []): Promise<Entry[]> {
+    const baseWords = words(base.query);
+    const baseIds = noteQueryIdentifiers(base.query);
+    const used = new Set([baseWords]);
+    const alternates = baseWords && base.kinds?.length === 1 && base.kinds[0] === 'note' && !base.personId
+      ? proposed.slice(0, 3).filter((query) => {
+        const key = words(query);
+        if (!key || used.has(key) || noteQueryIdentifiers(query) !== baseIds) return false;
+        used.add(key);
+        return true;
+      }) : [];
+    const [primary, ...groups] = await Promise.all([base.query, ...alternates].map((query) =>
+      vault.store.search(vault.subject, { ...base, query })));
+    const direct = primary ?? [];
+    const directIds = new Set(direct.map(({ id }) => id));
+    const added = new Map<string, Entry>();
+    for (const entries of groups) {
+      for (const entry of entries.slice(0, 4)) {
+        if (!directIds.has(entry.id) && !added.has(entry.id)) added.set(entry.id, entry);
+      }
+    }
+    // Retain the leading direct results and give translated matches room within the local-note limit.
+    return [...direct.slice(0, 8), ...[...added.values()].slice(0, 4), ...direct.slice(8)].map(({ url, ...entry }) => ({
+      ...entry, id: `brain:${entry.id}`, ...(this.googleAiGrounding && url ? { url } : {}),
+    }));
+  }
+
   async findByTitle(kind: RecordKind, title: string): Promise<Entry[]> {
+    if (kind === 'task' && this.findExactTasks) return this.findExactTasks([title]);
     const [legacy, remote] = await Promise.all([
       this.notion?.findByTitle(kind, title) ?? [],
       this.google && viaGoogle(kind) ? this.googleMemory(this.google, { query: title, kinds: [kind] }) : [],
@@ -199,6 +351,43 @@ export class AssistantWorkspace implements Workspace {
       && titleKey(entry.title) === titleKey(title) && localDate(entry.scheduledAt, this.timezone) === localDay);
   }
 
+  private async findCalendarCancellationCandidates(google: GoogleWorkspace,
+    { title, excludeWeekly, firstDay, lastDay }: Parameters<NonNullable<Workspace['findGoogleMeetingsForCancellation']>>[0],
+  ): Promise<{ entries: Entry[]; blocked: Entry[] }> {
+    const range = calendarRange(firstDay, lastDay, this.timezone);
+    const required = calendarTitleWords(title);
+    if (!required.size) throw new NotionWorkspaceError('rejected');
+    const events = await googleCall(() => google.listEvents({
+      ...range, limit: 100, requireComplete: true, checkStandaloneCancellation: true,
+    }));
+    if (new Set(events.map(({ id }) => id)).size !== events.length) throw new NotionWorkspaceError('conflict');
+    const entries: Entry[] = [];
+    const blocked: Entry[] = [];
+    for (const event of events) {
+      const startDay = localDate(event.start, this.timezone);
+      if (event.status === 'cancelled' || startDay < firstDay || startDay > lastDay) continue;
+      const tokens = calendarTitleWords(event.title);
+      if (excludeWeekly && (tokens.has('weekly') || event.recurrence?.some((rule) => /^RRULE:(?:[^;]+;)*FREQ=WEEKLY(?:;|$)/iu.test(rule)))) continue;
+      if ([...required].every((token) => tokens.has(token))) {
+        (event.standaloneCancellationEligible ? entries : blocked).push(eventEntry(google.binding, event));
+      }
+    }
+    return { entries, blocked };
+  }
+
+  private async findGoogleOccurrencesForCancellation(google: GoogleWorkspace, title: string, firstDay: string,
+    lastDay = firstDay): Promise<Entry[]> {
+    const range = calendarRange(firstDay, lastDay, this.timezone);
+    const events = await googleCall(() => google.listEvents({ ...range, limit: 100, requireComplete: true }));
+    if (new Set(events.map(({ id }) => id)).size !== events.length) throw new NotionWorkspaceError('conflict');
+    const match = titleKey(title);
+    return events.filter((event) => {
+      if (event.status === 'cancelled' || titleKey(event.title) !== match) return false;
+      const startDay = localDate(event.start, this.timezone);
+      return startDay >= firstDay && startDay <= lastDay;
+    }).map((event) => eventEntry(google.binding, event));
+  }
+
   async findByAction(kind: RecordKind, actionId: string, input?: EntryInput): Promise<Entry | null> {
     if (input?.destination?.startsWith('brain')) {
       const vault = this.requireVault();
@@ -217,17 +406,107 @@ export class AssistantWorkspace implements Workspace {
     return this.notion?.findByAction(kind, actionId) ?? null;
   }
 
+  async verifyNoteWorkCreate(input: EntryInput, operationId: string): Promise<Entry | null> {
+    if (!input.destination?.startsWith('google:') || !input.scheduledAt || input.body !== null || !viaGoogle(input.kind)) return null;
+    if (input.kind === 'task') {
+      const google = this.requireGoogle(input.destination.slice(7));
+      const task = await googleCall(() => google.findTaskByOperation(operationId));
+      return task?.status === 'needsAction' && task.title === input.title && task.due === input.scheduledAt && !task.notes && task.etag
+        ? taskEntry(google.binding, task) : null;
+    }
+    return this.verifyPrivateCalendarCreate(input, operationId);
+  }
+
+  async verifyCalendarScheduleCreate(input: EntryInput, operationId: string): Promise<Entry | null> {
+    if (!input.calendarSchedule) return null;
+    const verified = await this.verifyPrivateCalendarCreate(input, operationId);
+    return verified ? { ...verified, durationMinutes: input.durationMinutes, calendarSchedule: true } : null;
+  }
+
+  private async verifyPrivateCalendarCreate(input: EntryInput, operationId: string): Promise<Entry | null> {
+    const { durationMinutes } = input;
+    if (input.kind !== 'meeting' || !input.destination?.startsWith('google:') || !input.scheduledAt || !input.privateEvent
+      || !durationMinutes || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1) return null;
+    const google = this.requireGoogle(input.destination.slice(7));
+    const interval = meetingInterval(input.scheduledAt, durationMinutes * 60_000);
+    const event = await googleCall(() => google.findEventByOperation(operationId, {
+      requirePrivateUninvited: true, requireRemindersDisabled: true,
+    }));
+    return event?.status === 'confirmed' && event.title === input.title && event.visibility === 'private'
+      && (event.description || null) === input.body
+      && event.etag && Date.parse(event.start) === Date.parse(interval.start) && Date.parse(event.end) === Date.parse(interval.end)
+      ? eventEntry(google.binding, event) : null;
+  }
+
+  async checkMeetingTime(change: MeetingTimeChange): Promise<MeetingTimeCheck> {
+    let google: GoogleWorkspace;
+    let interval: ReturnType<typeof meetingInterval>;
+    let excluded: GoogleBusyExclusion | readonly GoogleBusyExclusion[] | undefined;
+    try {
+      if ('input' in change) {
+        const { input } = change;
+        if (input.kind !== 'meeting' || !input.scheduledAt || !input.destination?.startsWith('google:')) return 'unavailable';
+        google = this.requireGoogle(input.destination.slice(7));
+        interval = meetingInterval(input.scheduledAt, (input.durationMinutes ?? defaultMeetingMinutes) * 60_000);
+        if (change.coScheduled?.length) {
+          if (!input.privateEvent || !input.calendarSchedule || !input.durationMinutes) return 'conflict';
+          const siblings: GoogleBusyExclusion[] = [];
+          for (const sibling of change.coScheduled) {
+            const route = this.googleRoute(sibling.kind, sibling.id);
+            if (!route || route.google !== google || route.series || sibling.recurring || sibling.status !== 'open' || !sibling.calendarSchedule
+              || !sibling.lastEditedAt || !sibling.scheduledAt || sibling.durationMinutes !== input.durationMinutes
+              || Date.parse(sibling.scheduledAt) !== Date.parse(interval.start)) return 'conflict';
+            siblings.push({ id: route.id, etag: sibling.lastEditedAt });
+          }
+          excluded = siblings;
+        }
+      } else {
+        const { before, scheduledAt } = change;
+        const route = this.googleRoute(before.kind, before.id);
+        if (!route?.google || !before.lastEditedAt) return 'conflict';
+        if (before.kind !== 'meeting' || route.series || !route.google.readPrimaryBusy) return 'unavailable';
+        google = route.google;
+        const current = await google.getEvent(route.id);
+        if (!current || current.id !== route.id || current.status === 'cancelled' || current.etag !== before.lastEditedAt) return 'conflict';
+        if (!current.start.includes('T') || !current.end.includes('T')) return 'unavailable';
+        interval = meetingInterval(scheduledAt, Date.parse(current.end) - Date.parse(current.start));
+        excluded = { id: current.id, etag: before.lastEditedAt };
+      }
+      if (!google.readPrimaryBusy) return 'unavailable';
+      const busy = await google.readPrimaryBusy(interval.start, interval.end, excluded);
+      return busy.length === 0 ? 'available' : 'busy';
+    } catch (error) {
+      if (error instanceof GoogleApiError) {
+        if ('input' in change && change.input.calendarSchedule && error.reason === 'unlinked') return 'unlinked';
+        return error.reason === 'stale' || error.reason === 'unlinked' ? 'conflict' : 'unavailable';
+      }
+      if (error instanceof NotionWorkspaceError) return error.code === 'conflict' ? 'conflict' : 'unavailable';
+      throw error;
+    }
+  }
+
   async create(input: EntryInput, actionId: string): Promise<Entry> {
+    if ((input.calendarSchedule && !input.privateEvent) || (input.privateEvent && (input.kind !== 'meeting' || !input.scheduledAt
+      || !input.destination?.startsWith('google:') || (input.body !== null && !input.calendarSchedule)
+      || !input.durationMinutes || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 1))) {
+      throw new NotionWorkspaceError('rejected');
+    }
     if (input.destination?.startsWith('brain') && input.noteDraft) {
       const vault = this.requireVault();
-      return this.finishNote(await vault.store.create(vault.subject, actionId, input.noteDraft), input);
+      try {
+        const note = await vault.store.create(vault.subject, actionId, input.noteDraft, undefined, input.noteCaptureSourceKey);
+        return this.finishNote(note, input);
+      } catch (error) {
+        if (error instanceof SecondBrainForgottenError) throw new NotionWorkspaceError('rejected');
+        throw error;
+      }
     }
     if (input.destination?.startsWith('google:')) {
       const google = this.requireGoogle(input.destination.slice(7));
       if (input.kind === 'meeting' && input.scheduledAt) {
-        const start = input.scheduledAt;
-        const end = dateAt(Date.parse(start) + (input.durationMinutes ?? 60) * 60_000);
-        const event = await googleCall(() => google.createEvent({ title: input.title, start, end, timeZone: this.timezone,
+        const interval = meetingInterval(input.scheduledAt, (input.durationMinutes ?? defaultMeetingMinutes) * 60_000);
+        const event = await googleCall(() => google.createEvent({ title: input.title, ...interval, timeZone: this.timezone,
+          ...(input.privateEvent ? { visibility: 'private' as const, disableReminders: true as const } : {}),
           ...(input.body ? { description: input.body } : {}) }, actionId));
         return eventEntry(google.binding, event);
       }
@@ -250,38 +529,56 @@ export class AssistantWorkspace implements Workspace {
     if (!route) return this.notion?.get(kind, id) ?? null;
     if (!route.google) return null;
     if (kind === 'meeting') {
+      if (route.series) {
+        const event = await googleCall(() => route.google!.getRecurringSeries?.(route.id) ?? Promise.resolve(null));
+        return event ? seriesEntry(route.google.binding, event) : null;
+      }
       const event = await googleCall(() => route.google!.getEvent(route.id));
       return event?.status !== 'cancelled' && event ? eventEntry(route.google.binding, event) : null;
     }
-    const task = await googleCall(() => route.google!.getTask(route.id));
+    const task = await googleCall(() => route.google!.getTask(route.id, route.listId));
     return task ? taskEntry(route.google.binding, task) : null;
   }
 
-  async update(entry: Entry, changes: EntryChanges): Promise<Entry> {
+  async findRecurringSeriesMove(entry: Entry, start: string, operationId: string): Promise<Entry | null> {
+    const route = this.googleRoute('meeting', entry.id);
+    if (!entry.series || !route?.series || !route.google?.findRecurringSeriesMove) return null;
+    const { google, id } = route;
+    const found = await googleCall(() => google.findRecurringSeriesMove!(id, start, operationId));
+    return found ? seriesEntry(google.binding, found) : null;
+  }
+
+  async update(entry: Entry, changes: EntryChanges, operationId?: string): Promise<Entry> {
     const route = this.googleRoute(entry.kind, entry.id);
     if (!route) {
       if (!this.notion || entry.id.startsWith('brain:')) throw new NotionWorkspaceError('rejected');
       return this.notion.update(entry, changes);
     }
     if (!route.google) throw new NotionWorkspaceError('conflict');
-    const { google, id } = route;
+    const { google, id, listId } = route;
+    if (route.series) {
+      const { scheduledAt } = changes;
+      if (!entry.series || !entry.lastEditedAt || !scheduledAt || !operationId || !google.moveRecurringSeries
+        || Object.keys(changes).some((key) => key !== 'scheduledAt')) throw new NotionWorkspaceError('rejected');
+      const updated = await googleCall(() => google.moveRecurringSeries!(id, scheduledAt, entry.lastEditedAt!, operationId));
+      return seriesEntry(google.binding, updated);
+    }
     if (entry.kind === 'task') {
       const task = await googleCall(() => google.updateTask(id, {
         ...(changes.title !== undefined ? { title: changes.title } : {}),
         ...(changes.body !== undefined ? { notes: changes.body } : {}),
         ...(changes.scheduledAt !== undefined ? { due: changes.scheduledAt ? localDate(changes.scheduledAt, this.timezone) : null } : {}),
         ...(changes.status !== undefined ? { status: changes.status === 'done' ? 'completed' : 'needsAction' } : {}),
-      }, undefined, entry.lastEditedAt));
+      }, listId, entry.lastEditedAt));
       return taskEntry(google.binding, task);
     }
     const time = changes.scheduledAt;
     let dates: { start: string; end: string } | undefined;
     if (time !== undefined) {
       const current = await googleCall(() => google.getEvent(id));
-      if (!time || !current || !current.start.includes('T')) throw new NotionWorkspaceError('rejected');
+      if (!time || !current || !current.start.includes('T') || !current.end.includes('T')) throw new NotionWorkspaceError('rejected');
       if (current.etag !== entry.lastEditedAt) throw new NotionWorkspaceError('conflict');
-      const duration = Date.parse(current.end) - Date.parse(current.start);
-      dates = { start: time, end: dateAt(Date.parse(time) + duration) };
+      dates = meetingInterval(time, Date.parse(current.end) - Date.parse(current.start));
     }
     const event = await googleCall(() => google.updateEvent(id, {
       ...dates,
@@ -321,9 +618,10 @@ export class AssistantWorkspace implements Workspace {
       return;
     }
     if (!route.google) throw new NotionWorkspaceError('conflict');
-    const { google, id } = route;
+    if (route.series) throw new NotionWorkspaceError('rejected');
+    const { google, id, listId } = route;
     await googleCall(() => entry.kind === 'meeting' ? google.deleteEvent(id, entry.lastEditedAt)
-      : google.deleteTask(id, undefined, entry.lastEditedAt));
+      : google.deleteTask(id, listId, entry.lastEditedAt));
   }
 
   async query(query: Query): Promise<Entry[]> {
@@ -339,9 +637,10 @@ export class AssistantWorkspace implements Workspace {
       return events.map((event) => eventEntry(google.binding, event));
     }
     if (query.query === 'overdue') {
-      const tasks = await googleCall(() => google.listTasks(undefined, { limit: 100 }));
+      const groups = await googleCall(() => listGoogleTaskGroups(google, { limit: maxTasksPerListForLookup }));
       const cutoff = localDate(query.before, this.timezone);
-      return tasks.filter((task) => task.status === 'needsAction' && task.due && task.due < cutoff).map((task) => taskEntry(google.binding, task));
+      return groups.flatMap(({ tasks }) => tasks.filter((task) => task.status === 'needsAction' && task.due && task.due < cutoff)
+        .map((task) => taskEntry(google.binding, task)));
     }
     const events = await googleCall(() => google.listEvents({ timeMin: dateAt(Date.parse(query.before) - 365 * day),
       timeMax: query.before, query: query.title, limit: 100 }));
@@ -358,19 +657,25 @@ export class AssistantWorkspace implements Workspace {
         timeMin: search.start ?? dateAt(this.now - 90 * day), timeMax: search.end ?? dateAt(this.now + 365 * day),
         ...(search.query ? { query: search.query } : {}), limit: 50,
       })) : [],
-      include('task') ? googleCall(() => google.listTasks(undefined, { limit: 100 })) : [],
+      include('task') ? googleTasksWithLists(google, { limit: 100 }) : [],
     ]);
+    const firstDay = search.start ? localDate(search.start, this.timezone) : undefined;
+    const lastDay = search.end ? localDate(search.end, this.timezone) : undefined;
+    const dated = tasks.filter(({ due }) => (!firstDay || Boolean(due && due >= firstDay))
+      && (!lastDay || Boolean(due && due < lastDay)));
+    const relevantTasks = needle ? matchingTaskContexts(search.query, dated, 'search') : dated;
     return [...events.filter((event) => matches(event.title, event.description)).map((event) => eventEntry(google.binding, event)),
-      ...tasks.filter((task) => matches(task.title, task.notes) && (!search.start || Boolean(task.due
-        && task.due >= localDate(search.start, this.timezone))) && (!search.end || Boolean(task.due
-        && task.due < localDate(search.end, this.timezone)))).map((task) => taskEntry(google.binding, task))];
+      ...relevantTasks.map((task) => taskEntry(google.binding, task))];
   }
 
-  private googleRoute(kind: RecordKind, scopedId: string): { google?: GoogleWorkspace; id: string } | null {
-    const match = /^(gcal|gtask):([^:]+):(.+)$/u.exec(scopedId);
+  private googleRoute(kind: RecordKind, scopedId: string): { google?: GoogleWorkspace; id: string; listId?: string; series?: boolean } | null {
+    const match = /^(gcal|gseries|gtask):([^:]+):(.+)$/u.exec(scopedId);
     if (!match) return null;
-    const validKind = kind === (match[1] === 'gcal' ? 'meeting' : 'task');
-    return { google: validKind && this.google?.binding === match[2] ? this.google : undefined, id: match[3]! };
+    const containsTask = match[1] === 'gtask';
+    const google = kind === (containsTask ? 'task' : 'meeting') && this.google?.binding === match[2] ? this.google : undefined;
+    const scopedTask = containsTask ? /^([^:]+):([^:]+)$/u.exec(match[3]!) : null;
+    return scopedTask ? { google, listId: scopedTask[1]!, id: scopedTask[2]! }
+      : { google, id: match[3]!, ...(match[1] === 'gseries' ? { series: true } : {}) };
   }
 
   private requireGoogle(binding: string): GoogleWorkspace {

@@ -3,9 +3,10 @@ import { Inbox } from './inbox.js';
 import { configuredGoogleOnboarding, type GoogleConnectionIdentity } from './google-oauth.js';
 import { googleConfirmationReply } from './google-commands.js';
 import { configuredNotionOnboarding } from './notion-oauth.js';
+import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { SubscriptionAccess } from './subscriptions.js';
 import { notionConfirmationReply } from './telegram-notion-commands.js';
-import { TelegramBot } from './telegram.js';
+import { TelegramBot, telegramBotId } from './telegram.js';
 import { makeHttp } from './webhook.js';
 
 const pool = databasePool();
@@ -14,7 +15,9 @@ const inbox = new Inbox(pool, key);
 const accountId = requireEnv('TELEGRAM_ACCOUNT_ID');
 const onboarding = configuredNotionOnboarding(pool, key);
 const google = configuredGoogleOnboarding(pool, key);
-const telegram = onboarding || google ? new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN')) : undefined;
+const secret = process.env.TELEGRAM_WEBHOOK_SECRET ? telegramWebhookSecret() : undefined;
+const token = onboarding || google || secret ? requireEnv('TELEGRAM_BOT_TOKEN') : undefined;
+const telegram = token ? new TelegramBot(token) : undefined;
 const active = telegramActiveUsers();
 const subscriptions = new SubscriptionAccess(pool, key, (identity) => active.has(identity.senderId));
 const manuallyLinked = telegramWorkspaces();
@@ -34,7 +37,8 @@ const googleAccess = async (identity: GoogleConnectionIdentity): Promise<boolean
 };
 const app = makeHttp({
   accountId,
-  secret: process.env.TELEGRAM_WEBHOOK_SECRET ? telegramWebhookSecret() : undefined,
+  secret,
+  botId: secret && token ? telegramBotId(token) : undefined,
   enqueue: (event) => inbox.enqueue(event),
   notion: onboarding ? {
     complete: (state, code) => onboarding.complete({ state, code }, async (identity) =>
@@ -56,15 +60,32 @@ const app = makeHttp({
   } : undefined,
 });
 
+let releasePrivacyRuntime: (() => Promise<void>) | undefined;
+let shuttingDown = false;
+async function shutdown(): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { await app.close(); }
+  finally {
+    await releasePrivacyRuntime?.();
+    await pool.end();
+  }
+}
+
 try {
+  releasePrivacyRuntime = await acquirePrivacyRuntime(pool);
   await pool.query('SELECT 1 FROM ingress_inbox LIMIT 1');
   await app.listen({ host: process.env.HTTP_HOST ?? '127.0.0.1', port: Number(process.env.PORT ?? '3000') });
   console.log('brAIn HTTP listening');
-  const stop = () => void app.close().finally(() => pool.end());
+  const stop = () => void shutdown().catch(() => {
+    console.error('HTTP shutdown failed.');
+    process.exitCode = 1;
+  });
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-} catch {
-  console.error('HTTP startup failed. Check DB connection, migration and listen configuration.');
-  await pool.end();
+} catch (error) {
+  console.error(error instanceof PrivacyRestoreGateError ? error.message
+    : 'HTTP startup failed. Check DB connection, migration and listen configuration.');
+  await shutdown();
   process.exitCode = 1;
 }

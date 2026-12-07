@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseTelegramUpdate, TelegramBot, TelegramBotApiError, validTelegramSecret } from '../src/telegram.js';
+import { parseTelegramUpdate, TelegramBot, TelegramBotApiError, telegramBotId, telegramCursorAccount, validTelegramSecret } from '../src/telegram.js';
 
 const chat = { type: 'private', id: 2 ** 51 + 12_345 };
 const from = { id: chat.id, is_bot: false };
+
+test('cursor identity stays stable for a rotated token and distinct across physical bots', () => {
+  const account = 'bot-1';
+  const first = telegramCursorAccount(account, telegramBotId('123:secret_first'));
+  const rotated = telegramCursorAccount(account, telegramBotId('123:secret_rotated'));
+  const replacement = telegramCursorAccount(account, telegramBotId('456:secret_first'));
+  assert.equal(first, rotated);
+  assert.notEqual(first, replacement);
+  assert.notEqual(first, telegramCursorAccount('bot-2', '123'));
+  assert.deepEqual(JSON.parse(first), [account, '123']);
+  assert.throws(() => telegramBotId('malformed_secret'), { message: 'Invalid Telegram bot token format' });
+});
 
 test('normalizes Telegram private messages with large IDs and preserves text', () => {
   const event = parseTelegramUpdate({
@@ -125,6 +137,25 @@ test('a forwarded message, voice note or callback never attaches forwarded meeti
   assert.equal(decision.forwardedMeetingText, undefined);
 });
 
+test('only explicit private quote capture attaches the complete selected forward as quote evidence', () => {
+  const evidence = `Price approved\n${'x'.repeat(2050)} | Exact terms`;
+  const reply_to_message = { ...forwardedInvite, text: evidence };
+  const message = { chat, from, date: 1_800_000_000, text: '/event-quote@fixturebot event lead | 85000', reply_to_message };
+  const selected = parseTelegramUpdate({ update_id: 17, message }, 'bot-1');
+  assert.equal(selected?.forwardedQuoteText, evidence);
+  assert.equal(selected?.forwardedMeetingText, undefined);
+  for (const candidate of [
+    { ...message, text: '/event-quotes event' },
+    { ...message, text: '/event-quote-source event quote' },
+    { ...message, forward_origin: forwardedInvite.forward_origin },
+    { ...message, from: { id: from.id - 1 } },
+    { ...message, reply_to_message: { ...reply_to_message, chat: { ...chat, id: chat.id + 1 } } },
+    { ...message, reply_to_message: { ...reply_to_message, text: 'x'.repeat(2201) } },
+  ]) {
+    assert.equal(parseTelegramUpdate({ update_id: 17, message: candidate }, 'bot-1')?.forwardedQuoteText, undefined);
+  }
+});
+
 test('preserves the actual callback sender and private chat', () => {
   const event = parseTelegramUpdate({
     update_id: 18,
@@ -140,6 +171,32 @@ test('preserves the actual callback sender and private chat', () => {
   assert.equal(event.chatId, String(chat.id));
   assert.equal(event.senderId, String(from.id));
   assert.deepEqual(event.input, { kind: 'decision', callbackId: 'provider-callback-id', data: 'confirm_OpaqueID' });
+});
+
+test('coordination approvals and note controls require a callback from an original private message', () => {
+  for (const data of [`mv:${'a'.repeat(32)}:1`, 'mb:6d36afdd-5319-4d99-9a77-8ca05ef4ca24',
+    `mgv:${'a'.repeat(32)}:1,2`, 'mgb:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:2:3',
+    'mgi:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:5',
+    'mgc:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:6',
+    'mi:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:4', 'mc:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:7', 'eb:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:2',
+    'nf:6d36afdd-5319-4d99-9a77-8ca05ef4ca24', 'n:l:6d36afdd-5319-4d99-9a77-8ca05ef4ca24', 'es:6d36afdd-5319-4d99-9a77-8ca05ef4ca24',
+    `pi:${'a'.repeat(32)}`, `evr:${'a'.repeat(43)}:${'a'.repeat(16)}`, `ra:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:${'a'.repeat(22)}`,
+    `bi:r:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:${'a'.repeat(22)}`,
+    ...['bc', 'bm', 'be'].map((prefix) => `${prefix}:a:6d36afdd-5319-4d99-9a77-8ca05ef4ca24:${'a'.repeat(22)}`)]) {
+    const callback = { id: 'meeting-choice', from, message: { chat }, data };
+    assert.equal(parseTelegramUpdate({ update_id: 29, callback_query: callback }, 'bot-1')?.input.kind, 'decision');
+    assert.equal(parseTelegramUpdate({ update_id: 29, callback_query: {
+      ...callback, message: { chat, forward_origin: forwardedInvite.forward_origin },
+    } }, 'bot-1'), null);
+  }
+});
+
+test('uses a supported Telegram language hint while tolerating other metadata', () => {
+  const text = { chat, from: { ...from, language_code: 'kk-KZ' }, date: 1_800_000_000, text: '/start' };
+  assert.equal(parseTelegramUpdate({ update_id: 40, message: text }, 'bot-1')?.languageHint, 'kk');
+  assert.equal(parseTelegramUpdate({ update_id: 41, message: { ...text, from: { ...from, language_code: ['ru'] } } }, 'bot-1')?.languageHint, undefined);
+  const callback = { id: 'language', from: { ...from, language_code: 'ru' }, message: { chat }, data: `pi:${'a'.repeat(32)}` };
+  assert.equal(parseTelegramUpdate({ update_id: 42, callback_query: callback }, 'bot-1')?.languageHint, 'ru');
 });
 
 test('ignores unsupported, malformed and non-private updates', () => {
@@ -236,6 +293,67 @@ test('sends inline buttons and rejects callback payloads above 64 bytes locally'
       [{ text: 'Cancel', callback_data: 'cancel:id' }],
     ] },
   }]);
+});
+
+test('uploads a bounded Markdown file as an unformatted private document', async () => {
+  const bytes = new TextEncoder().encode('Нархоздағы көрме\n');
+  let calls = 0;
+  const request: typeof fetch = async (url, init) => {
+    calls++;
+    assert.equal(String(url), 'https://api.telegram.org/bot12345:fake_token/sendDocument');
+    assert.equal(init?.method, 'POST');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.headers, undefined, 'fetch supplies the multipart boundary');
+    const body = init?.body;
+    assert.ok(body instanceof FormData);
+    assert.equal(body.get('chat_id'), '100');
+    assert.equal(body.get('caption'), 'Заметка *исходный текст*');
+    assert.equal(body.has('parse_mode'), false);
+    assert.equal(body.get('disable_content_type_detection'), 'true');
+    const file = body.get('document');
+    assert.ok(file instanceof File);
+    assert.equal(file.name, 'note-1.md');
+    assert.equal(file.type, 'text/markdown');
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
+    return Response.json({ ok: true, result: { chat: { id: 100, type: 'private' }, message_id: 17 } });
+  };
+  const bot = new TelegramBot('12345:fake_token', request);
+  const document = { filename: 'note-1.md', mimeType: 'text/markdown', bytes } as const;
+  assert.deepEqual(await bot.sendDocument('100', document, 'Заметка *исходный текст*'), { messageId: 17 });
+  await assert.rejects(() => bot.sendDocument('-100', document, ''), { name: 'TelegramBotApiError', status: 400 });
+  await assert.rejects(() => bot.sendDocument('100', { ...document, filename: '../note-1.md' }, ''),
+    { name: 'TelegramBotApiError', status: 400 });
+  await assert.rejects(() => bot.sendDocument('100', { ...document, filename: 'note-1.zip' }, ''),
+    { name: 'TelegramBotApiError', status: 400 });
+  await assert.rejects(() => bot.sendDocument('100', { ...document, bytes: new Uint8Array(1024 * 1024 + 1) }, ''),
+    { name: 'TelegramBotApiError', status: 413 });
+  assert.equal(calls, 1);
+});
+
+test('allows document retry only after a definitive rate limit and requires a private receipt for the intended chat', async () => {
+  const document = { filename: 'notes.zip', mimeType: 'application/zip', bytes: new Uint8Array([0x50, 0x4b]) } as const;
+  const denial = new TelegramBot('12345:fake_token', async () => Response.json({ ok: false, error_code: 429,
+    parameters: { retry_after: 23 } }, { status: 429 }));
+  await assert.rejects(() => denial.sendDocument('100', document, ''), {
+    name: 'TelegramBotApiError', status: 429, retryAfterSeconds: 23,
+  });
+
+  for (const request of [
+    async () => new Response('broken answer', { status: 429 }),
+    async () => Response.json({ ok: false, error_code: 429 }, { status: 503 }),
+    async () => Response.json({ ok: true, result: { chat: { id: 101, type: 'private' }, message_id: 17 } }),
+    async () => Response.json({ ok: true, result: { chat: { id: 100, type: 'group' }, message_id: 17 } }),
+    async () => Response.json({ ok: true, result: { chat: { id: 100, type: 'private' }, message_id: 0 } }),
+    async () => { throw new Error('Transport lost the response'); },
+  ]) {
+    const bot = new TelegramBot('12345:fake_token', request);
+    await assert.rejects(() => bot.sendDocument('100', document, ''), (error: unknown) => {
+      assert.ok(error instanceof TelegramBotApiError);
+      assert.equal(error.status, undefined);
+      assert.equal(error.retryAfterSeconds, undefined);
+      return true;
+    });
+  }
 });
 
 test('downloads Ogg Opus from Telegram without trusting the response MIME header', async () => {

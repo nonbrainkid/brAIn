@@ -30,8 +30,19 @@ test('polling enqueues updates in order and advances only past persisted or unsu
       return Response.json({ ok: true, result: [update(19), update(17), { update_id: 20, unsupported: true }] });
     },
   });
-  assert.deepEqual(ids, ['17', '19']);
+  assert.deepEqual(ids, ['123:17', '123:19']);
   assert.equal(next, 21);
+});
+
+test('the same provider update ID is distinct across bots with a shared logical account', async () => {
+  const events: [string, string][] = [];
+  for (const token of ['123:fake', '123:rotated', '456:fake']) {
+    await pollTelegramBatch({ ...fixture, token,
+      enqueue: async ({ accountId, eventId }) => { events.push([accountId, eventId]); },
+      request: async () => Response.json({ ok: true, result: [update(42)] }),
+    });
+  }
+  assert.deepEqual(events, [['sandbox', '123:42'], ['sandbox', '123:42'], ['sandbox', '456:42']]);
 });
 
 test('idle polls succeed without enqueueing or producing an offset', async () => {

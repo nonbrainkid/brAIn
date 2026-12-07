@@ -57,7 +57,9 @@ test('optional database check requires OAuth tables when applicable and hides DB
       assert.equal(connectionString, manualEnv.DATABASE_URL);
       assert.deepEqual(tableNames, ['ingress_inbox', 'notion_actions', 'channel_poll_cursors', 'reminder_deliveries', 'model_usage',
         'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
-        'subscription_access', 'notion_request_budget', 'conversation_memory',
+        'subscription_access', 'notion_request_budget', 'conversation_memory', 'one_off_reminders', 'meeting_coordination', 'event_sourcing_briefs', 'event_supplier_contacts', 'event_bookings',
+        'event_booking_owner_receipts', 'event_booking_issue_alert_preferences', 'event_booking_issue_alerts',
+        'event_provider_listings',
         'notion_oauth_links', 'notion_connections', 'notion_connection_resources']);
       return { missingTables: ['notion_connections'], missingColumns: [] };
     },
@@ -83,8 +85,9 @@ test('readiness fails on stale Telegram columns even when every required table e
   assert.ok(!results.some(({ name }) => name === 'Subscription access'));
 });
 
-test('the startup guard checks latency, notification, and shared Notion budget columns with a read-only catalog query', async () => {
-  let rows: { name: string }[] = [{ name: 'ingress_inbox.reply_kind' }];
+test('the startup guard checks note links and other required columns with a read-only catalog query', async () => {
+  const missing = ['ingress_inbox.reply_kind', 'second_brain_note_links.to_note_id'];
+  let rows = missing.map((name) => ({ name }));
   const query = async (sql: string, parameters: unknown[]) => {
     assert.match(sql.trimStart(), /^SELECT\b/);
     assert.match(sql, /pg_catalog\.pg_attribute/);
@@ -95,13 +98,44 @@ test('the startup guard checks latency, notification, and shared Notion budget c
       'telegram_profiles.pending_notification', 'telegram_profiles.pending_notification_hash', 'telegram_profiles.pending_notification_expires_at',
       'notion_request_budget.token_key', 'notion_request_budget.next_request_at', 'notion_request_budget.cooldown_until',
       'conversation_memory.owner_key', 'conversation_memory.event_key', 'conversation_memory.sealed_exchange',
+      'second_brain_forget_confirmations.note_id', 'second_brain_forgotten_notes.capture_source_keys',
+      'second_brain_note_links.subject_key', 'second_brain_note_links.from_note_id', 'second_brain_note_links.to_note_id',
+      'pilot_invitations.token_hash', 'pilot_invitations.target_subject_key', 'pilot_invitations.redeemed_at', 'pilot_activity_days.activity_day',
+      'notion_connections.generation', 'second_brain_notion_claims.marker_key',
+      'second_brain_notion_claims.from_note_id', 'second_brain_notion_claims.to_note_id', 'second_brain_notion_claims.claim_id',
+      'second_brain_github_grants.subject_key', 'second_brain_github_grants.binding_key', 'second_brain_github_grants.generation',
+      'telegram_erased_subjects.restore_keys', 'privacy_restore_hold.id',
+      'one_off_reminders.subject_key', 'one_off_reminders.sealed_reminder', 'one_off_reminders.next_attempt_at',
+      'one_off_reminders.dispatch_deadline', 'one_off_reminders.task_source_changed', 'one_off_reminders.acknowledged_at',
+      'meeting_coordination.sealed_payload', 'meeting_coordination.token_hash', 'meeting_coordination.sealed_booking',
+      'meeting_coordination.participant_subject_key', 'meeting_coordination.sealed_invitation',
+      'meeting_coordination.sealed_meeting_change', 'meeting_coordination.meeting_change_retain_until',
+      'group_meetings.sealed_payload', 'group_meetings.sealed_booking', 'group_meeting_guests.token_hash',
+      'group_meeting_guests.sealed_vote', 'group_meeting_guests.participant_subject_key',
+      'group_meetings.sealed_invitation', 'group_meeting_guests.sealed_invite_consent',
+      'group_meetings.sealed_calendar_change',
+      'event_sourcing_briefs.sealed_payload', 'event_sourcing_briefs.source_key', 'event_sourcing_briefs.expires_at',
+      'event_supplier_contacts.sealed_payload', 'event_supplier_contacts.brief_id', 'event_supplier_contacts.recipient_subject_key', 'event_supplier_contacts.token_key',
+      'event_provider_listings.owner_subject_key', 'event_provider_listings.scope_key', 'event_provider_listings.authored_at',
+      'event_provider_listings.update_id', 'event_provider_listings.expires_at', 'event_provider_listings.sealed_payload',
+      'event_bookings.sealed_payload', 'event_bookings.calendar_state', 'event_bookings.recipient_subject_key', 'event_bookings.retained_until',
+      'event_bookings.calendar_claim_token', 'event_bookings.calendar_claim_until', 'event_bookings.calendar_cancelled_at',
+      'event_bookings.execution_next_at',
+      'event_booking_owner_receipts.booking_id', 'event_booking_owner_receipts.state', 'event_booking_owner_receipts.attempts',
+      'event_booking_owner_receipts.queued_at', 'event_booking_owner_receipts.next_attempt_at', 'event_booking_owner_receipts.updated_at',
+      'event_booking_owner_receipts.message_id',
+      'event_booking_issue_alert_preferences.booking_id', 'event_booking_issue_alert_preferences.consent_id',
+      'event_booking_issue_alert_preferences.enabled',
+      'event_booking_issue_alerts.booking_id', 'event_booking_issue_alerts.issue_id', 'event_booking_issue_alerts.consent_id',
+      'event_booking_issue_alerts.state', 'event_booking_issue_alerts.attempts', 'event_booking_issue_alerts.queued_at',
+      'event_booking_issue_alerts.updated_at', 'event_booking_issue_alerts.next_attempt_at', 'event_booking_issue_alerts.message_id',
     ]]);
     return { rows };
   };
   const db = { query } as unknown as Pick<Pool, 'query'>;
   await assert.rejects(assertTelegramWorkerSchema(db), (error: unknown) => {
     assert.ok(error instanceof TelegramWorkerSchemaError);
-    assert.deepEqual(error.missing, ['ingress_inbox.reply_kind']);
+    assert.deepEqual(error.missing, missing);
     return true;
   });
   rows = [];

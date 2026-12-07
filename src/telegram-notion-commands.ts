@@ -54,6 +54,11 @@ export async function telegramNotionCommand(event: ChannelEvent, options: Notion
     case 'exchanging': return { text: 'Notion authorization is still being processed. Wait for the confirmation button, then send /connect again if needed.' };
     case 'awaiting_confirmation': return result.confirmationCode ? notionConfirmationReply(result.confirmationCode)
       : { text: 'Notion authorization is ready. Send the /connect command from the authorization page before it expires. To restart setup, send /disconnect, then /connect.' };
-    case 'authorize': return { text: `Connect Notion and choose the brAIn template. Then return here and tap “Подтвердить Notion”. The authorization page also shows a fallback command.\n${result.url}` };
+    case 'authorize': return { text: [
+      'Choose the brAIn template. brAIn reads the connected Meetings, Tasks, Notes and People databases and changes supported records when you ask.',
+      'Send /disconnect to unlink this chat. To revoke the Notion grant, remove the integration from Notion settings.',
+      'Return here after authorizing and tap “Подтвердить Notion”. The authorization page also shows a fallback command.',
+      result.url,
+    ].join('\n\n') };
   }
 }

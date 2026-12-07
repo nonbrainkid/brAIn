@@ -1,12 +1,33 @@
 import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
-import { deleteGoogleConnectionInTransaction } from './google-oauth.js';
-import { deleteNotionConnectionInTransaction, type NotionConnectionIdentity } from './notion-oauth.js';
+import { deleteEventBookings } from './event-booking-store.js';
+import { deleteEventProviderListings } from './event-provider-listings.js';
+import { deleteEventSourcing } from './event-sourcing-store.js';
+import { deleteEventSuppliers } from './event-supplier-store.js';
+import { deleteGoogleConnectionByOwnerKey, googleConnectionOwnerKey } from './google-oauth.js';
+import { deleteGroupMeetings } from './group-meeting-store.js';
+import { deleteMeetingCoordination } from './meeting-coordination-store.js';
+import { deleteNotionConnectionByOwnerKey, notionConnectionOwnerKey, type NotionConnectionIdentity } from './notion-oauth.js';
 import { deleteSecondBrainData } from './second-brain.js';
 
 const erasureCommand = /^\/delete-my-data(?:@[\w_]+)?$/u;
 const confirmationCode = /^erase:[A-Za-z0-9_-]{22}$/;
+const pseudonymousKey = z.string().regex(/^[0-9a-f]{64}$/u);
+
+export const telegramErasureRestoreKeysSchema = z.strictObject({
+  queueIdentity: pseudonymousKey,
+  googleOwner: pseudonymousKey,
+  notionOwner: pseudonymousKey,
+  profileOwner: pseudonymousKey,
+  usageOwner: pseudonymousKey,
+  legacyActionOwner: pseudonymousKey,
+  legacyClarificationOwner: pseudonymousKey,
+  legacyConversationOwner: pseudonymousKey,
+});
+
+export type TelegramErasureRestoreKeys = z.infer<typeof telegramErasureRestoreKeysSchema>;
 
 function derive(key: Buffer, purpose: string): Buffer {
   return Buffer.from(hkdfSync('sha256', key, '', purpose, 32));
@@ -24,6 +45,54 @@ function ownerIdentity(event: ChannelEvent): NotionConnectionIdentity | null {
   if (event.provider !== 'telegram' || event.provenance !== 'direct' || event.chatId !== event.senderId
       || !/^[1-9]\d{0,19}$/.test(event.senderId) || !event.accountId || event.accountId.length > 128) return null;
   return { accountId: event.accountId, senderId: event.senderId };
+}
+
+function restoreKeys(key: Buffer, identity: NotionConnectionIdentity, queueIdentity: Buffer): TelegramErasureRestoreKeys {
+  const { accountId, senderId } = identity;
+  const chatPrincipal = ['telegram', accountId, senderId, senderId];
+  const digest = (purpose: string, parts: string[]) => identityHash(derive(key, purpose), parts).toString('hex');
+  return {
+    queueIdentity: queueIdentity.toString('hex'),
+    googleOwner: googleConnectionOwnerKey(key, identity),
+    notionOwner: notionConnectionOwnerKey(key, identity),
+    profileOwner: digest('brAIn profile owner v1', [accountId, senderId]),
+    usageOwner: digest('brAIn usage owner v1', ['telegram', accountId, senderId]),
+    legacyActionOwner: digest('brAIn action owner v1', chatPrincipal),
+    legacyClarificationOwner: digest('brAIn clarification owner v1', chatPrincipal),
+    legacyConversationOwner: digest('brAIn conversation identity v1', chatPrincipal),
+  };
+}
+
+/** Run inside the live erasure transaction or while applying a receipt to an offline restore. */
+export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, subject: string,
+  keys: TelegramErasureRestoreKeys, excludeInboxId?: string): Promise<void> {
+  const subjectKey = pseudonymousKey.parse(subject);
+  const verified = telegramErasureRestoreKeysSchema.parse(keys);
+  await deleteNotionConnectionByOwnerKey(client, verified.notionOwner);
+  await deleteGoogleConnectionByOwnerKey(client, verified.googleOwner);
+  await deleteSecondBrainData(client, subjectKey);
+  await client.query('DELETE FROM second_brain_github_grants WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM telegram_profiles WHERE owner_key = $1', [verified.profileOwner]);
+  await client.query(`
+    DELETE FROM ingress_inbox WHERE provider = 'telegram' AND identity_key = $1
+      AND ($2::bigint IS NULL OR id <> $2)
+  `, [Buffer.from(verified.queueIdentity, 'hex'), excludeInboxId ?? null]);
+  await client.query('DELETE FROM notion_actions WHERE subject_key = $1 OR owner_key = $2', [subjectKey, verified.legacyActionOwner]);
+  await client.query('DELETE FROM pending_clarifications WHERE subject_key = $1 OR owner_key = $2', [subjectKey, verified.legacyClarificationOwner]);
+  await client.query('DELETE FROM conversation_memory WHERE subject_key = $1 OR owner_key = $2', [subjectKey, verified.legacyConversationOwner]);
+  await client.query('DELETE FROM model_usage WHERE owner_key = $1', [verified.usageOwner]);
+  await client.query('DELETE FROM model_request_limits WHERE owner_key = $1', [verified.usageOwner]);
+  await client.query('DELETE FROM reminder_deliveries WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM one_off_reminders WHERE subject_key = $1', [subjectKey]);
+  await deleteMeetingCoordination(client, subjectKey);
+  await deleteGroupMeetings(client, subjectKey);
+  await deleteEventSourcing(client, subjectKey);
+  await deleteEventSuppliers(client, subjectKey);
+  await deleteEventBookings(client, subjectKey);
+  await deleteEventProviderListings(client, subjectKey);
+  await client.query('DELETE FROM pilot_invitations WHERE target_subject_key = $1', [subjectKey]);
+  await client.query('UPDATE subscription_access SET sealed_sender = NULL WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM telegram_erasure_confirmations WHERE subject_key = $1', [subjectKey]);
 }
 
 export class TelegramPrivacy {
@@ -49,7 +118,7 @@ export class TelegramPrivacy {
       ON CONFLICT (subject_key) DO UPDATE
         SET confirmation_hash = EXCLUDED.confirmation_hash, expires_at = EXCLUDED.expires_at
     `, [subject, this.#confirmation(event, data)]);
-    return { text: 'Delete brAIn settings, history, notes and saved Google and Notion access for this Telegram account? Confirm within 10 minutes.', data };
+    return { text: 'Delete brAIn settings, history, notes and saved Google, Notion and GitHub access for this Telegram account? Confirm within 10 minutes.', data };
   }
 
   async erase(event: ChannelEvent, callbackData: string, excludeInboxId: string): Promise<boolean> {
@@ -77,11 +146,12 @@ export class TelegramPrivacy {
       `, [subject, this.#confirmation(event, callbackData)]);
       if (consumed.rowCount !== 1) return false;
 
-      await this.#deleteStoredData(client, identity, event.chatId, subject, queueIdentity, excludeInboxId);
+      const keys = restoreKeys(this.#key, identity, queueIdentity);
+      await purgeTelegramSubject(client, subject, keys, excludeInboxId);
       await client.query(`
-        INSERT INTO telegram_erased_subjects (subject_key) VALUES ($1)
-        ON CONFLICT (subject_key) DO UPDATE SET erased_at = statement_timestamp()
-      `, [subject]);
+        INSERT INTO telegram_erased_subjects (subject_key, restore_keys) VALUES ($1, $2::jsonb)
+        ON CONFLICT (subject_key) DO UPDATE SET erased_at = statement_timestamp(), restore_keys = EXCLUDED.restore_keys
+      `, [subject, keys]);
       return true;
     });
   }
@@ -99,32 +169,6 @@ export class TelegramPrivacy {
 
   async purge(): Promise<void> {
     await this.pool.query('DELETE FROM telegram_erasure_confirmations WHERE expires_at <= statement_timestamp()');
-  }
-
-  async #deleteStoredData(client: PoolClient, identity: NotionConnectionIdentity, chatId: string, subject: string,
-    queueIdentity: Buffer, excludeInboxId: string): Promise<void> {
-    await deleteNotionConnectionInTransaction(client, this.#key, identity);
-    await deleteGoogleConnectionInTransaction(client, this.#key, identity);
-    await deleteSecondBrainData(client, subject);
-    const { accountId, senderId } = identity;
-    const profileOwner = identityHash(derive(this.#key, 'brAIn profile owner v1'), [accountId, senderId]).toString('hex');
-    const usageOwner = identityHash(derive(this.#key, 'brAIn usage owner v1'), ['telegram', accountId, senderId]).toString('hex');
-    const chatPrincipal = ['telegram', accountId, chatId, senderId];
-    const legacyActionOwner = identityHash(derive(this.#key, 'brAIn action owner v1'), chatPrincipal).toString('hex');
-    const legacyClarificationOwner = identityHash(derive(this.#key, 'brAIn clarification owner v1'), chatPrincipal).toString('hex');
-    const legacyConversationOwner = identityHash(derive(this.#key, 'brAIn conversation identity v1'), chatPrincipal).toString('hex');
-
-    await client.query('DELETE FROM telegram_profiles WHERE owner_key = $1', [profileOwner]);
-    await client.query(`
-      DELETE FROM ingress_inbox WHERE provider = 'telegram' AND account_id = $1 AND identity_key = $2 AND id <> $3
-    `, [accountId, queueIdentity, excludeInboxId]);
-    await client.query('DELETE FROM notion_actions WHERE subject_key = $1 OR owner_key = $2', [subject, legacyActionOwner]);
-    await client.query('DELETE FROM pending_clarifications WHERE subject_key = $1 OR owner_key = $2', [subject, legacyClarificationOwner]);
-    await client.query('DELETE FROM conversation_memory WHERE subject_key = $1 OR owner_key = $2', [subject, legacyConversationOwner]);
-    await client.query('DELETE FROM model_usage WHERE owner_key = $1', [usageOwner]);
-    await client.query('DELETE FROM model_request_limits WHERE owner_key = $1', [usageOwner]);
-    await client.query('DELETE FROM reminder_deliveries WHERE subject_key = $1', [subject]);
-    await client.query('UPDATE subscription_access SET sealed_sender = NULL WHERE subject_key = $1', [subject]);
   }
 
   async #transaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {

@@ -25,6 +25,7 @@ if (nativeUrl) {
       const noteMigration = new URL('../../migrations/018_second_brain.sql', import.meta.url);
       await pool.query(await readFile(journalMigration, 'utf8'));
       await pool.query(await readFile(noteMigration, 'utf8'));
+      await pool.query(await readFile(new URL('../../migrations/032_second_brain_forget.sql', import.meta.url), 'utf8'));
       await pool.query('ALTER TABLE notion_actions ADD COLUMN subject_key text');
       await pool.query('CREATE TABLE telegram_erased_subjects (subject_key text PRIMARY KEY, erased_at timestamptz NOT NULL)');
       const key = randomBytes(32);
@@ -84,7 +85,7 @@ if (nativeUrl) {
         const [match] = notes;
         assert.equal(notes.length, 1);
         assert.equal(match?.body, body);
-        return { kind: 'answer', text: body, sourceIds: [match!.id] };
+        return { kind: 'answer', text: body, sourceIds: [match!.id, match!.id] };
       } };
       const agent = new BrainAgent(planner, journal);
       const seed = { provider: 'telegram' as const, accountId: 'demo', eventId: '7', receivedAt: now,
@@ -102,10 +103,14 @@ if (nativeUrl) {
         }, loadVoice);
 
       const first = await send(voice);
-      assert.match(first.text, /Added · Prototype demo/);
+      assert.match(first.text, /^Saved your note “/);
       assert.match(first.text, /docs\.google\.com\/document\/d\/fake_document\/edit/);
-      assert.ok(first.buttons?.[0]?.data.startsWith('u:'));
       const [saved] = await store.recall(vault.subject);
+      assert.doesNotMatch(first.text, /\/note-(?:show|original)/u);
+      assert.deepEqual(first.buttons?.slice(0, 2), [
+        { text: 'Open note', data: 'n:s:' + saved!.id }, { text: 'Transcript', data: 'n:o:' + saved!.id },
+      ]);
+      assert.ok(first.buttons?.[2]?.data.startsWith('u:'));
       assert.equal(saved?.transcript, transcript);
       assert.equal(saved?.source, source);
       assert.equal(saved?.body, body);
@@ -117,9 +122,19 @@ if (nativeUrl) {
 
       const noteCommands = { store, vault, google: google as GoogleWorkspace, checkLease: async () => {} };
       const showOriginal = request('8', { kind: 'text', text: '/note-original ' + saved!.id });
-      assert.match((await noteCommand(showOriginal, noteCommands))?.text ?? '', /Uh, we could, we could/);
+      assert.ok((await noteCommand(showOriginal, noteCommands))?.text.includes(transcript));
       const recalled = await send(request('9', { kind: 'text', text: 'What did I say about the prototype?' }));
       assert.equal(recalled.text, body);
+      assert.deepEqual(recalled.buttons, [{ text: 'Source · 1', data: 'n:s:' + saved!.id }]);
+      const show = request('90', { kind: 'decision', callbackId: 'note-show', data: recalled.buttons![0]!.data });
+      const shown = await noteCommand(show, noteCommands);
+      assert.ok(shown?.text.includes(body));
+      assert.ok(shown?.text.includes('/note-original ' + saved!.id));
+      assert.ok(!shown?.text.includes(source));
+      const original = request('91', { kind: 'decision', callbackId: 'note-original', data: shown!.buttons![0]!.data });
+      assert.ok((await noteCommand(original, noteCommands))?.text.includes(transcript));
+      assert.match((await noteCommand(show, { ...noteCommands, vault: { ...vault, subject: 'second-owner' } }))?.text ?? '', /не найдена/);
+      assert.equal(await noteCommand({ ...show, chatId: 'other-chat' }, noteCommands), null);
 
       refused = true;
       await assert.rejects(send({ ...voice, eventId: '10' }), NoteCaptureError);
@@ -127,13 +142,14 @@ if (nativeUrl) {
       assert.deepEqual(writes, ['create']);
       assert.equal((await store.recall(vault.subject)).length, 1);
 
-      const undo = request('11', { kind: 'decision', callbackId: 'test-callback', data: first.buttons![0]!.data });
+      const undoButton = first.buttons!.find(({ data }) => data.startsWith('u:'))!;
+      const undo = request('11', { kind: 'decision', callbackId: 'test-callback', data: undoButton.data });
       const changedBinding = new AssistantWorkspace({ vault, timezone, now,
         google: { ...google, binding: 'owner-grant-two' } as GoogleWorkspace });
       assert.match((await send(undo, changedBinding)).text, /Undo can be tried again/);
       assert.deepEqual(writes, ['create']);
       assert.equal((await store.recall(vault.subject)).length, 1);
-      assert.match((await send(undo)).text, /^Undone/);
+      assert.equal((await send(undo)).text, `Undid the change to “${title}”.`);
       assert.deepEqual(writes, ['create', 'delete']);
       assert.equal((await store.get(vault.subject, saved!.id))?.status, 'cancelled');
       assert.deepEqual(await store.recall(vault.subject), []);
@@ -149,11 +165,19 @@ if (nativeUrl) {
       assert.equal((await google.getNote('fake_document'))?.body, source);
       assert.deepEqual(await noteCommand(rewrite, noteCommands), rewritten);
       assert.deepEqual(writes, ['create', 'delete', 'create', 'edit']);
+      const tags = request('14', { kind: 'text', text: '/note-tags ' + second.id + ' Demo, Expo' });
+      assert.match((await noteCommand(tags, noteCommands))?.text ?? '', /Теги · Demo · Expo/);
+      const tagsSearch = request('15', { kind: 'text', text: '/notes Expo' });
+      assert.ok((await noteCommand(tagsSearch, noteCommands))?.text.includes(second.id));
+      const clear = request('16', { kind: 'text', text: '/note-tags ' + second.id + ' clear' });
+      assert.match((await noteCommand(clear, noteCommands))?.text ?? '', /Теги удалены/);
+      assert.match((await noteCommand(tagsSearch, noteCommands))?.text ?? '', /не найдены/);
 
       const document = await google.getNote('fake_document');
       assert.ok(document);
       copied = { ...document, revision: 'external-revision', body: 'Changed directly in Google Docs.' };
-      await store.rewrite(vault.subject, second.id, { mode: 'clean', body }, raw!.lastEditedAt);
+      const taggedNote = await store.get(vault.subject, second.id);
+      await store.rewrite(vault.subject, second.id, { mode: 'clean', body }, taggedNote!.lastEditedAt);
       const sync = request('13', { kind: 'text', text: '/note-sync ' + second.id });
       assert.match((await noteCommand(sync, noteCommands))?.text ?? '', /отличается от последней сохранённой версии/);
       assert.equal((await google.getNote('fake_document'))?.body, 'Changed directly in Google Docs.');

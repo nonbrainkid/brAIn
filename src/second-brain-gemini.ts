@@ -3,7 +3,8 @@ import type { ModelUsage, PlannerContent } from './agent-contracts.js';
 import { classifyPromptTokens, defaultGeminiModel, generatedResponse, GeminiPlannerError, usageMetadata } from './gemini.js';
 import { readGeminiProviderError } from './gemini-provider-error.js';
 import { objectSchema } from './planner-context.js';
-import { boundNoteText, maxNoteLength, noteDraftSchema, type NoteDraft, type NoteStyle } from './second-brain.js';
+import { boundNoteText, groundedNoteTags, maxNoteLength, maxNoteTagLength, maxNoteTags, noteDraftSchema,
+  type NoteDraft, type NoteStyle } from './second-brain.js';
 
 export interface GeminiNoteInput {
   content: PlannerContent;
@@ -11,6 +12,7 @@ export interface GeminiNoteInput {
   origin: 'command' | 'natural';
   format?: NoteDraft['format'];
   title?: string;
+  suggestedTitle?: string;
   body?: string | null;
   receivedAt?: string;
   reportUsage?: (usage: ModelUsage) => Promise<void>;
@@ -31,15 +33,19 @@ const outputSchema = z.strictObject({
   source: outputText,
   body: outputText,
   transcript: outputText,
+  tags: z.unknown().optional(),
 });
 const stringField = { type: 'string', maxLength: maxNoteLength };
-const responseSchema = objectSchema({
+const noteFields = {
   usable: { type: 'boolean' },
   title: { type: 'string', maxLength: 180 },
   source: stringField,
   body: stringField,
   transcript: stringField,
-});
+};
+const verbatimResponse = objectSchema(noteFields);
+const editedResponse = objectSchema({ ...noteFields, tags: { type: 'array', maxItems: maxNoteTags,
+  items: { type: 'string', minLength: 1, maxLength: maxNoteTagLength } } }, ['tags']);
 const audioTypes = new Set(['audio/ogg', 'audio/wav', 'audio/mp3', 'audio/aiff', 'audio/aac', 'audio/flac']);
 const modeInstruction: Record<NoteStyle, string> = {
   verbatim: 'Return body equal to source. Preserve all wording, stutters, whitespace, punctuation, and line breaks exactly.',
@@ -65,6 +71,35 @@ function quotedNoteBody(payload: string): string | undefined {
   const end = rest.indexOf(close, 1);
   if (end <= 1 || !/^[.!?\s]*$/u.test(rest.slice(end + 1))) return undefined;
   return rest.slice(1, end);
+}
+
+const factWord = String.raw`[\p{L}\p{M}\p{Nd}]+`;
+const factJoiner = String.raw`[._/‐‑-]|(?<=\p{Nd})[:,+–—](?=\p{Nd})`;
+const factTokens = new RegExp(`${factWord}(?:(?:${factJoiner})${factWord})*`, 'gu');
+const leadingFactMark = /(?:[+-][\t\p{Zs}]*(?:\p{Sc}[\t\p{Zs}]*)?|\p{Sc}[\t\p{Zs}]*(?:[+-][\t\p{Zs}]*)?)$/u;
+const trailingFactMark = /^(?:[\t\p{Zs}]*[%‰\p{Sc}]|\+(?![\p{L}\p{M}\p{Nd}]))/u;
+
+function numericFacts(value: string): string[] {
+  const text = value.normalize('NFC').replaceAll('−', '-');
+  const facts = new Set<string>();
+  for (const { 0: token, index } of text.matchAll(factTokens)) {
+    if (!/\p{Nd}/u.test(token)) continue;
+    const before = leadingFactMark.exec(text.slice(0, index))?.[0] ?? '';
+    const after = trailingFactMark.exec(text.slice(index + token.length))?.[0] ?? '';
+    facts.add(`${before}${token}${after}`.replace(/[\t\p{Zs}]/gu, ''));
+  }
+  // Distinct facts stay in their original order. Identical repetitions may be cleaned up.
+  return [...facts];
+}
+
+export function groundedNoteTitle(candidate: string, source: string): string {
+  const facts = new Set(numericFacts(source));
+  if (candidate.trim() && numericFacts(candidate).every((fact) => facts.has(fact))) return candidate;
+  const line = source.trim().split(/\r?\n/u, 1)[0]!;
+  const title = boundNoteText(line, 180);
+  if (title.length === line.length) return title;
+  // Only use complete source words, so truncating a long identifier cannot create a new number.
+  return title.match(/^.*(?=\s+\S*$)/u)?.[0]?.trim() || 'Note';
 }
 
 export class GeminiNoteWriter {
@@ -105,12 +140,12 @@ export class GeminiNoteWriter {
     if (mode === 'verbatim' && directSource !== undefined) {
       // When the command already specifies an exact body, verbatim needs no model.
       return this.#draft({ source: directSource, body: directSource, mode, format, receivedAt, transcript: original,
-        originalRequest, title: input.title ?? boundNoteText(directSource.trim().split(/\r?\n/u)[0]!, 180) });
+        originalRequest, title: input.title ?? groundedNoteTitle(input.suggestedTitle ?? '', directSource) });
     }
 
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { text: 'Untrusted note extraction context (JSON data): ' + JSON.stringify({
-        origin, noteTitle: input.title, plannedContentHint: input.body,
+        origin, noteTitle: input.title ?? input.suggestedTitle, plannedContentHint: input.body,
         ...(directSource === undefined ? { payload: fromText } : { exactBody: directSource }),
       }) },
     ];
@@ -124,7 +159,9 @@ export class GeminiNoteWriter {
     const transcriptInstructions = content.kind === 'audio'
       ? 'Listen to the actual audio. Return transcript as the entire literal utterance, including heard fillers, stutters and repeats. Base source and body only on that transcript.'
       : 'Return an empty transcript field because the application already has the exact typed text or heard transcript.';
-    const instructions = [editorRules, sourceInstructions, transcriptInstructions, modeInstruction[mode]].join('\n');
+    const instructions = [editorRules, sourceInstructions, transcriptInstructions, modeInstruction[mode],
+      ...(mode === 'verbatim' ? [] : ['When a clear topic is present, return up to four useful topical tags copied from source as whole words or short consecutive phrases. Keep the original languages and use only letters, numbers, spaces and hyphens. Omit tags if no useful phrase is clearly present.']),
+    ].join('\n');
 
     let response: Response;
     try {
@@ -135,7 +172,8 @@ export class GeminiNoteWriter {
           store: false,
           systemInstruction: { parts: [{ text: instructions }] },
           contents: [{ role: 'user', parts }],
-          generationConfig: { responseMimeType: 'application/json', responseJsonSchema: responseSchema, maxOutputTokens: 8192 },
+          generationConfig: { responseMimeType: 'application/json', responseJsonSchema: mode === 'verbatim' ? verbatimResponse : editedResponse,
+            maxOutputTokens: 8192 },
         }),
         signal: AbortSignal.timeout(17_000),
         redirect: 'error',
@@ -170,8 +208,15 @@ export class GeminiNoteWriter {
     if (!result.usable || !result.source.trim() || !requestText?.includes(result.source)
       || (directSource !== undefined && directSource !== result.source)
       || (origin === 'command' && fromText === undefined && heard !== result.source)) throw new NoteCaptureError('unreadable');
-    return this.#draft({ source: result.source, body: mode === 'verbatim' ? result.source : result.body,
-      mode, format, title: input.title ?? result.title, transcript: heard, originalRequest, receivedAt });
+    const sourceFacts = numericFacts(result.source);
+    const bodyFacts = numericFacts(result.body);
+    const rewrittenMode = sourceFacts.length === bodyFacts.length && sourceFacts.every((fact, index) => fact === bodyFacts[index])
+      ? mode : 'verbatim';
+    const tags = rewrittenMode === 'verbatim' ? [] : groundedNoteTags(result.tags, result.source);
+    return this.#draft({ source: result.source, body: rewrittenMode === 'verbatim' ? result.source : result.body,
+      mode: rewrittenMode, format, title: input.title ?? groundedNoteTitle(input.suggestedTitle ?? result.title, result.source),
+      transcript: heard, originalRequest, receivedAt,
+      ...(tags.length ? { tags } : {}) });
   }
 
   #draft(fields: NoteDraft): NoteDraft {

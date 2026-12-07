@@ -1,24 +1,35 @@
-import { workspaceEvent, type ActionData, type Journal, type JournalAction, type Mutation, type MutationResult } from './action-journal.js';
+import { randomUUID } from 'node:crypto';
+import { workspaceEvent, type ActionData, type Journal, type JournalAction, type Mutation, type MutationResult, type NoteWorkSource } from './action-journal.js';
 import type { ConversationTurn, Entry, EntryChanges, EntryInput, ModelUsage, NotificationPreference, Plan, Planner, PlannerInput, SingleWritePlan, Workspace } from './agent-contracts.js';
 import { agentMessages, type AgentMessages } from './agent-messages.js';
 import type { ChannelEvent } from './channels.js';
 import type { Clarifications, PendingQuestion } from './clarifications.js';
 import type { Conversations } from './conversation-memory.js';
-import { NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
+import { maxCompoundOperations, NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
+import { asksForCalendarTitles, calendarCancellationDays, calendarCancellationMessages, calendarCancellationWindow,
+  parseCalendarCancellation, parseCalendarOccurrenceCancellation } from './calendar-cancellation.js';
+import { parseCalendarScheduleImport } from './calendar-schedule-import.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
 import { explicitMutationRecordKind, explicitMutationTitle } from './explicit-mutation-target.js';
-import { mentionsExactTitle } from './assistant-workspace.js';
+import { calendarTitleWords, localDate, mentionsExactTitle, savedNoteId, seriesEntry } from './assistant-workspace.js';
+import { GoogleApiError, type GoogleSeriesSplitPlan, type GoogleSeriesSplits } from './google-api.js';
 import { googleFollowupTarget, parseGoogleMeetingFollowup } from './google-meeting-followup.js';
+import { authoredGoogleTaskChange } from './google-task-changes.js';
+import { contextualTaskRequest, justChangedGoogleTask, recentTaskList, type TaskListContext } from './google-task-context.js';
 import { JobLeaseLostError } from './job-lease.js';
 import { hasSupportedMeetingTime } from './meeting-time-evidence.js';
 import { parseRecentTaskGroup, recentTaskGroupTargets, type RecentTaskGroupRequest } from './recent-task-group.js';
-import { asksSeriesChange, isMixedScheduleRequest, matchesExplicitDestinationDay, occurrenceSourceDay, parseNamedTaskGroup,
+import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
+import { asksFutureSeriesChange, asksSeriesChange, isMixedScheduleRequest, matchesExplicitDestinationDay, occurrenceSourceDay, parseNamedTaskGroup, parseSeriesMove, parseSeriesSplit,
   requestedTaskMoveDay, supportsCompound, supportsCreateBatch, taskReplacement, type NamedTaskGroup } from './schedule-intent.js';
+import { authoredTaskCompletion, googleTaskSourceSuffix, TaskQueryUnavailableError, type ExpandTaskQuery } from './task-reference.js';
 import { decideWrite } from './write-policy.js';
 
 export interface AgentReply {
   text: string;
   buttons?: { text: string; data: string }[];
+  taskList?: TaskListContext;
+  bindReplyPrompt?: (messageId: number) => Promise<void>;
 }
 
 export interface AgentAccount {
@@ -32,6 +43,13 @@ export interface AgentAccount {
   isActive?: () => Promise<boolean>;
   checkLease?: () => Promise<void>;
   reportUsage?: (usage: ModelUsage) => Promise<void>;
+  onWorkflowApplied?: (requestReceivedAt: string) => void;
+  expandTaskQuery?: ExpandTaskQuery;
+  readGoogleTaskList?: (text: string) => Promise<AgentReply | null>;
+  remindOnce?: (transcript: string) => Promise<AgentReply | null>;
+  remindAboutTask?: (text: string) => Promise<AgentReply | null>;
+  readCalendarOptions?: (text: string) => Promise<AgentReply | null>;
+  readNotesWithoutModel?: (text: string, cause: 'model-limit' | { error: unknown }) => Promise<AgentReply | null>;
   requireApproval?: boolean;
   proposeNotification?: (preference: NotificationPreference) => Promise<AgentReply>;
   directPlan?: Plan;
@@ -42,14 +60,23 @@ export interface AgentAccount {
 }
 
 type VoiceLoader = (fileId: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
+type ResponseContext = {
+  conversation: ConversationTurn[];
+  reportTranscript: (text: string) => Promise<void>;
+  privateReply?: boolean;
+  skipConversation?: boolean;
+};
 type Question = { question: string };
+type SeriesMoveRequest = NonNullable<ReturnType<typeof parseSeriesMove> | ReturnType<typeof parseSeriesSplit>>;
 
-const decisionPattern = /^([cdu]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-7]))?$/;
+const decisionPattern = /^([cduv]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-7]))?$/;
 const asReply = (text: string): AgentReply => ({ text });
 const normalizeName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
 const messageLanguage = (text: string): NonNullable<PlannerInput['replyLanguage']> => /[әғқңөұүһі]/iu.test(text)
   ? 'kk' : /[а-яё]/iu.test(text) ? 'ru' : 'en';
 const mutationKinds = ['update', 'edit', 'cancel', 'complete'] as const;
+const taskTitleKey = (title: string) => normalizeName(title).replaceAll('ё', 'е').replace(/\s+/gu, ' ');
+const specifiesGoogleTasks = (source: string) => googleTaskSourceSuffix.test(source.trim().replace(/\s+/gu, ' ').replace(/[.!]+$/u, ''));
 
 function sameSet(left: string[] | undefined, right: string[] | undefined): boolean {
   return JSON.stringify([...(left ?? [])].sort()) === JSON.stringify([...(right ?? [])].sort());
@@ -65,6 +92,8 @@ function sameEntry(left: Entry, right: Entry): boolean {
     && sameSet(left.peopleIds, right.peopleIds) && sameSet(left.aliases, right.aliases)
     && sameSet(left.protectedTextFields, right.protectedTextFields)
     && left.recurring?.seriesId === right.recurring?.seriesId && left.recurring?.originalStart === right.recurring?.originalStart
+    && left.series?.timeZone === right.series?.timeZone && left.series?.durationMillis === right.series?.durationMillis
+    && sameSet(left.series?.recurrence, right.series?.recurrence)
     && (!right.lastEditedAt || left.lastEditedAt === right.lastEditedAt);
 }
 
@@ -78,6 +107,136 @@ function describe(entry: EntryInput, timezone: string, locale: string): string {
   return `${entry.title} · ${start}`;
 }
 
+const noteWorkCopy = {
+  en: { source: 'Source note', changed: 'The source note or time zone changed, so this plan is out of date. Open the note from /notes and plan it again.',
+    past: 'The work block start has passed.', check: 'Check results', retry: 'Retry remaining changes',
+    availabilityUnavailable: 'I couldn’t check whether this time is free in Google Calendar. You can retry this work block.',
+    unavailable: 'Google temporarily rejected this change.',
+    remind: 'Want a reminder before the deadline? For example, 1 day before at 19:00 — send:',
+    prompt: 'Add this to your schedule?',
+    taskLine: (title: string, when: string) => `the task “${title}” in Google Tasks, due ${when}`,
+    blockLine: (title: string, range: string) => `time for “${title}” in Google Calendar: ${range}` },
+  ru: { source: 'Исходная заметка', changed: 'Заметка или часовой пояс изменились, поэтому план устарел. Откройте заметку через /notes и соберите план заново.',
+    past: 'Время начала рабочего блока уже прошло.', check: 'Проверить результат', retry: 'Повторить оставшиеся изменения',
+    availabilityUnavailable: 'Не удалось проверить, свободно ли это время в Google Calendar. Можно повторить попытку.',
+    unavailable: 'Google временно отклонил это изменение.',
+    remind: 'Если хотите, напомню о сроке заранее. Например, за 1 день в 19:00 — отправьте:',
+    prompt: 'Добавить в ваше расписание?',
+    taskLine: (title: string, when: string) => `задачу «${title}» в Google Tasks, срок — ${when}`,
+    blockLine: (title: string, range: string) => `время на «${title}» в Google Calendar: ${range}` },
+  kk: { source: 'Дереккөз жазба', changed: 'Жазба немесе уақыт белдеуі өзгерді, сондықтан жоспар ескірді. /notes арқылы жазбаны ашып, жоспарды қайта құрыңыз.',
+    past: 'Жұмыс блогының басталу уақыты өтіп кетті.', check: 'Нәтижені тексеру', retry: 'Қалған өзгерістерді қайталау',
+    availabilityUnavailable: 'Google Calendar ішіндегі бос уақытты тексере алмадым. Осы жұмыс блогын қайта тексеруге болады.',
+    unavailable: 'Google бұл өзгерісті уақытша қабылдамады.',
+    remind: 'Мерзім алдында еске салайын ба? Мысалы, 1 күн бұрын 19:00-де — мынаны жіберіңіз:',
+    prompt: 'Кестеңізге қосайын ба?',
+    taskLine: (title: string, when: string) => `«${title}» тапсырмасы (Google Tasks), мерзімі — ${when}`,
+    blockLine: (title: string, range: string) => `Google Calendar күнтізбесінде «${title}» үшін уақыт: ${range}` },
+} as const;
+
+const calendarScheduleCopy = {
+  en: { format: 'Check that each row has a future date, a title and both times. If any events share a slot, say whether to keep both there for now.',
+    connect: 'Connect Google with /google to add this schedule to Google Calendar.',
+    overlap: 'These events currently share a slot.',
+    reschedule: 'One is expected to move. The affected event and the new time are still unknown.',
+    changed: 'Your time zone changed. Send the schedule again to check its local times.' },
+  ru: { format: 'Проверьте, что в каждой строке есть будущая дата, название и время начала и конца. Если события совпадают, уточните, оставить ли пока оба в этом слоте.',
+    connect: 'Подключите Google через /google, и я добавлю это расписание в Google Calendar.',
+    overlap: 'Эти события пока стоят на одно время.',
+    reschedule: 'Одно из них перенесут. Какое и на когда, ещё неизвестно.',
+    changed: 'Часовой пояс изменился. Пришлите расписание ещё раз, чтобы я проверил местное время.' },
+  kk: { format: 'Әр жолда болашақ күн, атау, басталу және аяқталу уақыты болсын. Іс-шаралар бір уақытта өтсе, екеуін де әзірге сол уақытта қалдыру керегін нақтыла.',
+    connect: 'Кестені Google Calendar-ға қосу үшін /google арқылы Google аккаунтын байланыстыр.',
+    overlap: 'Бұл іс-шаралар әзірге бір уақытта тұр.',
+    reschedule: 'Біреуі ауысады. Қайсысы және қай уақытқа ауысатыны әлі белгісіз.',
+    changed: 'Уақыт белдеуі өзгерді. Жергілікті уақытын тексеру үшін кестені қайта жібер.' },
+} as const;
+
+function calendarOverlapNotice(language: NonNullable<AgentAccount['language']>, reschedulePending: boolean): string {
+  const { overlap, reschedule } = calendarScheduleCopy[language];
+  return reschedulePending ? `${overlap} ${reschedule}` : overlap;
+}
+
+function describeCalendarSchedule(entry: EntryInput, timezone: string): string {
+  const start = Date.parse(entry.scheduledAt!);
+  const clock = localClock(timezone);
+  const from = localMinute(clock, start);
+  const to = localMinute(clock, start + entry.durationMinutes! * 60_000);
+  return `${entry.title} · ${from.replace('T', ' ')}–${from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to.replace('T', ' ')} · Google Calendar`;
+}
+
+/** A spoken-style date for receipts, such as “пятница, 11 декабря в 18:00”. Date-only values stay on their calendar day. */
+function receiptWhen(scheduledAt: string | null | undefined, timezone: string, locale: string): string {
+  if (!scheduledAt) return '';
+  const dateOnly = !scheduledAt.includes('T');
+  return new Intl.DateTimeFormat(locale, {
+    timeZone: dateOnly ? 'UTC' : timezone, weekday: 'long', day: 'numeric', month: 'long',
+    ...(dateOnly ? {} : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const }),
+  }).format(new Date(scheduledAt));
+}
+
+/** A spoken-style interval for receipts, such as “среда, 9 декабря, 19:00–21:00”. */
+function receiptRange(scheduledAt: string, durationMinutes: number, timezone: string, locale: string): string {
+  const start = new Date(scheduledAt);
+  const end = new Date(start.getTime() + durationMinutes * 60_000);
+  const day = new Intl.DateTimeFormat(locale, { timeZone: timezone, weekday: 'long', day: 'numeric', month: 'long' });
+  const clock = new Intl.DateTimeFormat(locale, { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return day.format(start) === day.format(end)
+    ? `${day.format(start)}, ${clock.format(start)}–${clock.format(end)}`
+    : `${day.format(start)}, ${clock.format(start)} – ${day.format(end)}, ${clock.format(end)}`;
+}
+
+function noteWorkLine(entry: EntryInput, timezone: string, language: NonNullable<AgentAccount['language']>, locale: string): string {
+  const copy = noteWorkCopy[language];
+  return entry.kind === 'task' ? copy.taskLine(entry.title, receiptWhen(entry.scheduledAt, timezone, locale))
+    : copy.blockLine(entry.title, receiptRange(entry.scheduledAt!, entry.durationMinutes!, timezone, locale));
+}
+
+/** One sentence that tells the person what changed, in the reply language. */
+function receiptSentence(action: JournalAction, mutation: Mutation | undefined, after: Entry, account: AgentAccount,
+  messages: AgentMessages): string {
+  const { locale } = messages;
+  if (action.noteWork !== undefined && mutation?.kind === 'create') {
+    const timezone = action.noteWork?.timezone ?? account.timezone;
+    const { input } = mutation;
+    return input.kind === 'task'
+      ? messages.addedReceipt({ kind: 'task', title: input.title, when: receiptWhen(input.scheduledAt, timezone, locale), storage: 'Google Tasks' })
+      : messages.workBlockReceipt(input.title, receiptRange(input.scheduledAt!, input.durationMinutes!, timezone, locale));
+  }
+  if (action.calendarSchedule && mutation?.kind === 'create') {
+    const { input } = mutation;
+    return messages.addedReceipt({ kind: input.kind, title: input.title, storage: 'Google Calendar',
+      when: receiptRange(input.scheduledAt!, input.durationMinutes!, action.calendarSchedule.timezone, locale) });
+  }
+  // Series, series splits and single occurrences keep their detailed form: the scope matters more than the tone there.
+  const verb = mutation?.kind === 'create' ? messages.added : after.status === 'cancelled'
+    ? messages.cancelled : after.status === 'done' ? messages.completed : messages.updated;
+  if (mutation?.kind === 'change' && mutation.split) return `${verb} · ${describeSplit(mutation.split, messages)}`;
+  const storageSuffix = after.storageLabel ? ` · ${after.storageLabel}` : '';
+  if (after.series) {
+    return `${verb} · ${after.title} · ${messages.seriesScope} · ${seriesClock(after)} · ${after.series.timeZone}${storageSuffix}`;
+  }
+  if (after.recurring && isOccurrenceCancellation(mutation)) return `${verb} · ${describeOccurrence(after, account.timezone)}${storageSuffix}`;
+  const subject = { kind: after.kind, title: after.title, when: receiptWhen(after.scheduledAt, account.timezone, locale),
+    ...(after.storageLabel && after.storageLabel !== 'brAIn' ? { storage: after.storageLabel } : {}) };
+  if (mutation?.kind !== 'change') return messages.addedReceipt(subject);
+  if (after.status === 'cancelled') return messages.cancelledReceipt(subject);
+  if (after.status === 'done') return messages.completedReceipt(subject);
+  return mutation.changes.scheduledAt !== undefined && subject.when ? messages.movedReceipt(subject) : messages.updatedReceipt(subject);
+}
+
+function repeatsCalendarSchedule(text: string, earlier: string, numberOfEntries: number): boolean {
+  const reply = text.trim().replace(/\r\n/gu, '\n');
+  if (/^(?:в сообщении указано|там (?:есть|указано) время|the times are in (?:my|the) message)[.!]?$/iu.test(reply)) return true;
+  const intervals = [...reply.matchAll(/\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}/gu)];
+  return reply.includes('\n') && intervals.length === numberOfEntries && earlier.replace(/\r\n/gu, '\n').includes(reply);
+}
+
+function describeOccurrence(entry: Entry, timezone: string): string {
+  const start = localMinute(localClock(timezone), Date.parse(entry.scheduledAt!)).replace('T', ' ');
+  return `${entry.title} · ${start} ${timezone}`;
+}
+
 function matchesCreation(actual: Entry, expected: EntryInput): boolean {
   return actual.kind === expected.kind && actual.title === expected.title && actual.status === 'open'
     && equalTime(actual.scheduledAt, expected.scheduledAt) && (actual.body ?? '') === (expected.body ?? '')
@@ -86,6 +245,43 @@ function matchesCreation(actual: Entry, expected: EntryInput): boolean {
 
 function withChange(mutation: Extract<Mutation, { kind: 'change' }>): Entry {
   return { ...mutation.before, ...mutation.changes };
+}
+
+function isOccurrenceCancellation(mutation: Mutation | undefined): boolean {
+  return mutation?.kind === 'change' && mutation.before.kind === 'meeting' && Boolean(mutation.before.recurring)
+    && !mutation.split && mutation.changes.status === 'cancelled' && Object.keys(mutation.changes).length === 1;
+}
+
+function seriesClock(entry: Entry): string {
+  return localMinute(localClock(entry.series!.timeZone), Date.parse(entry.scheduledAt!)).slice(11);
+}
+
+function seriesIdentity(entry: Entry): string | undefined {
+  if (entry.series) return entry.id;
+  if (!entry.recurring) return;
+  const binding = /^gcal:([^:]+):/u.exec(entry.id)?.[1];
+  return binding ? `gseries:${binding}:${entry.recurring.seriesId}` : undefined;
+}
+
+function describeSplit(plan: GoogleSeriesSplitPlan, messages: AgentMessages) {
+  const clock = localClock(plan.original.timeZone);
+  const cutoff = localMinute(clock, Date.parse(plan.cutoff));
+  const destination = localMinute(clock, Date.parse(plan.future.start));
+  return `${plan.original.title} · ${messages.splitScope(cutoff.slice(0, 10))}\n  ${cutoff.slice(11)} → ${destination.slice(11)} · ${plan.original.timeZone} · Google Calendar`;
+}
+
+function splitWriteError(error: unknown): 'retry' | 'conflict' | 'rejected' | 'unknown' {
+  if (error instanceof JobLeaseLostError) throw error;
+  if (!(error instanceof GoogleApiError)) return 'unknown';
+  if (error.status === 429) return 'retry';
+  if (error.reason === 'uncertain' || error.status === 409) return 'unknown';
+  if (error.status === 412 || error.reason === 'stale') return 'conflict';
+  return [400, 401, 403, 404, 410, 422].includes(error.status) ? 'rejected' : 'unknown';
+}
+
+function matchesSeriesMove(entry: Entry | null, mutation: Extract<Mutation, { kind: 'change' }>): entry is Entry {
+  return Boolean(entry?.series && entry.lastEditedAt && entry.lastEditedAt !== mutation.before.lastEditedAt
+    && sameEntry(entry, { ...withChange(mutation), lastEditedAt: undefined }));
 }
 
 function mutationStorage(mutation?: Mutation): Entry['storageLabel'] {
@@ -99,12 +295,44 @@ function withResult(action: JournalAction, index: number, result: MutationResult
   results[index] = result;
   return { approval: action.approval, confirmBy: action.confirmBy, mutations: action.mutations, results,
     ...(action.replyLanguage ? { replyLanguage: action.replyLanguage } : {}),
+    ...(action.noteWork !== undefined ? { noteWork: action.noteWork } : {}),
+    ...(action.calendarSchedule ? { calendarSchedule: action.calendarSchedule } : {}),
     ...(action.requestReceivedAt ? { requestReceivedAt: action.requestReceivedAt } : {}) };
 }
 
 export class BrainAgent {
   constructor(private readonly planner: Planner, private readonly journal: Journal, private readonly clock = Date.now,
     private readonly clarifications?: Clarifications, private readonly conversations?: Conversations) {}
+
+  async proposeNoteWork(event: ChannelEvent, account: AgentAccount, source: NoteWorkSource, entries: EntryInput[]): Promise<AgentReply> {
+    account = { ...account, language: account.language ?? event.languageHint };
+    const messages = agentMessages(account.language);
+    if (!this.#privateTelegram(event) || event.input.kind !== 'text') return asReply(messages.instructionNeeded);
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    await account.checkLease?.();
+    const actionEvent = workspaceEvent(account.subjectKey ? { ...event, subjectKey: account.subjectKey } : event, account.workspaceKey);
+    const existing = await this.journal.find(actionEvent);
+    if (existing) return existing.noteWork !== undefined ? this.#run(existing, account) : asReply(messages.instructionNeeded);
+    const [task, block] = entries;
+    if (!account.workspace.verifyNoteWorkCreate || !account.workspace.checkMeetingTime || entries.length !== 2
+      || task?.kind !== 'task' || block?.kind !== 'meeting' || !/^google:[^:]+$/u.test(task.destination ?? '')
+      || block.destination !== task.destination || !task.scheduledAt || !/^\d{4}-\d{2}-\d{2}$/u.test(task.scheduledAt)
+      || !Number.isFinite(Date.parse(task.scheduledAt)) || new Date(task.scheduledAt).toISOString().slice(0, 10) !== task.scheduledAt
+      || !block.scheduledAt?.includes('T') || !Number.isFinite(Date.parse(block.scheduledAt))
+      || !Number.isSafeInteger(block.durationMinutes) || block.durationMinutes! < 1 || block.durationMinutes! > 1440
+      || entries.some((entry) => !entry.title.trim() || entry.title.length > 180 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(entry.title))) {
+      return asReply(messages.instructionNeeded);
+    }
+    if (Date.parse(block.scheduledAt) <= this.clock()) return asReply(noteWorkCopy[account.language ?? 'en'].past);
+    const noteWork = { ...source, timezone: account.timezone };
+    if (!await this.#noteWorkSourceCurrent(noteWork, account)) return asReply(noteWorkCopy[account.language ?? 'en'].changed);
+    const mutations: Mutation[] = [
+      { kind: 'create', input: { kind: 'task', title: task.title, body: null, scheduledAt: task.scheduledAt, destination: task.destination } },
+      { kind: 'create', input: { kind: 'meeting', title: block.title, body: null, scheduledAt: block.scheduledAt,
+        destination: task.destination, durationMinutes: block.durationMinutes, privateEvent: true } },
+    ];
+    return this.#acceptMutations(actionEvent, account, mutations, 'create', true, noteWork);
+  }
 
   async respond(event: ChannelEvent, account: AgentAccount, loadVoice: VoiceLoader): Promise<AgentReply> {
     const direct = event.provenance === 'direct' && event.input.kind !== 'decision';
@@ -115,18 +343,19 @@ export class BrainAgent {
     const scope = workspaceEvent(account.subjectKey ? { ...event, subjectKey: account.subjectKey } : event, account.workspaceKey);
     const conversation = await this.conversations.recent(scope);
     let userText = event.input.kind === 'text' ? event.input.text : undefined;
-    const reply = await this.#respond(event, account, loadVoice, {
+    const context: ResponseContext = {
       conversation,
       reportTranscript: async (text) => { userText = text; },
-    });
+    };
+    const reply = await this.#respond(event, account, loadVoice, context);
     await account.checkLease?.();
-    if (userText?.trim()) await this.conversations.save(scope, userText,
-      account.privateReplies ? '[Reply delivered]' : reply.text);
+    if (userText?.trim() && !reply.taskList && !context.skipConversation) await this.conversations.save(scope, userText,
+      account.privateReplies || context.privateReply ? '[Reply delivered]' : reply.text);
     return reply;
   }
 
   async #respond(event: ChannelEvent, account: AgentAccount, loadVoice: VoiceLoader,
-    context?: { conversation: ConversationTurn[]; reportTranscript: (text: string) => Promise<void> }): Promise<AgentReply> {
+    context?: ResponseContext): Promise<AgentReply> {
     const configuredLanguage = account.language;
     account = { ...account, language: configuredLanguage ?? (event.input.kind === 'text' ? messageLanguage(event.input.text) : undefined) };
     let messages = agentMessages(account.language);
@@ -148,6 +377,24 @@ export class BrainAgent {
     const existing = await this.journal.find(actionEvent);
     if (existing) return this.#run(existing, account);
 
+    const claimed = await this.clarifications?.claim(actionEvent);
+    if (!attachment && !account.directPlan && this.#privateTelegram(event) && event.input.kind === 'text') {
+      let content = event.input;
+      let schedule = parseCalendarScheduleImport(content.text, event.receivedAt, account.timezone);
+      if (!schedule && !claimed?.sameRequest && !claimed?.forwardedMeetingText && claimed?.input.kind === 'text') {
+        const prior = parseCalendarScheduleImport(claimed.input.text, claimed.receivedAt, account.timezone);
+        if (prior?.kind === 'ready' && repeatsCalendarSchedule(content.text, claimed.input.text, prior.entries.length)) {
+          content = claimed.input;
+          schedule = prior;
+        }
+      }
+      if (schedule) {
+        const copy = calendarScheduleCopy[account.language ?? 'en'];
+        if (schedule.kind === 'invalid') return asReply(copy.format);
+        return this.#calendarSchedule(schedule, content, actionEvent, account);
+      }
+    }
+
     const moveTime = event.input.kind === 'text' && !invite && !account.directPlan && account.workspace.findExact
       ? parseGoogleMeetingFollowup(event.input.text) : null;
     const latestAction = moveTime && context ? (await this.journal.recent?.(actionEvent))?.[0] : undefined;
@@ -156,9 +403,18 @@ export class BrainAgent {
     const directPlan: Plan | undefined = account.directPlan ?? (followup ? {
       kind: 'update', recordKind: 'meeting', title: followup.before.title, targetId: followup.before.id, scheduledAt: followup.scheduledAt,
     } : undefined);
-    const claimed = await this.clarifications?.claim(actionEvent);
     if (claimed?.sameRequest) return asReply(claimed.question);
     const pending = invite ? undefined : claimed;
+    if (!invite && !account.directPlan && event.provider === 'telegram' && event.input.kind === 'text') {
+      const taskReply = await this.#contextualTaskReply(event.input.text, actionEvent, account, messages, context?.conversation ?? [], pending);
+      if (taskReply) return taskReply;
+    }
+    if (!invite && !directPlan && event.input.kind === 'text') {
+      const cancellation = await this.#calendarCancellation(event.input.text, actionEvent, account, pending);
+      if (cancellation) return cancellation;
+      const series = await this.#directSeriesMove(event.input.text, actionEvent, account, messages, pending);
+      if (series) return series;
+    }
     if (moveTime && !followup) return this.#clarify(actionEvent, messages.meetingReferenceNeeded, messages, pending);
     const replace = !invite && !directPlan && event.input.kind === 'text' && account.workspace.findTaskReference
       ? taskReplacement(event.input.text) : null;
@@ -169,9 +425,20 @@ export class BrainAgent {
     const namedTasks = !invite && !directPlan && event.input.kind === 'text' && account.workspace.findExactTasks
       ? parseNamedTaskGroup(event.input.text, event.receivedAt, account.timezone) : null;
     if (namedTasks) return this.#namedTaskGroup(namedTasks, actionEvent, account, messages, pending);
+    if (!invite && !directPlan && event.input.kind === 'text' && account.workspace.findGoogleTaskTargets) {
+      const taskReply = await this.#googleTaskChange(event.input.text, actionEvent, account, messages, pending);
+      if (taskReply) return taskReply;
+    }
+    const localNoteReply = async (text: string | undefined, cause: 'model-limit' | { error: unknown }) => {
+      if (!text || !this.#privateTelegram(event) || invite || pending?.forwardedMeetingText) return null;
+      const fallback = await account.readNotesWithoutModel?.(text, cause);
+      if (fallback && context) context.privateReply = true;
+      return fallback ?? null;
+    };
     if (!directPlan && account.allowModel && !await account.allowModel()) {
       if (claimed) await this.clarifications?.release?.(actionEvent);
-      return asReply(messages.rateLimited);
+      const authored = event.input.kind === 'text' ? event.input.text : undefined;
+      return await localNoteReply(authored, 'model-limit') ?? asReply(messages.rateLimited);
     }
     const content = await this.#content(event.input, loadVoice);
     const now = event.receivedAt;
@@ -206,8 +473,12 @@ export class BrainAgent {
         if (account.isActive && !await account.isActive()) return [];
         const results = await account.workspace.searchMemory!(search);
         const bounded = results.slice(0, 40);
-        for (const entry of bounded) if (memory.has(entry.id) || memory.size < 40) memory.set(entry.id, entry);
-        return bounded.filter((entry) => memory.has(entry.id));
+        for (const entry of bounded) {
+          // The planner keeps the first copy of each source ID. Keep that note version for the freshness check.
+          if (memory.has(entry.id) && savedNoteId(entry)) continue;
+          if (memory.has(entry.id) || memory.size < 40) memory.set(entry.id, entry);
+        }
+        return bounded.filter((entry) => memory.has(entry.id)).map((entry) => savedNoteId(entry) ? memory.get(entry.id)! : entry);
       };
     }
     if (account.reportUsage) input.reportUsage = account.reportUsage;
@@ -216,7 +487,43 @@ export class BrainAgent {
     if (forwardedMeetingText) input.forwardedMeetingText = forwardedMeetingText;
     if (pending) input.earlierTurn = { content: await this.#content(pending.input, loadVoice),
       question: pending.question, receivedAt: pending.receivedAt };
-    let plan = directPlan ?? await this.planner.plan(input);
+    const spokenOneOff = async () => {
+      if (!heardText || content.kind !== 'audio' || directPlan || forwardedMeetingText || !this.#privateTelegram(event)) return null;
+      const reminder = await account.remindOnce?.(heardText);
+      if (!reminder) return null;
+      if (context) context.skipConversation = true;
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      return reminder;
+    };
+    const spokenCalendarOptions = async () => {
+      if (!heardText || content.kind !== 'audio' || directPlan || forwardedMeetingText || !this.#privateTelegram(event)) return null;
+      const options = await account.readCalendarOptions?.(heardText);
+      if (!options) return null;
+      if (context) context.privateReply = true;
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      return options;
+    };
+    let plan: Plan;
+    try {
+      plan = directPlan ?? await this.planner.plan(input);
+    } catch (error) {
+      const reminder = await spokenOneOff();
+      if (reminder) return reminder;
+      const options = await spokenCalendarOptions();
+      if (options) return options;
+      const fallback = await localNoteReply(content.kind === 'text' ? content.text : heardText, { error });
+      if (!fallback) throw error;
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      return fallback;
+    }
+    const reminder = await spokenOneOff();
+    if (reminder) return reminder;
+    if (this.#privateTelegram(event) && !forwardedMeetingText && !directPlan && content.kind === 'audio' && heardText) {
+      const reminder = await account.remindAboutTask?.(heardText);
+      if (reminder) return reminder;
+      const options = await spokenCalendarOptions();
+      if (options) return options;
+    }
     if (explicitAction && plan.kind !== explicitAction && plan.kind !== 'clarify' && plan.kind !== 'compound') {
       return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
     }
@@ -228,8 +535,24 @@ export class BrainAgent {
       plan = { kind: 'create', entry: { kind: 'meeting', title, scheduledAt, body: null,
         ...(timeEvidence ? { timeEvidence } : {}) } };
     }
-    if (plan.kind === 'clarify') return this.#clarify(actionEvent, plan.question, messages, pending);
     const authoredText = content.kind === 'text' ? content.text : heardText;
+    if (!forwardedMeetingText && !directPlan && content.kind === 'audio' && heardText) {
+      const cancellation = await this.#calendarCancellation(heardText, actionEvent, account, pending);
+      if (cancellation) return cancellation;
+      const series = await this.#directSeriesMove(heardText, actionEvent, account, messages, pending);
+      if (series) return series;
+    }
+    if (!forwardedMeetingText && !directPlan && content.kind === 'audio' && heardText && account.workspace.findGoogleTaskTargets) {
+      if (event.provider === 'telegram') {
+        const listReply = await account.readGoogleTaskList?.(heardText);
+        if (listReply) return listReply;
+        const contextual = await this.#contextualTaskReply(heardText, actionEvent, account, messages, context?.conversation ?? [], pending);
+        if (contextual) return contextual;
+      }
+      const taskReply = await this.#googleTaskChange(heardText, actionEvent, account, messages, pending);
+      if (taskReply) return taskReply;
+    }
+    if (plan.kind === 'clarify') return this.#clarify(actionEvent, plan.question, messages, pending);
     if (plan.kind === 'compound') {
       if (!input.compoundWrites || !authoredText || !supportsCompound(plan.steps, authoredText)) {
         return this.#clarify(actionEvent, messages.compoundNeeded, messages, pending);
@@ -245,11 +568,42 @@ export class BrainAgent {
       ? taskReplacement(heardText) : null;
     if (spokenReplacement) return this.#replaceTask(spokenReplacement, actionEvent, account, messages, pending);
     if (plan.kind === 'answer') {
-      const sources = plan.sourceIds.map((id) => memory.get(id));
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      const sources = [...new Set(plan.sourceIds)].map((id) => memory.get(id));
       if (sources.some((entry) => !entry)) return this.#clarify(actionEvent, messages.noRecords, messages, pending);
-      const links = sources.filter((entry): entry is Entry => Boolean(entry?.url)).slice(0, 3)
-        .map((entry) => entry.url).join('\n');
-      return asReply(links ? `${plan.text}\n${links}` : plan.text);
+      const notes = sources.filter((entry): entry is Entry => Boolean(entry && savedNoteId(entry)));
+      if (notes.length) {
+        await account.checkLease?.();
+        const current = await Promise.all(notes.map((note) => account.workspace.get('note', note.id)));
+        await account.checkLease?.();
+        if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+        if (notes.some((note, index) => {
+          const latest = current[index];
+          return !note.lastEditedAt || latest?.id !== note.id || latest.kind !== 'note'
+            || latest.status !== 'open' || latest.lastEditedAt !== note.lastEditedAt;
+        })) return asReply({
+          en: 'A source note changed or is unavailable. Ask again to check the current version.',
+          ru: 'Заметка изменилась или сейчас недоступна. Повтори вопрос, чтобы проверить актуальную версию.',
+          kk: 'Дереккөз жазбасы өзгерген немесе қолжетімсіз. Ағымдағы нұсқасын тексеру үшін сұрағыңды қайта жібер.',
+        }[account.language ?? 'en']);
+        if (context) context.privateReply = true;
+      }
+      const citations = sources.flatMap<{ text: string; id?: string }>((entry) => {
+        if (!entry) return [];
+        const id = savedNoteId(entry);
+        return id ? [{ text: `/note-show ${id}`, id }] : entry.url ? [{ text: entry.url }] : [];
+      }).slice(0, 3);
+      const label = { ru: 'Источник', kk: 'Дереккөз', en: 'Source' }[account.language ?? 'en'];
+      const telegram = event.provider === 'telegram';
+      const buttons = telegram ? citations.flatMap(({ id }, index) => id
+        ? [{ text: `${label} · ${index + 1}`, data: `n:s:${id}` }] : []) : [];
+      // Telegram opens a source note with its button, so only other channels need the typed /note-show line.
+      const shown = citations.filter(({ id }) => !(telegram && id));
+      const heading = shown.some(({ id }) => id) ? `\n${label}\n` : '';
+      return {
+        text: shown.length ? `${plan.text}\n${heading}${shown.map(({ text }) => text).join('\n')}` : plan.text,
+        ...(buttons.length ? { buttons } : {}),
+      };
     }
     if (plan.kind === 'notification-preference') {
       if (!account.proposeNotification) return asReply(messages.notificationUnsupported);
@@ -306,7 +660,8 @@ export class BrainAgent {
   }
 
   async #acceptMutations(event: ChannelEvent, account: AgentAccount, mutations: Mutation[],
-    operation: Parameters<typeof decideWrite>[0]['operation'], forceConfirmation = false): Promise<AgentReply> {
+    operation: Parameters<typeof decideWrite>[0]['operation'], forceConfirmation = false,
+    noteWork?: NonNullable<ActionData['noteWork']>, calendarSchedule?: ActionData['calendarSchedule']): Promise<AgentReply> {
     const decision = decideWrite({
       subscriptionActive: true, senderAuthorized: true, origin: event.provenance, intent: 'clear-user-command',
       validatedFieldsAndTarget: true, recordCount: mutations.length, operation,
@@ -316,20 +671,295 @@ export class BrainAgent {
       approval: decision === 'confirm' || forceConfirmation || account.requireApproval ? 'pending' : 'accepted',
       confirmBy: this.clock() + 10 * 60_000,
       ...(account.language ? { replyLanguage: account.language } : {}),
-      ...(account.workspace.findExact ? { requestReceivedAt: event.receivedAt } : {}),
+      ...(noteWork ? { noteWork } : {}),
+      ...(calendarSchedule ? { calendarSchedule } : {}),
+      ...(account.workspace.findExact || account.onWorkflowApplied ? { requestReceivedAt: event.receivedAt } : {}),
       mutations,
       results: mutations.map(() => ({ stage: 'prepared' })),
     });
     return this.#run(action, account);
   }
 
+  async #calendarSchedule(schedule: Extract<ReturnType<typeof parseCalendarScheduleImport>, { kind: 'ready' }>,
+    content: Extract<PlannerInput['content'], { kind: 'text' }>, event: ChannelEvent, account: AgentAccount): Promise<AgentReply> {
+    const copy = calendarScheduleCopy[account.language ?? 'en'];
+    if (!account.prepareCreate || !account.workspace.checkMeetingTime || !account.workspace.verifyCalendarScheduleCreate) {
+      return asReply(copy.connect);
+    }
+    const mutations: Mutation[] = [];
+    const overlap = calendarOverlapNotice(account.language ?? 'en', schedule.reschedulePending);
+    for (const { title, start, durationMinutes, overlaps } of schedule.entries) {
+      const prepared = await account.prepareCreate({ kind: 'meeting', title, scheduledAt: start,
+        body: overlaps ? overlap : null, durationMinutes, privateEvent: true, calendarSchedule: true },
+      { content, receivedAt: event.receivedAt, single: false });
+      if ('question' in prepared) return asReply(prepared.question);
+      if (!prepared.destination?.startsWith('google:')) return asReply(copy.connect);
+      mutations.push({ kind: 'create', input: prepared });
+    }
+    return this.#acceptMutations(event, account, mutations, 'create', true, undefined,
+      { timezone: account.timezone, overlapAcknowledged: schedule.acknowledgedOverlap, reschedulePending: schedule.reschedulePending });
+  }
+
+  async #calendarCancellation(text: string, event: ChannelEvent, account: AgentAccount,
+    pending?: PendingQuestion | null): Promise<AgentReply | null> {
+    const workspace = account.workspace;
+    if (!this.#privateTelegram(event)) return null;
+    const now = event.receivedAt;
+    const timezone = account.timezone;
+    const occurrence = parseCalendarOccurrenceCancellation(text, now, timezone, event.input.kind === 'voice');
+    if (occurrence) {
+      return occurrence === 'unclear' ? asReply(agentMessages(account.language).occurrenceCancelScope)
+        : this.#previewOccurrenceCancellation(occurrence, event, account);
+    }
+    if (!workspace.findGoogleMeetingsForCancellation) return null;
+    const direct = parseCalendarCancellation(text, now, timezone);
+    const earlierText = pending?.input.kind === 'text' ? pending.input.text : undefined;
+    const previous = earlierText ? parseCalendarCancellation(earlierText, now, timezone) : null;
+    const followup = !direct && previous && previous !== 'unclear' ? previous : null;
+    const source = followup ? earlierText! : text;
+    const language = followup ? messageLanguage(source) : account.language ?? 'en';
+    const messages = calendarCancellationMessages[language];
+    let selectedTitle = followup ? pending?.calendarCancellationTitle : undefined;
+    const clarify = async (question: string, savedSource = source) => {
+      await this.clarifications?.save({ ...event, input: { kind: 'text', text: savedSource } }, question,
+        selectedTitle ? { calendarCancellationTitle: selectedTitle } : undefined);
+      return asReply(question);
+    };
+    if (direct === 'unclear') return clarify(messages.scope);
+    const request = direct || followup;
+    if (!request) return null;
+    const names = direct && previous && previous !== 'unclear' && previous.excludeWeekly
+      ? [...calendarTitleWords(previous.title)].filter((word) => !['daily', 'weekly', 'meeting'].includes(word)) : [];
+    const revised = names.length ? calendarTitleWords(request.title) : undefined;
+    const sameGroupException = revised && !revised.has('weekly') && names.every((word) => revised.has(word));
+    const excludeWeekly = request.excludeWeekly || sameGroupException === true;
+    const repeatWithException = excludeWeekly && !request.excludeWeekly;
+    const savedSource = repeatWithException ? `${source.replace(/[.!]+$/u, '')}, keep weekly meetings` : source;
+    const followupDays = !direct ? calendarCancellationDays(text, now, timezone) : null;
+    const showTitles = !direct && asksForCalendarTitles(text);
+    const title = text.trim().replace(/^«(.+)»$|^"(.+)"$/u, '$1$2').trim();
+    const isTitle = !direct && !followupDays && !showTitles && title.length <= 180
+      && /^[\p{L}\p{N}][\p{L}\p{N}\p{M} .’'·()_-]+$/u.test(title)
+      && !/^(?:add|cancel|create|find|move|remove|show|добавь|запиши|найди|отмени|перенеси|покажи|создай|удали|убери)\s/iu.test(title);
+    if (!direct && !followupDays && !showTitles && !isTitle) return null;
+    if (followupDays === 'invalid') return clarify(messages.dates);
+    const scoped = followupDays || request.days;
+    const days = scoped ?? calendarCancellationWindow(now, timezone);
+    let candidates: { entries: Entry[]; blocked: Entry[] };
+    try {
+      await account.checkLease?.();
+      candidates = await workspace.findGoogleMeetingsForCancellation({ ...days, title: request.title, excludeWeekly });
+    } catch (error) {
+      if (error instanceof NotionWorkspaceError && error.code === 'conflict') return clarify(messages.incomplete);
+      throw error;
+    }
+    if (account.isActive && !await account.isActive()) return asReply(agentMessages(account.language).inactive);
+    const isUpcoming = (entry: Entry) => entry.scheduledAt !== null && (!entry.scheduledAt.includes('T') || Date.parse(entry.scheduledAt) >= Date.parse(now));
+    const matchTitle = (entry: Entry, value: string) => normalizeName(entry.title) === normalizeName(value);
+    if (isTitle) {
+      if (![...candidates.entries, ...candidates.blocked].some((entry) => isUpcoming(entry) && matchTitle(entry, title))) {
+        const words = calendarTitleWords(title);
+        const related = [...calendarTitleWords(request.title)].some((word) => !['daily', 'weekly', 'meeting'].includes(word) && words.has(word));
+        return related ? clarify(messages.titleOutsideScope, savedSource) : null;
+      }
+      selectedTitle = title;
+    }
+    const eligible = candidates.entries.filter((entry) => isUpcoming(entry) && (!selectedTitle || matchTitle(entry, selectedTitle)));
+    const blocked = candidates.blocked.filter((entry) => isUpcoming(entry) && (!selectedTitle || matchTitle(entry, selectedTitle)));
+    const matched = [...eligible, ...blocked].sort((a, b) => a.scheduledAt!.localeCompare(b.scheduledAt!));
+    const locale = agentMessages(language).locale;
+    const list = (entries: Entry[]) => entries.slice(0, 4).map((entry) => `• ${describe(entry, timezone, locale)}`).join('\n');
+    if (!matched.length) return clarify(messages.missing(days.firstDay, days.lastDay), savedSource);
+    const protectedList = blocked.length ? `${messages.protected}\n${list(blocked)}` : '';
+    if (!scoped || showTitles || isTitle) {
+      return clarify([`${messages.found}\n${list(matched)}`, eligible.length || showTitles ? messages.dates : '',
+        protectedList].filter(Boolean).join('\n\n'), savedSource);
+    }
+    if (!eligible.length) return asReply(protectedList);
+    if (eligible.length > maxCompoundOperations) return clarify(messages.tooMany);
+    const preview = await this.#acceptMutations(event, account, eligible.map((before) => ({ kind: 'change', before,
+      changes: { status: 'cancelled' } })), 'cancel');
+    return protectedList && preview.buttons?.length ? { ...preview, text: `${preview.text}\n\n${protectedList}` } : preview;
+  }
+
+  async #previewOccurrenceCancellation(selection: { title: string; localDay: string; lastDay?: string },
+    event: ChannelEvent, account: AgentAccount): Promise<AgentReply> {
+    const messages = agentMessages(account.language);
+    const backend = account.workspace.recurringOccurrenceCancellation;
+    if (!backend) return asReply(messages.occurrenceCancelUnavailable);
+    await account.checkLease?.();
+    let matches: Entry[];
+    try { matches = await backend.find(selection.title, selection.localDay, selection.lastDay); }
+    catch (error) {
+      if (error instanceof JobLeaseLostError) throw error;
+      return asReply(messages.occurrenceCancelUnavailable);
+    }
+    await account.checkLease?.();
+    const lastDay = selection.lastDay ?? selection.localDay;
+    const localDay = (entry: Entry) => localDate(entry.scheduledAt!, account.timezone);
+    if (matches.some((entry) => entry.kind !== 'meeting' || entry.storageLabel !== 'Google Calendar' || entry.status !== 'open'
+      || !entry.scheduledAt || !Number.isFinite(Date.parse(entry.scheduledAt))
+      || normalizeName(entry.title) !== normalizeName(selection.title)
+      || localDay(entry) < selection.localDay || localDay(entry) > lastDay)) return asReply(messages.occurrenceCancelUnavailable);
+    const targets = selection.lastDay ? matches.filter((entry) => entry.recurring) : matches;
+    if (!targets.length) return asReply(messages.occurrenceCancelMissing);
+    if (!selection.lastDay && targets.length !== 1) return asReply(messages.occurrenceCancelAmbiguous);
+    if (selection.lastDay) {
+      const days = new Set(targets.map(localDay));
+      if (new Set(targets.map(({ recurring }) => recurring!.seriesId)).size !== 1
+        || new Set(targets.map(({ id }) => id)).size !== targets.length
+        || matches.some((entry) => !entry.recurring && days.has(localDay(entry)))) return asReply(messages.occurrenceRangeAmbiguous);
+    }
+    if (targets.length > maxCompoundOperations) return asReply(messages.occurrenceCancelTooMany);
+    const start = (entry: Entry) => Date.parse(entry.scheduledAt!);
+    targets.sort((a, b) => start(a) - start(b) || a.id.localeCompare(b.id));
+    const mutations: Mutation[] = [];
+    for (const before of targets) {
+      if (before.series || !before.recurring?.originalStart.includes('T') || !before.scheduledAt?.includes('T') || !before.lastEditedAt
+        || !(start(before) > Math.max(Date.parse(event.receivedAt), this.clock()))) return asReply(messages.occurrenceCancelUnavailable);
+      let occurrenceFingerprint: string | undefined;
+      if (targets.length > 1 && backend.reviewVersion) {
+        const reviewed = await this.#reviewOccurrenceVersion(backend, before);
+        if (!reviewed || reviewed.etag !== before.lastEditedAt) return asReply(messages.occurrenceCancelUnavailable);
+        occurrenceFingerprint = reviewed.fingerprint;
+      } else if (await this.#inspectOccurrenceCancellation(backend, before) !== 'eligible') {
+        return asReply(messages.occurrenceCancelUnavailable);
+      }
+      mutations.push({ kind: 'change', before, changes: { status: 'cancelled' }, ...(occurrenceFingerprint ? { occurrenceFingerprint } : {}) });
+      await account.checkLease?.();
+    }
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    return this.#acceptMutations(event, account, mutations, 'cancel');
+  }
+
+  async #contextualTaskReply(text: string, event: ChannelEvent, account: AgentAccount, messages: AgentMessages,
+    conversation: readonly ConversationTurn[], pending?: PendingQuestion | null): Promise<AgentReply | null> {
+    if (!this.#privateTelegram(event) || !account.workspace.findGoogleTaskTargets) return null;
+    const command = contextualTaskRequest(text, event.receivedAt, account.timezone);
+    if (!command) return null;
+    const shown = recentTaskList(conversation, event.receivedAt);
+    const previous = conversation.at(-1);
+    const position = command.position === 'only' ? (shown?.length === 1 ? 1 : 0) : command.position;
+    let ref = shown?.[position - 1];
+    let taskContext = Boolean(shown || previous?.text === '[Task list reply]');
+    if (!taskContext && (command.position === 'only' || command.position === 1) && previous?.role === 'assistant') {
+      const latest = (await this.journal.recent?.(event))?.[0];
+      const previousAction = justChangedGoogleTask(previous, latest, event.receivedAt);
+      taskContext = Boolean(previousAction);
+      ref = previousAction?.task;
+    }
+    if (!taskContext && !command.explicit) return null;
+    const question = {
+      en: 'Show your current tasks with /tasks, then refer to the task by its number. Include the new date if you want to move it.',
+      ru: 'Открой актуальный список командой /tasks и укажи номер задачи. Если хочешь перенести её, добавь новую дату.',
+      kk: 'Ағымдағы тізімді /tasks арқылы ашып, тапсырма нөмірін көрсет. Ауыстыру үшін жаңа күнді де жаз.',
+    }[account.language ?? 'en'];
+    if (!ref && command.position === 'only' && shown && shown.length > 1 && shown.some(Boolean)) {
+      const choose = {
+        en: 'Which task from that list? Include its number when you repeat the request.',
+        ru: 'Какая задача из списка? Повтори запрос с её номером.',
+        kk: 'Тізімдегі қай тапсырма? Сұрағыңды оның нөмірімен қайтала.',
+      }[account.language ?? 'en'];
+      const shownAt = new Date(previous!.receivedAt).toISOString();
+      return { text: choose, taskList: shown.map((item) => item && { ...item, shownAt: item.shownAt ?? shownAt }) };
+    }
+    if (!ref || (command.kind === 'move' && !command.day)) return this.#clarify(event, question, messages, pending);
+    await account.checkLease?.();
+    const before = await account.workspace.get('task', ref.id);
+    if (!before || before.kind !== 'task' || before.id !== ref.id || before.storageLabel !== 'Google Tasks'
+      || before.status !== 'open' || !before.lastEditedAt || (command.kind !== 'due' && before.lastEditedAt !== ref.etag)) {
+      return this.#clarify(event, question, messages, pending);
+    }
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    if (command.kind === 'due') {
+      const noDeadline = { en: 'No due day set.', ru: 'Срок не указан.', kk: 'Мерзімі көрсетілмеген.' }[account.language ?? 'en'];
+      const title = before.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 120);
+      return { text: [describe({ ...before, title }, account.timezone, messages.locale), 'Google Tasks',
+        ...(before.scheduledAt ? [] : [noDeadline])].join(' · '),
+        taskList: [{ id: before.id, etag: before.lastEditedAt }] };
+    }
+    if (command.kind === 'move' && equalTime(before.scheduledAt, command.day)) return asReply(messages.timeUnchanged);
+    return this.#acceptMutations(event, account, [{
+      kind: 'change', before, changes: command.kind === 'complete' ? { status: 'done' } : { scheduledAt: command.day },
+    }], command.kind === 'complete' ? 'complete' : 'update', true);
+  }
+
+  async #googleTaskChange(text: string, event: ChannelEvent, account: AgentAccount, messages: AgentMessages,
+    pending?: PendingQuestion | null): Promise<AgentReply | null> {
+    if (isMixedScheduleRequest(text)) return null;
+    const completion = authoredTaskCompletion(text);
+    const command = completion ? { ...completion, changes: { status: 'done' as const } }
+      : authoredGoogleTaskChange(text, event.receivedAt, account.timezone);
+    if (!command) return null;
+    const { reference } = command;
+
+    const { workspace } = account;
+    let matches: Entry[];
+    try {
+      matches = await workspace.findGoogleTaskTargets!(reference, 'reference', Boolean(completion), account.expandTaskQuery);
+    } catch (error) {
+      if (error instanceof TaskQueryUnavailableError) {
+        if (!specifiesGoogleTasks(text) && (await workspace.findLegacyTaskTargets?.(reference))?.length) return null;
+        return asReply(messages.taskQueryUnavailable);
+      }
+      if (error instanceof NotionWorkspaceError && error.code === 'conflict') {
+        return this.#clarify(event, messages.taskSearchIncomplete, messages, pending);
+      }
+      throw error;
+    }
+    const [before] = matches;
+    const exact = before && taskTitleKey(before.title) === taskTitleKey(reference);
+    if (matches.length > 1) {
+      const label = (entry: Entry) => {
+        const title = entry.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 100);
+        const list = entry.taskListTitle?.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 40);
+        return `${describe({ ...entry, title }, account.timezone, messages.locale)}${list ? ` · ${list}` : ''}`;
+      };
+      if (completion && matches.every((entry) => entry.kind === 'task' && entry.storageLabel === 'Google Tasks' && entry.status === 'done')) {
+        const titles = matches.slice(0, 8).map((entry) => `• ${label(entry)}`);
+        return asReply([messages.taskMatchesComplete, ...titles, ...(titles.length < matches.length ? ['…'] : [])].join('\n'));
+      }
+      const shown = matches.filter((entry) => entry.status === 'open' && entry.id.startsWith('gtask:')).slice(0, 20);
+      const taskList = shown.map((entry) => entry.lastEditedAt ? { id: entry.id, etag: entry.lastEditedAt } : null);
+      if (!this.#privateTelegram(event) || shown.length < 2 || !taskList.some(Boolean)) {
+        return this.#clarify(event, messages.ambiguousRecord(reference, 'Google Tasks'), messages, pending);
+      }
+      return { text: [messages.taskPick, ...shown.map((entry, index) => `${index + 1}. ${label(entry)}`)].join('\n'), taskList };
+    }
+    if (!specifiesGoogleTasks(text)) {
+      const legacy = await workspace.findLegacyTaskTargets?.(reference) ?? [];
+      if (legacy.length && !before) return null;
+      if (legacy.length) return this.#clarify(event, messages.ambiguousRecord(reference, 'Google Tasks / Notion'), messages, pending);
+    }
+    if (!before || before.kind !== 'task' || before.storageLabel !== 'Google Tasks' || before.status === 'cancelled') {
+      return this.#clarify(event, messages.taskDescriptionMissing(reference), messages, pending);
+    }
+    if (completion && before.status === 'done') return asReply(`${messages.taskComplete} ${before.title} · Google Tasks`);
+    if (before.status !== 'open' || !before.lastEditedAt) {
+      return this.#clarify(event, messages.recordMissing(reference, 'Google Tasks'), messages, pending);
+    }
+    const changes: EntryChanges = command.changes;
+    if (changes.title === before.title) return asReply(messages.editUnchanged);
+    if (changes.scheduledAt !== undefined && equalTime(before.scheduledAt, changes.scheduledAt)) return asReply(messages.timeUnchanged);
+    // Literal matches are ordinary single changes. A nearby title needs the user's confirmation.
+    return this.#acceptMutations(event, account, [{ kind: 'change', before, changes }],
+      completion ? 'complete' : 'update', Boolean(command.descriptive) || !exact);
+  }
+
   async #replaceTask(replace: NonNullable<ReturnType<typeof taskReplacement>>, event: ChannelEvent, account: AgentAccount,
     messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
     if (replace === 'clarify') return this.#clarify(event, messages.replacementNeeded, messages, pending);
-    const matches = await account.workspace.findTaskReference!(replace.reference).catch((error: unknown) => {
-      if (error instanceof NotionWorkspaceError && error.code === 'conflict') return [];
-      throw error;
-    });
+    const { workspace } = account;
+    let matches: Entry[];
+    try {
+      matches = workspace.findGoogleTaskTargets && account.expandTaskQuery
+        ? await workspace.findGoogleTaskTargets(replace.reference, 'reference', false, account.expandTaskQuery)
+        : await workspace.findTaskReference!(replace.reference);
+    } catch (error) {
+      if (error instanceof TaskQueryUnavailableError) return asReply(messages.taskQueryUnavailable);
+      if (!(error instanceof NotionWorkspaceError && error.code === 'conflict')) throw error;
+      matches = [];
+    }
     const [before] = matches;
     if (!before || matches.length !== 1 || before.kind !== 'task' || before.storageLabel !== 'Google Tasks'
       || before.status !== 'open' || !before.lastEditedAt) {
@@ -394,16 +1024,22 @@ export class BrainAgent {
     messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
     const mutations: Mutation[] = [];
     const changed = new Set<string>();
+    const touchedSeries = new Map<string, boolean>();
     const now = event.receivedAt;
     for (const { quote, operation } of plan.steps) {
-      const timing = operation.kind === 'create' && operation.entry.kind === 'meeting' ? operation.entry
+      const series = this.#privateTelegram(event) ? parseSeriesSplit(quote) ?? parseSeriesMove(quote) : null;
+      if (!series && asksSeriesChange(quote)) {
+        return this.#clarify(event, asksFutureSeriesChange(quote) ? messages.seriesFuture : messages.occurrenceNeeded, messages, pending);
+      }
+      const timing = series ? undefined : operation.kind === 'create' && operation.entry.kind === 'meeting' ? operation.entry
         : operation.kind === 'update' && operation.recordKind === 'meeting' ? operation : undefined;
       if (timing && (!hasSupportedMeetingTime({ scheduledAt: timing.scheduledAt, evidence: timing.timeEvidence,
         timezone: account.timezone, now, currentText: quote })
         || !matchesExplicitDestinationDay(quote, timing.scheduledAt!, now, account.timezone))) {
         return this.#clarify(event, messages.meetingTimeNeeded(timing.title), messages, pending);
       }
-      const result = await this.#mutations(operation, account, now, new Map(), quote, undefined, true);
+      const result = series ? await this.#seriesMutation(series, account, messages)
+        : await this.#mutations(operation, account, now, new Map(), quote, undefined, true);
       if (!Array.isArray(result) || result.length !== 1) {
         const question = typeof result === 'string' ? messages.compoundNeeded : !Array.isArray(result) ? result.question : messages.compoundNeeded;
         return this.#clarify(event, question, messages, pending);
@@ -411,6 +1047,13 @@ export class BrainAgent {
       const mutation = result[0]!;
       if (mutation.kind === 'change') {
         if (changed.has(mutation.before.id)) return this.#clarify(event, messages.compoundNeeded, messages, pending);
+        const seriesId = seriesIdentity(mutation.before);
+        if (seriesId) {
+          const wide = Boolean(mutation.before.series);
+          const previous = touchedSeries.get(seriesId);
+          if (previous !== undefined && (wide || previous)) return this.#clarify(event, messages.seriesOverlap, messages, pending);
+          touchedSeries.set(seriesId, wide);
+        }
         changed.add(mutation.before.id);
       } else if (account.prepareCreate) {
         const prepared = await account.prepareCreate(mutation.input, { content: { kind: 'text', text: quote }, receivedAt: now, single: true });
@@ -420,6 +1063,65 @@ export class BrainAgent {
       mutations.push(mutation);
     }
     return this.#acceptMutations(event, account, mutations, 'update', true);
+  }
+
+  #privateTelegram(event: ChannelEvent): boolean {
+    return event.provider === 'telegram' && event.provenance === 'direct' && event.senderId === event.chatId;
+  }
+
+  async #directSeriesMove(text: string, event: ChannelEvent, account: AgentAccount, messages: AgentMessages,
+    pending?: PendingQuestion | null): Promise<AgentReply | null> {
+    if (!this.#privateTelegram(event) || isMixedScheduleRequest(text)) return null;
+    const request = parseSeriesSplit(text) ?? parseSeriesMove(text);
+    if (!request) {
+      if (asksFutureSeriesChange(text)) return this.#clarify(event, messages.seriesFuture, messages, pending);
+      return null;
+    }
+    const result = await this.#seriesMutation(request, account, messages);
+    if (typeof result === 'string') return asReply(result);
+    if (!Array.isArray(result)) return this.#clarify(event, result.question, messages, pending);
+    return this.#acceptMutations(event, account, result, 'update', true);
+  }
+
+  async #seriesMutation(request: SeriesMoveRequest, account: AgentAccount, messages: AgentMessages):
+    Promise<Mutation[] | Question | string> {
+    const { workspace } = account;
+    if ('day' in request) {
+      if (!workspace.seriesSplits) return { question: messages.seriesUnsafe };
+      try {
+        const split = await workspace.seriesSplits.prepare(request.title, request.day, request.time, randomUUID());
+        if (!split) return { question: messages.seriesFuture };
+        const before = seriesEntry(split.binding, split.original);
+        return [{ kind: 'change', before, changes: { scheduledAt: split.future.start }, split }];
+      } catch (error) {
+        const kind = splitWriteError(error);
+        if (kind === 'retry') throw new NotionWorkspaceError('unavailable');
+        if (kind === 'conflict') return { question: messages.ambiguousRecord(request.title, 'Google Calendar') };
+        return { question: messages.seriesUnsafe };
+      }
+    }
+    if (!workspace.findRecurringSeries) return { question: messages.seriesUnsafe };
+    let matches: Entry[];
+    try { matches = await workspace.findRecurringSeries(request.title); }
+    catch (error) {
+      if (error instanceof NotionWorkspaceError && error.code === 'conflict') {
+        return { question: messages.ambiguousRecord(request.title, 'Google Calendar') };
+      }
+      if (error instanceof NotionWorkspaceError && (error.code === 'rejected' || error.code === 'unknown')) {
+        return { question: messages.seriesUnsafe };
+      }
+      throw error;
+    }
+    const [before] = matches;
+    if (!before) return { question: messages.recordMissing(request.title, 'Google Calendar') };
+    if (matches.length !== 1) return { question: messages.ambiguousRecord(request.title, 'Google Calendar') };
+    if (!before.series || !before.scheduledAt || !before.lastEditedAt) return { question: messages.seriesUnsafe };
+    const clock = localClock(before.series.timeZone);
+    const local = localMinute(clock, Date.parse(before.scheduledAt));
+    const destination = unambiguousLocalMinute(clock, `${local.slice(0, 10)}T${request.time}`);
+    if (destination === null) return { question: messages.seriesMoveHelp };
+    if (destination === Date.parse(before.scheduledAt)) return messages.timeUnchanged;
+    return [{ kind: 'change', before, changes: { scheduledAt: new Date(destination).toISOString() } }];
   }
 
   async #clarify(event: ChannelEvent, question: string, messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
@@ -513,6 +1215,7 @@ export class BrainAgent {
 
     const personName = account.supportsPeople && plan.kind === 'update' && plan.recordKind === 'meeting'
       ? plan.personName : undefined;
+    const source = plan.recordKind === 'task' && workspace.findGoogleTaskTargets ? 'Google Tasks' : undefined;
     const occurrenceDay = plan.kind === 'update' && plan.recordKind === 'meeting' && directText && workspace.findOccurrence
       ? occurrenceSourceDay(directText, now, account.timezone) : null;
     if ((plan.kind === 'update' && plan.occurrenceDay && plan.occurrenceDay !== occurrenceDay)
@@ -530,15 +1233,17 @@ export class BrainAgent {
       } else if (authoredTitle) {
         const authoredKind = explicitMutationRecordKind(directText, plan.kind);
         if ((authoredKind && plan.recordKind !== authoredKind) || normalizeName(plan.title) !== normalizeName(authoredTitle)) {
-          return { question: messages.recordMissing(authoredTitle) };
+          return { question: messages.recordMissing(authoredTitle, source) };
         }
-        const exact = workspace.findExact
+        const exact = plan.recordKind === 'task' && workspace.findGoogleTaskTargets && specifiesGoogleTasks(directText)
+          ? await workspace.findGoogleTaskTargets(authoredTitle, 'exact', plan.kind === 'complete')
+          : workspace.findExact
           ? await workspace.findExact(plan.recordKind, authoredTitle, directText)
           : await workspace.findByTitle(plan.recordKind, authoredTitle);
         candidates = exact.filter((entry) => entry.kind === plan.recordKind && normalizeName(entry.title) === normalizeName(authoredTitle));
       } else if (plan.targetId) {
         const retrieved = memory.get(plan.targetId);
-        if (!retrieved || retrieved.kind !== plan.recordKind) return { question: messages.recordMissing(plan.title) };
+        if (!retrieved || retrieved.kind !== plan.recordKind) return { question: messages.recordMissing(plan.title, source) };
         const current = await workspace.get(plan.recordKind, plan.targetId);
         if (recentMeeting && (!current || !sameEntry(current, recentMeeting))) {
           return { question: messages.meetingReferenceNeeded };
@@ -551,17 +1256,22 @@ export class BrainAgent {
           ? await workspace.findUpcomingMeetingsByPerson?.(plan.title, personName, now)
           : await workspace.findByTitle(plan.recordKind, plan.title);
       }
-      if (!candidates) return { question: messages.recordMissing(plan.title) };
+      if (!candidates) return { question: messages.recordMissing(plan.title, source) };
+      if (!candidates.length && plan.kind === 'complete' && workspace.findGoogleTaskTargets && directText
+        && mentionsExactTitle(plan.title, directText)) {
+        candidates = (await workspace.findGoogleTaskTargets(plan.title, 'exact', true)).filter((entry) => entry.status === 'done');
+      }
       matches = candidates.filter((entry) => entry.status !== 'cancelled');
     } catch (error) {
-      if (error instanceof NotionWorkspaceError && error.code === 'conflict') return { question: messages.ambiguousRecord(plan.title) };
+      if (error instanceof NotionWorkspaceError && error.code === 'conflict') return { question: messages.ambiguousRecord(plan.title, source) };
       throw error;
     }
     const [before] = matches;
-    if (!before) return { question: messages.recordMissing(plan.title) };
+    if (!before) return { question: messages.recordMissing(plan.title, source) };
     if (matches.length > 1) {
-      return { question: messages.ambiguousRecord(plan.title) };
+      return { question: messages.ambiguousRecord(plan.title, source) };
     }
+    if (before.series) return { question: messages.seriesMoveHelp };
     if (before.recurring && (plan.kind !== 'update' || !occurrenceDay || !directText
       || !hasSupportedMeetingTime({ scheduledAt: plan.scheduledAt, evidence: plan.timeEvidence,
         timezone: account.timezone, now, currentText: directText })
@@ -605,6 +1315,11 @@ export class BrainAgent {
     const intent = match[1];
     if (intent === 'u' && match[3] !== undefined) return this.#undo(action, Number(match[3]), account);
     if (intent === 'u' || match[3] !== undefined) return asReply(messages.buttonExpired);
+    if (intent === 'v') {
+      if (!this.#privateTelegram(event) || action.approval !== 'accepted' || !action.mutations.length
+        || !action.mutations.every(isOccurrenceCancellation)) return asReply(messages.buttonExpired);
+      return this.#run(action, account, true);
+    }
     if (action.approval === 'declined') return asReply(messages.declined);
     if (action.approval === 'accepted') return intent === 'c' ? this.#run(action, account) : asReply(messages.alreadyApproved);
     if (this.clock() > action.confirmBy) return asReply(messages.approvalExpired);
@@ -613,48 +1328,83 @@ export class BrainAgent {
     return this.#run(saved, account);
   }
 
-  async #run(initial: JournalAction, account: AgentAccount): Promise<AgentReply> {
+  async #run(initial: JournalAction, account: AgentAccount, verifyOccurrencesOnly = false): Promise<AgentReply> {
     const messages = agentMessages(account.language);
+    const workCopy = noteWorkCopy[account.language ?? 'en'];
     let action = initial;
     if (action.approval === 'declined') return asReply(messages.declined);
+    if (!action.calendarSchedule && action.mutations.some((item) => item.kind === 'create' && item.input.calendarSchedule)) {
+      return asReply(messages.approvalExpired);
+    }
     if (action.approval === 'pending') {
       if (this.clock() > action.confirmBy) return asReply(messages.approvalExpired);
+      if (action.calendarSchedule && action.calendarSchedule.timezone !== account.timezone) {
+        return asReply(calendarScheduleCopy[account.language ?? 'en'].changed);
+      }
+      if (action.noteWork !== undefined) {
+        if (!await this.#noteWorkSourceCurrent(action.noteWork, account)) return asReply(workCopy.changed);
+        if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      }
       const summary = action.mutations.map((item) => {
+        if (action.noteWork && item.kind === 'create') {
+          return noteWorkLine(item.input, action.noteWork.timezone, account.language ?? 'en', messages.locale);
+        }
+        if (action.calendarSchedule && item.kind === 'create') {
+          return `${messages.add} ${describeCalendarSchedule(item.input, action.calendarSchedule.timezone)}`;
+        }
         if (item.kind === 'create') return [`${messages.add} ${describe(item.input, account.timezone, messages.locale)}`,
           ...(item.input.body ? [`${messages.details}: ${item.input.body}`] : []),
           ...(item.input.aliases?.length ? [`${messages.aliases}: ${item.input.aliases.join(', ')}`] : []),
           ...(item.peopleLabels?.length ? [`${messages.contacts}: ${item.peopleLabels.join(', ')}`] : []),
         ].join('\n  ');
+        if (item.split) return `${messages.update} ${describeSplit(item.split, messages)}`;
+        if (isOccurrenceCancellation(item)) return `${messages.cancel} ${describeOccurrence(item.before, account.timezone)} · Google Calendar`;
+        if (item.before.series) {
+          return `${messages.update} ${item.before.title} · ${messages.seriesScope}\n  ${seriesClock(item.before)} → ${seriesClock(withChange(item))} · ${item.before.series.timeZone} · Google Calendar`;
+        }
         const verb = item.changes.status === 'cancelled' ? messages.cancel : item.changes.status === 'done' ? messages.complete : messages.update;
+        const storage = item.before.storageLabel === 'Google Tasks' ? ' · Google Tasks'
+          : item.changes.status === 'cancelled' && item.before.storageLabel === 'Google Calendar' ? ' · Google Calendar' : '';
         if (item.changes.title !== undefined || item.changes.body !== undefined) {
           const from = item.before;
-          return [`${verb} ${describe(from, account.timezone, messages.locale)}`,
+          return [`${verb} ${describe(from, account.timezone, messages.locale)}${storage}`,
             ...(item.changes.title === undefined ? [] : [`${messages.titleLabel}: ${from.title} → ${item.changes.title}`]),
             ...(item.changes.body === undefined ? [] : [`${messages.detailsBefore}: ${from.body ?? messages.emptyDetails}`,
               `${messages.detailsAfter}: ${item.changes.body ?? messages.emptyDetails}`]),
           ].join('\n  ');
         }
-        return `${verb} ${describe(withChange(item), account.timezone, messages.locale)}`;
+        return `${verb} ${describe(withChange(item), account.timezone, messages.locale)}${storage}`;
       });
       const includesOtherStorage = action.mutations.some((item) => item.kind === 'create' ? item.input.destination : item.before.storageLabel);
-      const prompt = includesOtherStorage
+      const prompt = action.noteWork ? workCopy.prompt : includesOtherStorage
         ? ({ ru: 'Подтвердить изменения?', kk: 'Өзгерістерді растайсыз ба?', en: 'Confirm these changes?' }[account.language ?? 'en'])
         : messages.approvalPrompt;
-      const text = `${prompt}\n${summary.map((line) => `• ${line}`).join('\n')}`;
+      const occurrenceScope = action.mutations.every(isOccurrenceCancellation)
+        ? action.mutations.length === 1 ? messages.occurrenceCancelOne : messages.occurrenceCancelListed : '';
+      const overlap = action.calendarSchedule?.overlapAcknowledged
+        ? calendarOverlapNotice(account.language ?? 'en', action.calendarSchedule.reschedulePending) : '';
+      const text = [prompt, occurrenceScope, ...summary.map((line) => `• ${line}`), overlap].filter(Boolean).join('\n');
       if (text.length > 3500) return asReply(messages.approvalTooLong);
       return {
         text,
-        buttons: [{ text: messages.confirmButton, data: `c:${action.id}` }, { text: messages.declineButton, data: `d:${action.id}` }],
+        buttons: [{ text: messages.confirmButton, data: `c:${action.id}` }, { text: messages.declineButton, data: `d:${action.id}` },
+          // The note card opens through its existing button instead of a typed /note-show command.
+          ...(action.noteWork ? [{ text: workCopy.source, data: `n:s:${action.noteWork.noteId.toLowerCase()}` }] : [])],
       };
     }
 
+    let appliedWorkflow = false;
     for (const [index, mutation] of action.mutations.entries()) {
       const result = action.results[index];
       if (result?.stage !== 'prepared' && result?.stage !== 'dispatched') continue;
+      if (verifyOccurrencesOnly && (result.stage !== 'dispatched' || !isOccurrenceCancellation(mutation))) continue;
       const saved = await this.#apply(action, index, mutation, account);
       if (saved === 'inactive') return asReply(messages.inactive);
       if (!saved) return asReply(messages.requestInProgress);
       action = saved;
+      const kind = mutation.kind === 'create' ? mutation.input.kind : mutation.before.kind;
+      const current = action.results[index];
+      if (kind !== 'person' && current?.stage === 'applied' && current.after?.kind === kind) appliedWorkflow = true;
     }
 
     const buttons: NonNullable<AgentReply['buttons']> = [];
@@ -662,27 +1412,104 @@ export class BrainAgent {
       const mutation = action.mutations[index];
       const title = mutation?.kind === 'create' ? mutation.input.title : mutation?.before.title ?? '';
       if (result.stage === 'undone') return messages.undone(title);
+      if (result.blockedBy === 'note-changed') return `${title} · ${workCopy.changed}`;
+      if (result.blockedBy === 'past-block') return `${title} · ${action.calendarSchedule ? messages.pastMeeting : workCopy.past}`;
+      if (result.blockedBy === 'google-unlinked') return `${title} · ${calendarScheduleCopy[account.language ?? 'en'].connect}`;
+      if (result.blockedBy === 'provider-unavailable') return `${title} · ${workCopy.unavailable}`;
+      if (mutation?.kind === 'change' && isOccurrenceCancellation(mutation)) {
+        const occurrence = describeOccurrence(mutation.before, account.timezone);
+        if (result.stage === 'dispatched') return `${occurrence} · ${messages.occurrenceCancelPending}`;
+        if (result.stage === 'prepared') return `${occurrence} · ${messages.occurrenceCancelQueued}`;
+        if (result.stage === 'conflict' || result.stage === 'rejected') return `${occurrence} · ${messages.occurrenceCancelUnavailable}`;
+      }
       if (result.stage === 'conflict') return messages.recordChanged(title, mutationStorage(mutation));
+      if (result.blockedBy === 'busy') return messages.meetingTimeBusy(title);
+      if (result.blockedBy === 'availability-unavailable') return action.noteWork !== undefined
+        ? `${title} · ${workCopy.availabilityUnavailable}` : messages.meetingAvailabilityUnavailable(title);
       if (result.stage === 'rejected') return messages.rejected(title, mutationStorage(mutation));
+      if (mutation?.kind === 'change' && mutation.split && result.stage !== 'applied' && result.split) {
+        const phase = result.split.phase;
+        const restoring = result.stage === 'undoing';
+        const rejected = phase === 'creation-rejected';
+        buttons.push({ text: restoring ? messages.splitUndoCheckButton : rejected ? messages.splitRestoreButton : messages.splitCheckButton,
+          data: restoring || rejected ? `u:${action.id}:${index}` : `c:${action.id}` });
+        const status = restoring ? messages.splitUndoing : rejected ? messages.splitRejected
+          : phase === 'trimming' ? messages.splitChecking : messages.splitPartial;
+        return `${title} · ${status}`;
+      }
       if (result.stage !== 'applied' || !result.after) return messages.unverified(title, mutationStorage(mutation));
+      const noteId = savedNoteId(result.after)?.toLowerCase();
+      if (noteId) {
+        // The saved note opens through the note card's existing buttons instead of typed /note-show and /note-original commands.
+        const single = action.results.length === 1;
+        buttons.push({ text: single ? messages.openNoteButton : messages.noteItemButton(index + 1), data: `n:s:${noteId}` });
+        if (single) {
+          const transcript = mutation?.kind === 'create' && Boolean(mutation.input.noteDraft?.transcript);
+          buttons.push({ text: messages.noteOriginalButton(transcript), data: `n:o:${noteId}` });
+        }
+      }
       if (!result.after.undoUnavailable) {
         buttons.push({ text: action.results.length === 1 ? messages.undoButton : messages.undoItemButton(index + 1), data: `u:${action.id}:${index}` });
       }
-      const verb = mutation?.kind === 'create' ? messages.added : result.after.status === 'cancelled'
-        ? messages.cancelled : result.after.status === 'done' ? messages.completed : messages.updated;
       const { storageLabel, url, noteSyncPending } = result.after;
-      return [`${verb} · ${describe(result.after, account.timezone, messages.locale)}${storageLabel ? ` · ${storageLabel}` : ''}`,
+      return [receiptSentence(action, mutation, result.after, account, messages),
         ...(storageLabel && url ? [url] : []),
-        ...(mutation?.kind === 'create' && mutation.input.noteRewritePending ? [account.language === 'ru'
-          ? 'Сохранён исходный текст. Сейчас редактор недоступен.'
-          : account.language === 'kk' ? 'Бастапқы мәтін сақталды. Өңдеу қазір қолжетімсіз.'
-            : 'Original text saved. The editor is currently unavailable.'] : []),
-        ...(noteSyncPending ? [account.language === 'ru' ? 'Заметка сохранена. Копия в Google Docs пока не подтверждена.'
-          : account.language === 'kk' ? 'Жазба сақталды. Google Docs көшірмесі әлі расталмады.'
-            : 'Note saved. Its Google Docs copy has not been verified yet.'] : []),
+        ...(mutation?.kind === 'create' && mutation.input.noteRewritePending ? [messages.noteRewritePending] : []),
+        ...(noteSyncPending ? [messages.noteSyncPending] : []),
       ].join('\n');
     });
+    if (action.mutations.every(isOccurrenceCancellation)) {
+      if (action.results.some(({ stage }) => stage === 'dispatched')) buttons.push({ text: messages.occurrenceCancelCheck, data: `v:${action.id}` });
+      if (action.results.some(({ stage }) => stage === 'prepared')) buttons.push({ text: messages.occurrenceCancelContinue, data: `c:${action.id}` });
+    }
+    if (action.noteWork !== undefined) {
+      if (action.noteWork) buttons.push({ text: workCopy.source, data: `n:s:${action.noteWork.noteId.toLowerCase()}` });
+      if (action.results.some(({ stage, after }) => stage === 'applied' && after?.kind === 'task'
+        && after.storageLabel === 'Google Tasks' && after.status === 'open' && after.lastEditedAt)) {
+        lines.push(workCopy.remind, `/note-work-remind ${action.id} 1 19:00`);
+      }
+      if (action.results.some(({ stage, blockedBy }) => stage === 'prepared'
+        && (blockedBy === 'provider-unavailable' || blockedBy === 'availability-unavailable'))) {
+        buttons.push({ text: workCopy.retry, data: `c:${action.id}` });
+      } else if (action.results.some(({ stage }) => stage === 'dispatched')) {
+        buttons.push({ text: workCopy.check, data: `c:${action.id}` });
+      }
+    }
+    if (action.calendarSchedule) {
+      if (action.calendarSchedule.overlapAcknowledged
+        && action.results.some(({ stage, after }) => stage === 'applied' && Boolean(after?.body))) {
+        lines.push(calendarOverlapNotice(account.language ?? 'en', action.calendarSchedule.reschedulePending));
+      }
+      if (action.results.some(({ stage }) => stage === 'prepared' || stage === 'dispatched')) {
+        buttons.push({ text: workCopy.check, data: `c:${action.id}` });
+      }
+    }
+    if (appliedWorkflow && action.requestReceivedAt) account.onWorkflowApplied?.(action.requestReceivedAt);
     return { text: lines.join('\n'), buttons };
+  }
+
+  async #noteWorkSourceCurrent(source: ActionData['noteWork'], account: AgentAccount): Promise<boolean> {
+    if (!source || source.timezone !== account.timezone) return false;
+    await account.checkLease?.();
+    const id = `brain:${source.noteId}`;
+    const note = await account.workspace.get('note', id);
+    await account.checkLease?.();
+    return note?.id === id && note.kind === 'note' && note.status === 'open' && note.lastEditedAt === source.lastEditedAt;
+  }
+
+  async #verifyPersonalCreate(input: EntryInput, operationId: string, account: AgentAccount,
+    calendarSchedule: boolean): Promise<Entry | 'inactive' | null> {
+    await account.checkLease?.();
+    if (account.isActive && !await account.isActive()) return 'inactive';
+    const verification = calendarSchedule ? account.workspace.verifyCalendarScheduleCreate?.(input, operationId)
+      : account.workspace.verifyNoteWorkCreate?.(input, operationId);
+    const current = await verification?.catch((error: unknown) => {
+      if (error instanceof NotionWorkspaceError || error instanceof GoogleApiError) return null;
+      throw error;
+    });
+    await account.checkLease?.();
+    if (account.isActive && !await account.isActive()) return 'inactive';
+    return current && matchesCreation(current, input) ? current : null;
   }
 
   async #startWrite(action: JournalAction, index: number, previous: MutationResult, next: MutationResult, account: AgentAccount): Promise<JournalAction | 'inactive' | null> {
@@ -702,11 +1529,225 @@ export class BrainAgent {
     return 'inactive';
   }
 
+  async #currentTarget(workspace: Workspace, entry: Entry): Promise<Entry | null> {
+    try { return await workspace.get(entry.kind, entry.id); }
+    catch (error) {
+      if (entry.series && error instanceof NotionWorkspaceError && (error.code === 'rejected' || error.code === 'conflict')) return null;
+      throw error;
+    }
+  }
+
+  async #inspectOccurrenceCancellation(backend: NonNullable<Workspace['recurringOccurrenceCancellation']>, before: Entry) {
+    try { return await backend.inspect(before); }
+    catch (error) {
+      if (error instanceof JobLeaseLostError) throw error;
+      return 'unavailable' as const;
+    }
+  }
+
+  async #reviewOccurrenceVersion(backend: NonNullable<Workspace['recurringOccurrenceCancellation']>, before: Entry,
+    approvedFingerprint?: string) {
+    try { return await backend.reviewVersion?.(before, approvedFingerprint) ?? null; }
+    catch (error) {
+      if (error instanceof JobLeaseLostError) throw error;
+      return null;
+    }
+  }
+
+  async #applyOccurrenceCancellation(action: JournalAction, index: number, mutation: Extract<Mutation, { kind: 'change' }>, account: AgentAccount):
+    Promise<JournalAction | 'inactive' | null> {
+    const backend = account.workspace.recurringOccurrenceCancellation;
+    const { before, occurrenceFingerprint } = mutation;
+    let target = before;
+    if (action.results[index]?.stage === 'prepared') {
+      const startsAt = Date.parse(before.scheduledAt ?? '');
+      await account.checkLease?.();
+      if (!backend || !(startsAt > this.clock())) {
+        return this.journal.save(action, withResult(action, index, { stage: 'conflict' }));
+      }
+      const earlierDispatch = action.mutations.slice(0, index).some((item, position) => {
+        const stage = action.results[position]?.stage;
+        return item.kind === 'change' && isOccurrenceCancellation(item)
+          && item.before.recurring?.seriesId === before.recurring?.seriesId && (stage === 'applied' || stage === 'dispatched');
+      });
+      if (earlierDispatch && occurrenceFingerprint && backend.reviewVersion) {
+        const reviewed = await this.#reviewOccurrenceVersion(backend, before, occurrenceFingerprint);
+        if (!reviewed || reviewed.fingerprint !== occurrenceFingerprint) {
+          return this.journal.save(action, withResult(action, index, { stage: 'conflict' }));
+        }
+        target = { ...before, lastEditedAt: reviewed.etag };
+      } else if (await this.#inspectOccurrenceCancellation(backend, before) !== 'eligible') {
+        return this.journal.save(action, withResult(action, index, { stage: 'conflict' }));
+      }
+      await account.checkLease?.();
+      const dispatched = await this.#startWrite(action, index, { stage: 'prepared' }, { stage: 'dispatched' }, account);
+      if (!dispatched || dispatched === 'inactive') return dispatched;
+      action = dispatched;
+      await account.checkLease?.();
+      if (!(startsAt > this.clock())) return this.journal.save(action, withResult(action, index, { stage: 'conflict' }));
+      try { await backend.cancel(target); }
+      catch (error) {
+        if (error instanceof JobLeaseLostError) throw error;
+        await account.checkLease?.();
+        if (error instanceof NotionWorkspaceError && (error.code === 'conflict' || error.code === 'rejected')) {
+          return this.journal.save(action, withResult(action, index, { stage: error.code }));
+        }
+        // An uncertain response moves straight to verification. A retry must only read Calendar.
+      }
+    }
+    if (!backend) return action;
+    await account.checkLease?.();
+    const result = await this.#inspectOccurrenceCancellation(backend, target);
+    await account.checkLease?.();
+    if (account.isActive && !await account.isActive()) return 'inactive';
+    if (result !== 'cancelled') return action;
+    const after = { ...before, status: 'cancelled' as const, undoUnavailable: true };
+    return this.journal.save(action, withResult(action, index, { stage: 'applied', after }));
+  }
+
+  async #reconcileChange(workspace: Workspace, mutation: Extract<Mutation, { kind: 'change' }>, actionKey: string): Promise<Entry | null> {
+    if (!mutation.before.series || !mutation.changes.scheduledAt || !workspace.findRecurringSeriesMove) return null;
+    const found = await workspace.findRecurringSeriesMove(mutation.before, mutation.changes.scheduledAt, actionKey)
+      .catch((error: unknown) => {
+        if (error instanceof JobLeaseLostError) throw error;
+        return null;
+      });
+    return matchesSeriesMove(found, mutation) ? found : null;
+  }
+
+  async #inspectSplit(backend: GoogleSeriesSplits, plan: GoogleSeriesSplitPlan) {
+    return backend.inspect(plan).catch((error: unknown) => {
+      if (error instanceof JobLeaseLostError) throw error;
+      return null;
+    });
+  }
+
+  async #applySplit(initial: JournalAction, index: number, plan: GoogleSeriesSplitPlan, account: AgentAccount):
+    Promise<JournalAction | 'inactive' | null> {
+    const backend = account.workspace.seriesSplits;
+    if (!backend) return initial;
+    let action = initial;
+    let result = action.results[index]!;
+    if (result.stage === 'prepared' || result.split?.phase === 'trimming') {
+      const alreadyStarted = result.split?.phase === 'trimming';
+      let verified = alreadyStarted ? await this.#inspectSplit(backend, plan) : null;
+      if (!alreadyStarted || verified?.source === 'original') {
+        const started = await this.#startWrite(action, index, result, { stage: 'dispatched', split: { phase: 'trimming' } }, account);
+        if (!started || started === 'inactive') return started;
+        action = started;
+        await account.checkLease?.();
+        try { await backend.trim(plan); }
+        catch (error) {
+          const kind = splitWriteError(error);
+          await account.checkLease?.();
+          if (kind === 'retry') {
+            await this.journal.save(action, withResult(action, index, result));
+            throw new NotionWorkspaceError('unavailable');
+          }
+          // A reissued conditional trim can race an earlier accepted request.
+          if (!alreadyStarted && (kind === 'conflict' || kind === 'rejected')) {
+            return this.journal.save(action, withResult(action, index, { stage: kind }));
+          }
+        }
+        verified = await this.#inspectSplit(backend, plan);
+      }
+      if (verified?.source !== 'trimmed' || verified.future) return action;
+      result = { stage: 'dispatched', split: { phase: 'trimmed', trimmedEtag: verified.sourceEtag } };
+      const saved = await this.journal.save(action, withResult(action, index, result));
+      if (!saved) return null;
+      action = saved;
+    }
+
+    const progress = result.split;
+    if (!progress || (progress.phase !== 'trimmed' && progress.phase !== 'creating')) return action;
+    const { trimmedEtag } = progress;
+    if (progress.phase === 'trimmed') {
+      const started = await this.#startWrite(action, index, result, { stage: 'dispatched', split: { phase: 'creating', trimmedEtag } }, account);
+      if (!started || started === 'inactive') return started;
+      action = started;
+      await account.checkLease?.();
+      try { await backend.create(plan, trimmedEtag); }
+      catch (error) {
+        const kind = splitWriteError(error);
+        await account.checkLease?.();
+        if (kind === 'retry') {
+          await this.journal.save(action, withResult(action, index, result));
+          throw new NotionWorkspaceError('unavailable');
+        }
+        if (kind === 'rejected') return this.journal.save(action, withResult(action, index, { stage: 'dispatched',
+          split: { phase: 'creation-rejected', trimmedEtag } }));
+      }
+    }
+    // The replacement is reconcile-only after an ambiguous POST. Its deterministic ID is used to prove the outcome.
+    const verified = await this.#inspectSplit(backend, plan);
+    if (verified?.source !== 'trimmed' || verified.sourceEtag !== trimmedEtag) return action;
+    if (verified.future?.etag) {
+      return this.journal.save(action, withResult(action, index, { stage: 'applied',
+        after: seriesEntry(plan.binding, verified.future), split: { phase: 'complete', trimmedEtag } }));
+    }
+    return action;
+  }
+
+  async #undoSplit(initial: JournalAction, index: number, plan: GoogleSeriesSplitPlan, account: AgentAccount): Promise<AgentReply> {
+    const messages = agentMessages(account.language);
+    const backend = account.workspace.seriesSplits;
+    let action = initial;
+    let result = action.results[index];
+    const progress = result?.split;
+    if (!backend || !result || !progress || !['complete', 'creation-rejected', 'removing', 'restoring'].includes(progress.phase)
+      || !('trimmedEtag' in progress)) return asReply(messages.undoUnavailable);
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    const { trimmedEtag } = progress;
+    const pending = (): AgentReply => ({ text: messages.splitUndoing,
+      buttons: [{ text: messages.splitUndoCheckButton, data: `u:${action.id}:${index}` }] });
+    let state = await this.#inspectSplit(backend, plan);
+    if (!state && result.stage === 'undoing') return pending();
+    if (progress.phase !== 'restoring' && (state?.source !== 'trimmed' || state.sourceEtag !== trimmedEtag)) {
+      return asReply(messages.staleUndo);
+    }
+
+    if (progress.phase === 'complete' || (progress.phase === 'removing' && state?.future)) {
+      const futureEtag = result.after?.lastEditedAt;
+      if (!futureEtag || state?.future?.etag !== futureEtag) return asReply(messages.staleUndo);
+      const removing: MutationResult = { ...result, stage: 'undoing', split: { phase: 'removing', trimmedEtag } };
+      const started = await this.#startWrite(action, index, result, removing, account);
+      if (!started || started === 'inactive') return asReply(started ? messages.inactive : messages.undoInProgress);
+      action = started;
+      result = removing;
+      await account.checkLease?.();
+      try { await backend.remove(plan, trimmedEtag, futureEtag); }
+      catch (error) { splitWriteError(error); }
+      state = await this.#inspectSplit(backend, plan);
+      if (state?.source !== 'trimmed' || state.sourceEtag !== trimmedEtag || state.future) return pending();
+    }
+
+    if (state?.source === 'trimmed' && state.sourceEtag === trimmedEtag && !state.future) {
+      const started = await this.#startWrite(action, index, result, { ...result, stage: 'undoing',
+        split: { phase: 'restoring', trimmedEtag } }, account);
+      if (!started || started === 'inactive') return asReply(started ? messages.inactive : messages.undoInProgress);
+      action = started;
+      await account.checkLease?.();
+      try { await backend.restore(plan, trimmedEtag); }
+      catch (error) { splitWriteError(error); }
+      state = await this.#inspectSplit(backend, plan);
+    }
+    if (state?.source !== 'restored' || state.future) return pending();
+    const saved = await this.journal.save(action, withResult(action, index, { stage: 'undone' }));
+    return saved ? asReply(messages.undone(plan.original.title)) : pending();
+  }
+
   async #apply(action: JournalAction, index: number, mutation: Mutation, account: AgentAccount): Promise<JournalAction | 'inactive' | null> {
     const { workspace } = account;
     if (account.isActive && !await account.isActive()) return 'inactive';
+    if (mutation.kind === 'change' && isOccurrenceCancellation(mutation)) {
+      return this.#applyOccurrenceCancellation(action, index, mutation, account);
+    }
+    if (mutation.kind === 'change' && mutation.split) return this.#applySplit(action, index, mutation.split, account);
     const actionKey = `${action.id}:${index}`;
     const currentStage = action.results[index]?.stage;
+    const noteWork = action.noteWork !== undefined;
+    const calendarSchedule = action.calendarSchedule;
+    const verifyCreate = noteWork || calendarSchedule !== undefined;
     let input = mutation.kind === 'create' ? mutation.input : undefined;
     if (mutation.kind === 'create' && mutation.peopleFrom?.length) {
       const people = mutation.peopleFrom.map((position) => action.results[position]);
@@ -715,30 +1756,99 @@ export class BrainAgent {
         ...people.flatMap((person) => person?.after?.id ? [person.after.id] : [])])] };
     }
     if (currentStage === 'dispatched') {
+      if (verifyCreate && input) {
+        const verified = await this.#verifyPersonalCreate(input, actionKey, account, Boolean(calendarSchedule));
+        if (verified === 'inactive') return verified;
+        return verified ? this.journal.save(action, withResult(action, index, { stage: 'applied', after: verified })) : action;
+      }
+      if (mutation.kind === 'change' && mutation.before.series) {
+        const reconciled = await this.#reconcileChange(workspace, mutation, actionKey);
+        return reconciled ? this.journal.save(action, withResult(action, index, { stage: 'applied', after: reconciled })) : action;
+      }
       const existing = input ? await workspace.findByAction(input.kind, actionKey, input) : null;
       if (!existing || !input || !matchesCreation(existing, input)) return action;
       return this.journal.save(action, withResult(action, index, { stage: 'applied', after: existing }));
     }
 
+    if (noteWork && !await this.#noteWorkSourceCurrent(action.noteWork, account)) {
+      return this.journal.save(action, withResult(action, index, { stage: 'conflict', blockedBy: 'note-changed' }));
+    }
+    if (calendarSchedule && calendarSchedule.timezone !== account.timezone) {
+      return this.journal.save(action, withResult(action, index, { stage: 'conflict' }));
+    }
+    if (calendarSchedule && input && Date.parse(input.scheduledAt!) <= this.clock()) {
+      return this.journal.save(action, withResult(action, index, { stage: 'rejected', blockedBy: 'past-block' }));
+    }
+
     if (mutation.kind === 'change') {
-      const current = await workspace.get(mutation.before.kind, mutation.before.id);
+      const current = await this.#currentTarget(workspace, mutation.before);
       if (!current || !sameEntry(current, mutation.before)) {
         return this.journal.save(action, withResult(action, index, { stage: 'conflict' }));
+      }
+    }
+    if (workspace.checkMeetingTime) {
+      const scheduleInput = calendarSchedule?.overlapAcknowledged && input?.body ? input : undefined;
+      const coScheduled: Entry[] = [];
+      if (scheduleInput) {
+        for (const [position, sibling] of action.mutations.entries()) {
+          if (position >= index) break;
+          if (sibling.kind !== 'create' || sibling.input.body !== scheduleInput.body
+            || sibling.input.scheduledAt !== scheduleInput.scheduledAt || sibling.input.durationMinutes !== scheduleInput.durationMinutes) continue;
+          const result = action.results[position];
+          if (result?.stage === 'prepared' || result?.stage === 'dispatched') return action;
+          if (result?.stage === 'applied' && result.after) coScheduled.push(result.after);
+        }
+      }
+      const change = input?.kind === 'meeting' && input.destination?.startsWith('google:') && input.scheduledAt
+        ? { input, ...(coScheduled.length ? { coScheduled } : {}) }
+        : mutation.kind === 'change' && mutation.before.kind === 'meeting' && mutation.before.id.startsWith('gcal:') && !mutation.before.series
+          && mutation.changes.scheduledAt && mutation.changes.status !== 'cancelled'
+          ? { before: mutation.before, scheduledAt: mutation.changes.scheduledAt } : null;
+      if (change) {
+        await account.checkLease?.();
+        const availability = await workspace.checkMeetingTime(change);
+        await account.checkLease?.();
+        if (availability !== 'available') {
+          if (account.isActive && !await account.isActive()) return 'inactive';
+          if (availability === 'unlinked') {
+            return this.journal.save(action, withResult(action, index, { stage: 'rejected', blockedBy: 'google-unlinked' }));
+          }
+          if (verifyCreate && availability === 'unavailable') {
+            return this.journal.save(action, withResult(action, index, { stage: 'prepared', blockedBy: 'availability-unavailable' }));
+          }
+          const result: MutationResult = availability === 'conflict' ? { stage: 'conflict' }
+            : { stage: 'rejected', blockedBy: availability === 'busy' ? 'busy' : 'availability-unavailable' };
+          return this.journal.save(action, withResult(action, index, result));
+        }
       }
     }
     const dispatched = await this.#startWrite(action, index, { stage: 'prepared' }, { stage: 'dispatched' }, account);
     if (!dispatched || dispatched === 'inactive') return dispatched;
     await account.checkLease?.();
-    let after: Entry;
+    if (noteWork && !await this.#noteWorkSourceCurrent(dispatched.noteWork, account)) {
+      return this.journal.save(dispatched, withResult(dispatched, index, { stage: 'conflict', blockedBy: 'note-changed' }));
+    }
+    if (verifyCreate && input?.kind === 'meeting' && Date.parse(input.scheduledAt!) <= this.clock()) {
+      return this.journal.save(dispatched, withResult(dispatched, index, { stage: 'rejected', blockedBy: 'past-block' }));
+    }
+    if (verifyCreate && account.isActive && !await account.isActive()) {
+      await this.journal.save(dispatched, withResult(dispatched, index, { stage: 'prepared' }));
+      return 'inactive';
+    }
+    let after: Entry | undefined;
     try {
       after = mutation.kind === 'create'
         ? await workspace.create(input ?? mutation.input, actionKey)
-        : await workspace.update(mutation.before, mutation.changes);
+        : await workspace.update(mutation.before, mutation.changes, mutation.before.series ? actionKey : undefined);
+      if (mutation.kind === 'change' && mutation.before.series && !matchesSeriesMove(after, mutation)) return dispatched;
     } catch (error) {
       if (error instanceof JobLeaseLostError) throw error;
       await account.checkLease?.();
       if (error instanceof NotionWorkspaceError) {
         if (error.code === 'unavailable') {
+          if (verifyCreate) {
+            return this.journal.save(dispatched, withResult(dispatched, index, { stage: 'prepared', blockedBy: 'provider-unavailable' }));
+          }
           await this.journal.save(dispatched, withResult(dispatched, index, { stage: 'prepared' }));
           throw error;
         }
@@ -746,11 +1856,19 @@ export class BrainAgent {
           return this.journal.save(dispatched, withResult(dispatched, index, { stage: error.code }));
         }
       }
-      const existing = input ? await workspace.findByAction(input.kind, actionKey, input).catch(() => null) : null;
-      if (!existing || !input || !matchesCreation(existing, input)) return dispatched;
-      after = existing;
+      if (mutation.kind === 'change') {
+        const reconciled = await this.#reconcileChange(workspace, mutation, actionKey);
+        if (!reconciled) return dispatched;
+        after = reconciled;
+      } else if (!verifyCreate) {
+        const existing = input ? await workspace.findByAction(input.kind, actionKey, input).catch(() => null) : null;
+        if (!existing || !input || !matchesCreation(existing, input)) return dispatched;
+        after = existing;
+      }
     }
-    return this.journal.save(dispatched, withResult(dispatched, index, { stage: 'applied', after }));
+    const verified = verifyCreate && input ? await this.#verifyPersonalCreate(input, actionKey, account, Boolean(calendarSchedule)) : after;
+    if (verified === 'inactive') return verified;
+    return verified ? this.journal.save(dispatched, withResult(dispatched, index, { stage: 'applied', after: verified })) : dispatched;
   }
 
   async #undo(action: JournalAction, index: number, account: AgentAccount): Promise<AgentReply> {
@@ -758,16 +1876,22 @@ export class BrainAgent {
     const result = action.results[index];
     const mutation = action.mutations[index];
     if (result?.stage === 'undone') return asReply(messages.alreadyUndone);
+    if (mutation?.kind === 'change' && mutation.split) return this.#undoSplit(action, index, mutation.split, account);
     if (!mutation || !result?.after || result.after.undoUnavailable || (result.stage !== 'applied' && result.stage !== 'undoing')) return asReply(messages.undoUnavailable);
     const hasDependents = action.mutations.some((item, position) => item.kind === 'create' && item.peopleFrom?.includes(index)
       && ['applied', 'undoing', 'dispatched'].includes(action.results[position]?.stage ?? ''));
     if (hasDependents) return asReply(messages.undoDependentsFirst);
     if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
     const { after } = result;
-    const current = await account.workspace.get(after.kind, after.id);
+    const seriesInverse = after.series && mutation.kind === 'change' && mutation.before.scheduledAt
+      ? { kind: 'change' as const, before: after, changes: { scheduledAt: mutation.before.scheduledAt } } : null;
+    const current = result.stage === 'undoing' && seriesInverse ? null : await this.#currentTarget(account.workspace, after);
+    const undoKey = `${action.id}:${index}:undo`;
+    const unverifiedUndo = seriesInverse ? messages.seriesUndoUnverified : messages.unverifiedUndo;
     if (result.stage === 'undoing') {
-      const undone = mutation.kind === 'create' ? !current : current && sameEntry(current, { ...mutation.before, lastEditedAt: undefined });
-      if (!undone) return asReply(messages.unverifiedUndo);
+      const undone = seriesInverse ? await this.#reconcileChange(account.workspace, seriesInverse, undoKey)
+        : mutation.kind === 'create' ? !current : current && sameEntry(current, { ...mutation.before, lastEditedAt: undefined });
+      if (!undone) return asReply(unverifiedUndo);
       await this.journal.save(action, withResult(action, index, { stage: 'undone' }));
       return asReply(messages.undone(after.title));
     }
@@ -781,12 +1905,13 @@ export class BrainAgent {
         await account.workspace.archive(current);
       } else {
         const { before, changes } = mutation;
-        await account.workspace.update(current, {
+        const restored = await account.workspace.update(current, {
           ...(changes.title !== undefined ? { title: before.title } : {}),
           ...(changes.body !== undefined ? { body: before.body } : {}),
           ...(changes.scheduledAt !== undefined ? { scheduledAt: before.scheduledAt } : {}),
           ...(changes.status !== undefined ? { status: before.status } : {}),
-        });
+        }, seriesInverse ? undoKey : undefined);
+        if (seriesInverse && !matchesSeriesMove(restored, seriesInverse)) return asReply(unverifiedUndo);
       }
     } catch (error) {
       if (error instanceof JobLeaseLostError) throw error;
@@ -797,7 +1922,7 @@ export class BrainAgent {
         if (error.code === 'unavailable') throw error;
         return asReply(error.code === 'conflict' ? messages.undoConflict : messages.undoRejected);
       }
-      return asReply(messages.unverifiedUndo);
+      if (!seriesInverse || !await this.#reconcileChange(account.workspace, seriesInverse, undoKey)) return asReply(unverifiedUndo);
     }
     await this.journal.save(undoing, withResult(undoing, index, { stage: 'undone' }));
     return asReply(messages.undone(after.title));

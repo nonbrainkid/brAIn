@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { Pool } from 'pg';
+import pg from 'pg';
 import type { ChannelEvent } from '../src/channels.js';
 import { ConversationMemory } from '../src/conversation-memory.js';
+import { recentHistoryText } from '../src/planner-context.js';
 
 type Row = {
   owner_key: string;
@@ -81,6 +85,21 @@ test('exchanges are scoped by provider, account, workspace, chat and sender with
   assert.equal(JSON.stringify(row).includes(event.input.kind === 'text' ? event.input.text : 'unexpected'), false);
 });
 
+test('task-list IDs and versions stay inside encrypted private context', async () => {
+  const db = new MemoryDatabase();
+  const store = new ConversationMemory(db.pool(), key);
+  const taskList = [{ id: 'gtask:private-binding:private-list:private-task-id', etag: '"private-version"' }];
+  await store.save(event, '[Requested Google Tasks list]', '[Task list reply]', taskList);
+  const conversation = await store.recent(next);
+  assert.deepEqual(conversation[1]?.taskList, taskList);
+  assert.equal(db.rows[0]?.sealed_exchange.includes('private-task-id'), false);
+  assert.deepEqual(await store.recent({ ...next, senderId: 'another-user' }), []);
+  const formatted = recentHistoryText({ content: { kind: 'text', text: 'Complete the first task' },
+    timezone: 'Asia/Almaty', now: event.receivedAt, conversation });
+  assert.match(formatted ?? '', /\[Task list reply\]/u);
+  assert.doesNotMatch(formatted ?? '', /private-task-id|private-version|taskList/u);
+});
+
 test('replaying an exchange cannot replace its text, reset storage time or extend retention', async () => {
   const db = new MemoryDatabase();
   const store = new ConversationMemory(db.pool(), key);
@@ -140,5 +159,54 @@ test('ciphertext corruption, cross-event replacement and an incorrect encryption
       db.rows[0]!.owner_key = ownDb.rows[0]!.owner_key;
     }
     await assert.rejects(reader.recent(next), /^Error: Conversation memory could not be read\.$/u);
+  }
+});
+
+const nativeUrl = process.env.BRAIN_TEST_DATABASE_URL;
+
+test('forgetting removes exact note links and original capture exchanges across the owner’s workspaces', { skip: !nativeUrl }, async () => {
+  const schema = 'test_note_conversation_' + randomUUID().replaceAll('-', '');
+  const schemaOwner = new pg.Pool({ connectionString: nativeUrl });
+  const pool = new pg.Pool({ connectionString: nativeUrl, options: '-c search_path=' + schema });
+  try {
+    await schemaOwner.query(`CREATE SCHEMA ${schema}`);
+    await pool.query(await readFile('migrations/016_conversation_memory.sql', 'utf8'));
+    const store = new ConversationMemory(pool, key);
+    const note = { id: randomUUID(), receivedAt: event.receivedAt, source: 'Exact text to forget', body: 'Cleaned content ' + 'x'.repeat(2500),
+      transcript: 'Full immutable voice transcript', originalRequest: 'Save this note on a transcription' };
+    const later = new Date(Date.parse(event.receivedAt) + 2_000).toISOString();
+    const unrelatedUserText = 'A nearby statement mentions ' + note.source;
+    await store.save(event, '/note --verbatim ' + note.source, '[Reply delivered]');
+    await store.save({ ...event, eventId: 'capture-voice' }, note.transcript, '[Reply delivered]');
+    await store.save({ ...event, eventId: 'capture-request' }, note.originalRequest, '[Reply delivered]');
+    await store.save({ ...event, eventId: 'bounded-raw-capture' }, note.body, '[Reply delivered]');
+    await store.save({ ...event, eventId: 'bounded-slash-capture' }, '/note --clean ' + note.body, '[Reply delivered]');
+    await store.save({ ...event, eventId: 'same-time-unrelated' }, unrelatedUserText, 'Unrelated response');
+    const workspace = { ...event, accountId: JSON.stringify([event.accountId, 'another-workspace']) };
+    await store.save({ ...workspace, eventId: 'later-note-link', receivedAt: later }, 'Show some recalled content',
+      `Source link\n/note-original ${note.id} 2`);
+    await store.save({ ...workspace, eventId: 'later-repeated-text', receivedAt: later }, note.source, 'User mentioned it independently');
+    await store.save({ ...workspace, eventId: 'similar-link', receivedAt: later }, 'Unrelated item', `/note-show ${note.id}-extra`);
+    const other = { ...event, subjectKey: 'other-user', senderId: 'another-user', chatId: 'another-chat' };
+    await store.save(other, '/note verbatim ' + note.source, `/note-show ${note.id}`);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await store.scrubSavedNote(client, event.subjectKey!, note);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+    assert.deepEqual((await store.recent(next)).map(({ text }) => text), [unrelatedUserText, 'Unrelated response']);
+    const keptInWorkspace = (await store.recent({ ...workspace, eventId: 'fresh' })).map(({ text }) => text);
+    assert.equal(keptInWorkspace.length, 4);
+    assert.ok(keptInWorkspace.includes(note.source));
+    assert.ok(keptInWorkspace.includes(`/note-show ${note.id}-extra`));
+    assert.deepEqual((await store.recent({ ...other, eventId: 'fresh-for-other' })).map(({ text }) => text),
+      ['/note verbatim ' + note.source, `/note-show ${note.id}`]);
+  } finally {
+    await pool.end();
+    try { await schemaOwner.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+    finally { await schemaOwner.end(); }
   }
 });

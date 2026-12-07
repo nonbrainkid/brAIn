@@ -18,7 +18,7 @@ test('uses the user’s local day and displays only scheduled meetings in the mo
   ] });
   assert.deepEqual(reminders, [{
     kind: 'briefing', occurrence: '2026-11-20', expiresAt: Date.parse('2026-11-20T03:30:00Z'),
-    message: 'Good morning. Today’s meetings\n15:00 · Call with Asan',
+    message: 'Good morning! Here are today’s meetings:\n15:00 · Call with Asan',
   }]);
 });
 
@@ -27,13 +27,15 @@ test('localizes briefings and meeting reminders while keeping local times and ti
   const russian = computeReminders({ ...settings, language: 'ru', now: morning, entries: [
     { ...meeting, title: '\n', scheduledAt: '2026-11-20' }, meeting,
   ] });
-  assert.equal(russian[0]?.message, 'Доброе утро. Встречи на сегодня\n15:00 · Call with Asan\nВесь день · Встреча без названия');
+  assert.equal(russian[0]?.message, 'Доброе утро! Вот ваши встречи на сегодня:\n15:00 · Call with Asan\nВесь день · Встреча без названия');
 
   const kazakh = computeReminders({ ...settings, language: 'kk', now: morning, entries: [] });
-  assert.equal(kazakh[0]?.message, 'Қайырлы таң. Бүгін жоспарланған кездесу жоқ.');
+  assert.equal(kazakh[0]?.message, 'Қайырлы таң! Бүгін жоспарланған кездесу жоқ.');
 
   const due = computeReminders({ ...settings, language: 'kk', now: new Date('2026-11-20T09:45:05Z'), entries: [meeting] });
-  assert.equal(due[0]?.message, 'Кездесу уақыты 15:00 · Call with Asan');
+  assert.equal(due[0]?.message, 'Еске саламын: сағат 15:00 — «Call with Asan» кездесуі.');
+  const russianDue = computeReminders({ ...settings, language: 'ru', now: new Date('2026-11-20T09:45:05Z'), entries: [meeting] });
+  assert.equal(russianDue[0]?.message, 'Напоминаю: в 15:00 встреча «Call with Asan».');
 });
 
 test('a repeated local clock time uses the first occurrence after fall-back', () => {
@@ -58,7 +60,7 @@ test('meeting reminders are early, bounded, normalized by instant, and never sen
   assert.deepEqual(computeReminders({ ...options, now: new Date('2026-11-20T09:44:59Z') }), []);
   const output = computeReminders({ ...options, now: new Date('2026-11-20T09:47:00Z') });
   assert.equal(output.length, 1);
-  assert.equal(output[0]?.message, 'Meeting at 15:00 · Call with Asan');
+  assert.equal(output[0]?.message, 'Reminder: “Call with Asan” starts at 15:00.');
   assert.equal(output[0]?.expiresAt, Date.parse('2026-11-20T09:50:00Z'));
   assert.deepEqual(computeReminders({ ...options, now: new Date('2026-11-20T09:50:00Z') }), []);
   assert.deepEqual(computeReminders({ ...options, reminderMinutes: 1, now: new Date('2026-11-20T10:00:00Z') }), []);
@@ -111,7 +113,7 @@ test('concurrent passes send only once and keep new meeting times independently 
   await Promise.all([runReminders(options), runReminders(options)]);
   const rescheduled = { ...meeting, scheduledAt: '2026-11-20T16:00:00+05:00' };
   await runReminders({ ...options, workspace: workspaceWith(rescheduled, [rescheduled]), now: new Date('2026-11-20T10:45:05Z') });
-  assert.deepEqual(messages, ['Meeting at 15:00 · Call with Asan', 'Meeting at 16:00 · Call with Asan']);
+  assert.deepEqual(messages, ['Reminder: “Call with Asan” starts at 15:00.', 'Reminder: “Call with Asan” starts at 16:00.']);
   assert.deepEqual([...store.records.values()].map(({ state }) => state), ['sent', 'sent']);
 });
 

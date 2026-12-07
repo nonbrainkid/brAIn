@@ -1,0 +1,73 @@
+x-app: &app
+  image: brain-pilot:local
+  build: .
+  init: true
+  env_file:
+    - ${STAGING_ENV_FILE:?Set STAGING_ENV_FILE to a dedicated pilot environment file}
+  logging:
+    driver: local
+
+x-app-service: &app-service
+  <<: *app
+  restart: unless-stopped
+  stop_grace_period: 60s
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: brain
+      POSTGRES_USER: brain
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the pilot environment file}
+    volumes:
+      - pilot_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, brain, -d, brain]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+    logging:
+      driver: local
+
+  migrate:
+    <<: *app
+    command: [node, dist/src/migrate.js]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  http:
+    <<: *app-service
+    command: [node, dist/src/http.js]
+    environment:
+      HTTP_HOST: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:${PILOT_HTTP_PORT:-3300}:3000"
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/healthz').then(response => { if (!response.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  poller:
+    <<: *app-service
+    profiles: [telegram]
+    command: [node, dist/src/telegram-poll.js]
+
+  worker:
+    <<: *app-service
+    profiles: [telegram]
+    command: [node, dist/src/worker.js]
+
+  reminders:
+    <<: *app-service
+    profiles: [telegram]
+    command: [node, dist/src/telegram-reminders.js]
+
+volumes:
+  pilot_postgres:

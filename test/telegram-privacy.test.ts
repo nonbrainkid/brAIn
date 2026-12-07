@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, hkdfSync, randomUUID } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
@@ -7,7 +7,7 @@ import type { ChannelEvent } from '../src/channels.js';
 import { Inbox } from '../src/inbox.js';
 import { ConversationMemory } from '../src/conversation-memory.js';
 import { SecondBrain } from '../src/second-brain.js';
-import { privacySubject, TelegramPrivacy } from '../src/telegram-privacy.js';
+import { privacySubject, purgeTelegramSubject, telegramErasureRestoreKeysSchema, TelegramPrivacy } from '../src/telegram-privacy.js';
 
 const key = Buffer.alloc(32, 23);
 const sender = { accountId: 'test-bot', senderId: '121' };
@@ -33,7 +33,7 @@ test('creates fresh nonstored erasure codes for direct private requests scoped t
   assert.match(first.data, /^erase:[A-Za-z0-9_-]{22}$/);
   assert.notEqual(second.data, first.data);
   assert.notEqual(separate.data, second.data);
-  assert.match(first.text, /notes and saved Google and Notion access/);
+  assert.match(first.text, /notes and saved Google, Notion and GitHub access/);
   assert.equal(attempts[0]?.[0], privacySubject(key, 'telegram', sender.accountId, sender.senderId));
   assert.equal(attempts[0]?.[0], attempts[1]?.[0]);
   assert.notEqual(attempts[0]?.[1], attempts[1]?.[1]);
@@ -82,6 +82,8 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await notes.create(subject, 'privacy-seed', {
     title: 'Private note', source: 'Um, private thought.', body: 'Private thought.', mode: 'clean', format: 'text',
   });
+  await pool.query('INSERT INTO second_brain_github_grants (subject_key, binding_key, generation) VALUES ($1,$2,$3)',
+    [subject, 'a'.repeat(64), randomUUID()]);
   await pool.query('INSERT INTO telegram_profiles (owner_key, settings) VALUES ($1,$2)', [profile, { timezone: 'Asia/Almaty' }]);
   await pool.query('INSERT INTO notion_actions (id,owner_key,source_key,encrypted_action,subject_key) VALUES ($1,$2,$2,$3,$4)',
     [randomUUID(), actionOwner, synthetic, subject]);
@@ -94,6 +96,18 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await pool.query(`INSERT INTO model_request_limits (owner_key,minute_bucket,attempts) VALUES ($1,statement_timestamp(),1)`, [usage]);
   await pool.query(`INSERT INTO reminder_deliveries (delivery_key,kind,state,attempts,updated_at,expires_at,subject_key)
     VALUES ($1,'briefing','sent',1,statement_timestamp(),statement_timestamp(),$1)`, [subject]);
+  await pool.query(`INSERT INTO one_off_reminders (subject_key,id,event_key,sealed_reminder,scheduled_at,next_attempt_at)
+    VALUES ($1,$2,$3,$4,statement_timestamp(),statement_timestamp())`, [subject, randomUUID(), 'fixture', synthetic]);
+  await pool.query(`INSERT INTO meeting_coordination (id,owner_subject_key,source_key,token_hash,sealed_payload,expires_at)
+    VALUES ($1,$2,$3,$4,$5,statement_timestamp()+interval '1 day')`, [randomUUID(), subject, randomBytes(32), randomBytes(32), synthetic]);
+  const brief = randomUUID();
+  await pool.query(`INSERT INTO event_sourcing_briefs (id,owner_subject_key,source_key,sealed_payload,expires_at)
+    VALUES ($1,$2,$3,$4,statement_timestamp()+interval '1 day')`, [brief, subject, randomBytes(32), synthetic]);
+  await pool.query(`INSERT INTO event_supplier_contacts (id,brief_id,owner_subject_key,source_key,token_key,sealed_payload,expires_at)
+    VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp()+interval '1 day')`, [randomUUID(), brief, subject, randomBytes(32), randomBytes(32), synthetic]);
+  await pool.query(`INSERT INTO event_bookings (id,brief_id,owner_subject_key,recipient_subject_key,sealed_payload,expires_at,retained_until)
+    VALUES ($1,$2,$3,$4,$5,statement_timestamp()+interval '1 day',statement_timestamp()+interval '2 days')`,
+    [randomUUID(), brief, subject, randomBytes(32).toString('hex'), synthetic]);
 }
 
 const nativeUrl = process.env.BRAIN_TEST_DATABASE_URL;
@@ -111,6 +125,23 @@ if (nativeUrl) {
       await seed(pool, sender);
       await seed(pool, other);
       await seed(pool, separateBot);
+      await pool.query(`INSERT INTO meeting_coordination
+        (id,owner_subject_key,source_key,token_hash,sealed_payload,expires_at,state,participant_subject_key,selected_slot)
+        VALUES ($1,$2,$3,$4,$5,statement_timestamp()+interval '1 day','answered',$6,0)`,
+      [randomUUID(), privacySubject(key, 'telegram', other.accountId, other.senderId), randomBytes(32), randomBytes(32),
+        Buffer.from('synthetic shared proposal'), privacySubject(key, 'telegram', sender.accountId, sender.senderId)]);
+      const { rows: [otherBrief] } = await pool.query('SELECT id, owner_subject_key FROM event_sourcing_briefs WHERE owner_subject_key = $1',
+        [privacySubject(key, 'telegram', other.accountId, other.senderId)]);
+      await pool.query(`INSERT INTO event_supplier_contacts
+        (id,brief_id,owner_subject_key,recipient_subject_key,source_key,token_key,sealed_payload,expires_at,state)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,statement_timestamp()+interval '1 day','bound')`,
+      [randomUUID(), otherBrief.id, otherBrief.owner_subject_key, privacySubject(key, 'telegram', sender.accountId, sender.senderId),
+        randomBytes(32), randomBytes(32), Buffer.from('synthetic shared supplier contact')]);
+      // Keep the other owner's earlier, closed booking and reserve the active slot for the shared fixture.
+      await pool.query("UPDATE event_bookings SET state = 'declined' WHERE brief_id = $1", [otherBrief.id]);
+      await pool.query(`INSERT INTO event_bookings (id,brief_id,owner_subject_key,recipient_subject_key,state,sealed_payload,expires_at,retained_until)
+        VALUES ($1,$2,$3,$4,'confirmed',$5,statement_timestamp()+interval '1 day',statement_timestamp()+interval '2 days')`,
+      [randomUUID(), otherBrief.id, otherBrief.owner_subject_key, privacySubject(key, 'telegram', sender.accountId, sender.senderId), Buffer.from('synthetic shared booking')]);
       const privacy = new TelegramPrivacy(pool, key);
       const inbox = new Inbox(pool, key);
       await inbox.enqueue(event());
@@ -150,20 +181,77 @@ if (nativeUrl) {
       }
       const keptNoteSubjects = [other, separateBot]
         .map(({ accountId, senderId }) => privacySubject(key, 'telegram', accountId, senderId)).sort();
-      for (const table of ['second_brain_notes', 'second_brain_preferences']) {
+      for (const table of ['second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants', 'one_off_reminders']) {
         const rows = (await pool.query(`SELECT subject_key FROM ${table} ORDER BY subject_key`)).rows;
         assert.deepEqual(rows.map(({ subject_key }) => subject_key), keptNoteSubjects, table);
       }
+      assert.deepEqual((await pool.query('SELECT owner_subject_key FROM meeting_coordination ORDER BY owner_subject_key')).rows
+        .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects);
+      assert.deepEqual((await pool.query('SELECT owner_subject_key FROM event_sourcing_briefs ORDER BY owner_subject_key')).rows
+        .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects);
+      assert.deepEqual((await pool.query('SELECT owner_subject_key FROM event_supplier_contacts ORDER BY owner_subject_key')).rows
+        .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects);
+      assert.deepEqual((await pool.query('SELECT owner_subject_key FROM event_bookings ORDER BY owner_subject_key')).rows
+        .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects);
       assert.equal((await pool.query('SELECT * FROM telegram_erasure_confirmations')).rowCount, 0);
       assert.deepEqual((await pool.query('SELECT subject_key FROM telegram_erased_subjects')).rows,
         [{ subject_key: privacySubject(key, 'telegram', sender.accountId, sender.senderId) }]);
       assert.ok((await privacy.erasedAt(sender)) instanceof Date);
+
+      const { accountId, senderId } = sender;
+      const subject = privacySubject(key, 'telegram', accountId, senderId);
+      const principal = ['telegram', accountId, senderId];
+      const chatPrincipal = [...principal, senderId];
+      const receipt = (await pool.query('SELECT restore_keys FROM telegram_erased_subjects WHERE subject_key = $1', [subject])).rows[0];
+      const keys = telegramErasureRestoreKeysSchema.parse(receipt.restore_keys);
+      assert.deepEqual(keys, {
+        queueIdentity: lookup('brAIn inbox identity v1', principal),
+        googleOwner: lookup('brAIn Google OAuth indexing v1', principal),
+        notionOwner: lookup('brAIn Notion OAuth indexing v1', principal),
+        profileOwner: lookup('brAIn profile owner v1', [accountId, senderId]),
+        usageOwner: lookup('brAIn usage owner v1', principal),
+        legacyActionOwner: lookup('brAIn action owner v1', chatPrincipal),
+        legacyClarificationOwner: lookup('brAIn clarification owner v1', chatPrincipal),
+        legacyConversationOwner: lookup('brAIn conversation identity v1', chatPrincipal),
+      });
+      assert.equal(telegramErasureRestoreKeysSchema.safeParse({ ...keys, senderId }).success, false);
 
       await inbox.complete(job.id, job.leaseId);
       await privacy.begin(event());
       await pool.query("UPDATE telegram_erasure_confirmations SET expires_at = statement_timestamp() - interval '1 second'");
       await privacy.purge();
       assert.equal((await pool.query('SELECT * FROM telegram_erasure_confirmations')).rowCount, 0);
+
+      // Model rows restored from before erasure, including older history without a subject mapping.
+      await seed(pool, sender);
+      const encrypted = Buffer.from('restored ciphertext fixture');
+      await pool.query('INSERT INTO notion_actions (id,owner_key,source_key,encrypted_action) VALUES ($1,$2,$2,$3)',
+        [randomUUID(), keys.legacyActionOwner, encrypted]);
+      await pool.query(`INSERT INTO pending_clarifications (owner_key,request_key,payload,expires_at)
+        VALUES ($1,$1,$2,statement_timestamp()+interval '3 minutes')`, [keys.legacyClarificationOwner, encrypted]);
+      await new ConversationMemory(pool, key).save(event(sender, '6'), 'Older private exchange', 'Older fixture answer');
+      await inbox.enqueue(event(sender, '7', { kind: 'text', text: 'Synthetic restored request' }));
+      await pool.query("INSERT INTO subscription_access (subject_key,provider,account_id,active,sealed_sender) VALUES ($1,'telegram',$2,true,$3)",
+        [subject, accountId, encrypted]);
+      await privacy.begin(event());
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await purgeTelegramSubject(client, subject, keys);
+        await purgeTelegramSubject(client, subject, keys);
+        await client.query('COMMIT');
+      } finally {
+        client.release();
+      }
+      for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'telegram_profiles',
+        'notion_connections', 'notion_connection_resources', 'notion_oauth_links', 'google_connections', 'google_oauth_links', 'google_creates',
+        'reminder_deliveries', 'one_off_reminders', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants']) {
+        assert.equal((await pool.query(`SELECT 1 FROM ${table}`)).rowCount, 2, table);
+      }
+      assert.deepEqual((await pool.query('SELECT event_id FROM ingress_inbox ORDER BY event_id')).rows.map(({ event_id }) => event_id), ['4', '5']);
+      assert.equal((await pool.query('SELECT 1 FROM telegram_erasure_confirmations')).rowCount, 0);
+      assert.deepEqual((await pool.query('SELECT active, sealed_sender FROM subscription_access WHERE subject_key = $1', [subject])).rows,
+        [{ active: true, sealed_sender: null }]);
     } finally {
       await pool.end();
       await schemaOwner.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

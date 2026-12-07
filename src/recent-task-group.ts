@@ -33,17 +33,17 @@ const wholeDay = exact([
   `(?:\\d{4} (?:жылғы|жылдың) )?${dateNumber}(?: of)? ${monthWord}${dateYear}`,
 ].join('|'));
 const weekdays = [
-  ['sunday', 'воскресенье', 'жексенбі', 'жексенбіге'],
-  ['monday', 'понедельник', 'дүйсенбі', 'дүйсенбіге'],
-  ['tuesday', 'вторник', 'сейсенбі', 'сейсенбіге'],
-  ['wednesday', 'среда', 'среду', 'сәрсенбі', 'сәрсенбіге'],
-  ['thursday', 'четверг', 'бейсенбі', 'бейсенбіге'],
-  ['friday', 'пятница', 'пятницу', 'жұма', 'жұмаға'],
-  ['saturday', 'суббота', 'субботу', 'сенбі', 'сенбіге'],
+  ['sunday', 'воскресенье', 'воскресенью', 'жексенбі', 'жексенбіге'],
+  ['monday', 'понедельник', 'понедельнику', 'дүйсенбі', 'дүйсенбіге'],
+  ['tuesday', 'вторник', 'вторнику', 'сейсенбі', 'сейсенбіге'],
+  ['wednesday', 'среда', 'среду', 'среде', 'сәрсенбі', 'сәрсенбіге'],
+  ['thursday', 'четверг', 'четвергу', 'бейсенбі', 'бейсенбіге'],
+  ['friday', 'пятница', 'пятницу', 'пятнице', 'жұма', 'жұмаға'],
+  ['saturday', 'суббота', 'субботу', 'субботе', 'сенбі', 'сенбіге'],
 ];
 const weekdayIndexes = new Map(weekdays.flatMap((names, index) => names.map((name) => [name, index] as const)));
 const recentWindow = 10 * 60_000;
-const taskIdentity = /^gtask:([A-Za-z0-9_-]+):([A-Za-z0-9_.@=+~-]+)$/u;
+const taskIdentity = /^gtask:([A-Za-z0-9_-]+):(?:[A-Za-z0-9_.@=+~-]+:)?[A-Za-z0-9_.@=+~-]+$/u;
 
 export function taskGroupDay(text: string | undefined, receivedAt: string, timezone: string): string | null {
   if (!text) return null;

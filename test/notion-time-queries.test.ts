@@ -63,6 +63,8 @@ function minuteProvider(rows: Fixture[]) {
     }
     const textFilter = filter.title ?? filter.rich_text;
     const value = (property?.title ?? property?.rich_text ?? []).map((part: { plain_text: string }) => part.plain_text).join('').toLowerCase();
+    if (textFilter?.is_empty) return value.length === 0;
+    if (textFilter?.does_not_contain !== undefined) return !value.includes(String(textFilter.does_not_contain).toLowerCase());
     return textFilter?.equals !== undefined ? value === String(textFilter.equals).toLowerCase()
       : textFilter?.contains !== undefined && value.includes(String(textFilter.contains).toLowerCase());
   };
@@ -104,7 +106,7 @@ test('one-minute scheduler discovery finds the real-shaped meeting before its st
   await runReminders({ pool, workspace: new NotionApi(config, provider.request), timezone: 'Asia/Almaty', identity: 'fixture',
     reminderMinutes: 1, briefingTime: null, now: new Date('2026-11-17T20:23:30Z'),
     send: async (message) => { messages.push(message); } });
-  assert.deepEqual(messages, ['Meeting at 01:24 · Forecast with Asan']);
+  assert.deepEqual(messages, ['Reminder: “Forecast with Asan” starts at 01:24.']);
   assert.equal(statements.length, 2);
   assert.deepEqual(provider.calls[0]?.filter.and.slice(0, 2), [
     { property: 'When', date: { on_or_after: '2026-11-17T20:23:00.000Z' } },

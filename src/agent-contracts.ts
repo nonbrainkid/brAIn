@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { NoteDraft } from './second-brain.js';
+import type { GoogleSeriesSplits } from './google-api.js';
 
 export type NotionErrorCode = 'rejected' | 'unknown' | 'conflict' | 'unavailable';
 
@@ -20,13 +21,19 @@ const date = z.iso.datetime({ offset: true });
 const targetId = z.string().trim().min(1).max(100);
 export const memorySearchSchema = z.strictObject({
   query: z.string().trim().max(180),
+  alternateQueries: z.array(z.string().trim().min(1).max(100)).max(3).optional(),
   kinds: z.array(recordKind).min(1).max(4).optional(),
   personId: z.string().uuid().optional(),
   start: date.optional(),
   end: date.optional(),
 });
 export type MemorySearch = z.infer<typeof memorySearchSchema>;
-export interface ConversationTurn { role: 'user' | 'assistant'; text: string; receivedAt: string }
+export interface ConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+  receivedAt: string;
+  taskList?: import('./google-task-context.js').TaskListContext;
+}
 const timeQuote = z.string().min(1).max(220);
 export const meetingTimeEvidenceSchema = z.discriminatedUnion('source', [
   z.strictObject({ source: z.literal('current'), quote: timeQuote }),
@@ -98,7 +105,10 @@ export type EntryInput = Omit<ProposedEntry, 'personNames' | 'timeEvidence'> & {
   peopleIds?: string[];
   destination?: string;
   durationMinutes?: number;
+  privateEvent?: true;
+  calendarSchedule?: true;
   noteDraft?: NoteDraft;
+  noteCaptureSourceKey?: string;
   noteRewritePending?: boolean;
 };
 export type DataSourceIds = Record<Exclude<RecordKind, 'person'>, string> & { person?: string };
@@ -106,18 +116,23 @@ export type Query = z.infer<typeof query>;
 export type Plan = z.infer<typeof plan>;
 
 export interface Entry extends EntryInput {
+  originalExcerpt?: string;
   id: string;
   status: 'open' | 'done' | 'cancelled';
   url?: string;
   lastEditedAt?: string;
   protectedTextFields?: Array<'title' | 'body'>;
   storageLabel?: 'Google Calendar' | 'Google Tasks' | 'brAIn';
+  taskListTitle?: string;
   undoUnavailable?: boolean;
   noteSyncPending?: boolean;
   recurring?: { seriesId: string; originalStart: string };
+  series?: { timeZone: string; recurrence: string[]; durationMillis: number };
 }
 
 export type EntryChanges = Partial<Pick<Entry, 'title' | 'body' | 'scheduledAt' | 'status'>>;
+export type MeetingTimeChange = { input: EntryInput; coScheduled?: readonly Entry[] } | { before: Entry; scheduledAt: string };
+export type MeetingTimeCheck = 'available' | 'busy' | 'unavailable' | 'conflict' | 'unlinked';
 
 export interface PlannerInput {
   content: PlannerContent;
@@ -153,18 +168,35 @@ export interface Planner {
 }
 
 export interface Workspace {
+  checkMeetingTime?(change: MeetingTimeChange): Promise<MeetingTimeCheck>;
   searchMemory?(search: MemorySearch): Promise<Entry[]>;
   findByTitle(kind: RecordKind, title: string): Promise<Entry[]>;
   findUpcomingMeetingsByPerson?(title: string, personName: string, after: string): Promise<Entry[]>;
   findByAction(kind: RecordKind, actionId: string, input?: EntryInput): Promise<Entry | null>;
+  verifyNoteWorkCreate?(input: EntryInput, operationId: string): Promise<Entry | null>;
+  verifyCalendarScheduleCreate?(input: EntryInput, operationId: string): Promise<Entry | null>;
   findExact?(kind: RecordKind, title: string, source: string): Promise<Entry[]>;
   findOccurrence?(title: string, localDay: string): Promise<Entry[]>;
+  readonly recurringOccurrenceCancellation?: {
+    find(title: string, localDay: string, lastDay?: string): Promise<Entry[]>;
+    inspect(before: Entry): Promise<'eligible' | 'cancelled' | 'unavailable'>;
+    reviewVersion?(before: Entry, approvedFingerprint?: string): Promise<{ etag: string; fingerprint: string } | null>;
+    cancel(before: Entry): Promise<void>;
+  };
+  findGoogleMeetingsForCancellation?(search: { title: string; excludeWeekly: boolean; firstDay: string; lastDay: string }):
+    Promise<{ entries: Entry[]; blocked: Entry[] }>;
+  findRecurringSeries?(title: string): Promise<Entry[]>;
+  readonly seriesSplits?: GoogleSeriesSplits;
+  findRecurringSeriesMove?(entry: Entry, start: string, operationId: string): Promise<Entry | null>;
   findTaskReference?(reference: string): Promise<Entry[]>;
+  findGoogleTaskTargets?(reference: string, mode: 'exact' | 'reference', includeCompleted?: boolean,
+    expand?: import('./task-reference.js').ExpandTaskQuery): Promise<Entry[]>;
+  findLegacyTaskTargets?(title: string): Promise<Entry[]>;
   findExactTasks?(titles: readonly string[]): Promise<Entry[]>;
   normalizeScheduledAt?(entry: Entry, scheduledAt: string): string;
   create(input: EntryInput, actionId: string): Promise<Entry>;
   get(kind: RecordKind, id: string): Promise<Entry | null>;
-  update(entry: Entry, changes: EntryChanges): Promise<Entry>;
+  update(entry: Entry, changes: EntryChanges, operationId?: string): Promise<Entry>;
   archive(entry: Entry): Promise<void>;
   query(query: Query): Promise<Entry[]>;
 }

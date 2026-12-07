@@ -43,6 +43,19 @@ test('WhatsApp renders and round-trips exact confirmation, decline, and undo com
   assert.equal(renderWhatsAppReply({ text: 'There are no matching meetings.' }), 'There are no matching meetings.');
 });
 
+test('WhatsApp keeps a saved note reachable by turning its Telegram buttons back into note commands', () => {
+  const text = renderWhatsAppReply({ text: 'Saved your note “Expo plan”.', buttons: [
+    { text: 'Open note', data: `n:s:${token}` },
+    { text: 'Original', data: `n:o:${token}` },
+    { text: 'Undo', data: `u:${token}:0` },
+    { text: 'Ignore', data: `n:w:${token}` },
+  ] });
+  assert.equal(text, [
+    'Saved your note “Expo plan”.', '', 'Send one of these commands:',
+    `Open note: /note-show ${token}`, `Original: /note-original ${token}`, `Undo: /undo ${token}:0`,
+  ].join('\n'));
+});
+
 test('WhatsApp ignores approval-shaped text from other routes, quoted messages and invalid commands', () => {
   const confirm = message(`/confirm ${token}`);
   const others: ChannelEvent[] = [

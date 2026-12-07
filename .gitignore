@@ -5,3 +5,7 @@
 /.env.*
 !/.env.example
 /.runtime/
+
+# сгенерированные рендеры баннера: пересоздаются render.py
+/outputs/expo/banner/out/
+/outputs/expo/banner/.build/

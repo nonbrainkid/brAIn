@@ -85,7 +85,7 @@ test('the normal BrainAgent undo verifies current state and repeats never undo a
   assert.ok(resolved && 'event' in resolved);
   const reply = await brain.respond(resolved.event, { workspace, timezone: 'Asia/Almaty', isActive: async () => true },
     async () => assert.fail('Short Undo never downloads media'));
-  assert.match(reply.text, /^Undone · Разбор проекта$/u);
+  assert.match(reply.text, /^Undid the change to “Разбор проекта”\.$/u);
   assert.equal(current.scheduledAt, before.scheduledAt);
   assert.equal(writes, 1);
   assert.equal(lookups, 1);

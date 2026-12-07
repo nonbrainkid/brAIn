@@ -88,17 +88,20 @@ export function connectedPlannerResponseSchema(input: Pick<PlannerInput, 'compou
 
 const memorySearchResponseSchema = objectSchema({ kind: choices('memory-search'), search: objectSchema({
   query: { ...text, maxLength: 180, description: 'Semantic identifying words, a useful name prefix or spelling variant, or empty for a filtered date/kind lookup.' },
+  alternateQueries: { type: 'array', items: { ...text, minLength: 1, maxLength: 100 }, maxItems: 3,
+    description: 'Optional translations or equivalent subject phrases for a non-empty saved note query.' },
   kinds: { type: 'array', items: recordKind, minItems: 1, maxItems: 4 },
   personId: { ...text, description: 'UUID of a person already returned by read-only memory search.' },
   start: timestamp,
   end: timestamp,
-}, ['kinds', 'personId', 'start', 'end']) });
+}, ['alternateQueries', 'kinds', 'personId', 'start', 'end']) });
 
 const memoryRead = z.strictObject({ kind: z.literal('memory-search'), search: memorySearchSchema });
 const memoryEntry = z.object({
   id: z.string().min(1).max(100), kind: z.enum(['meeting', 'task', 'note', 'person']),
   title: z.string().min(1).max(180), scheduledAt: z.union([z.iso.datetime({ offset: true }), z.iso.date()]).nullable(),
   body: z.string().max(1500).nullable(), status: z.enum(['open', 'done', 'cancelled']),
+  originalExcerpt: z.string().min(1).max(500).optional(),
   aliases: z.array(z.string().min(1).max(180)).max(5).optional(),
   peopleIds: z.array(z.string().min(1).max(100)).max(20).optional(),
 });

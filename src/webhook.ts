@@ -7,6 +7,7 @@ import { parseTelegramUpdate, validTelegramSecret } from './telegram.js';
 interface TelegramWebhookOptions {
   accountId: string;
   secret?: string;
+  botId?: string;
   enqueue: (event: ChannelEvent) => Promise<void>;
   notion?: {
     complete(state: string, code: string): Promise<NotionConnectionCompletion>;
@@ -88,7 +89,7 @@ export function makeHttp(options: TelegramWebhookOptions) {
       }
     },
   }, async (request, reply) => {
-    const event = parseTelegramUpdate(request.body, options.accountId);
+    const event = parseTelegramUpdate(request.body, options.accountId, options.botId);
     if (event) {
       try {
         await options.enqueue(event);

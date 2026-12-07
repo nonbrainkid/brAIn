@@ -32,13 +32,17 @@ const credentialsSchema = z.object({
   token: bearerToken,
   refreshToken: bearerToken,
   expiresAt: z.number().int().positive(),
+  reconnectRequired: z.literal(true).optional(),
 });
-const handshakeSchema = z.object({ identity: identitySchema, state: z.string().regex(statePattern), verifier: z.string().regex(statePattern) });
+const replaceBindingSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/u).optional();
+const handshakeSchema = z.object({ identity: identitySchema, state: z.string().regex(statePattern),
+  verifier: z.string().regex(statePattern), replaceBinding: replaceBindingSchema });
 const completedSchema = z.object({
   identity: identitySchema,
   confirmationCode: z.string().regex(googleConfirmationPattern),
   codeHash: z.string(),
   credentials: credentialsSchema,
+  replaceBinding: replaceBindingSchema,
 });
 
 export interface GoogleConnectionIdentity {
@@ -47,10 +51,11 @@ export interface GoogleConnectionIdentity {
   senderId: string;
 }
 export type GoogleConnectionStart =
-  | { kind: 'authorize'; url: string }
+  | { kind: 'authorize'; url: string; replacing?: true }
   | { kind: 'exchanging' }
   | { kind: 'awaiting_confirmation'; confirmationCode: string }
-  | { kind: 'connected' };
+  | { kind: 'connected' }
+  | { kind: 'unavailable' };
 export interface GoogleConnectionCompletion {
   kind: 'fresh' | 'resumed';
   identity: GoogleConnectionIdentity;
@@ -76,6 +81,7 @@ interface LinkRow {
 interface ConnectionRow { binding: string; sealed_credentials: Buffer }
 type Credentials = z.infer<typeof credentialsSchema>;
 type IsActive = (identity: GoogleConnectionIdentity) => boolean | Promise<boolean>;
+type ConnectionCheck = { binding: string; status: 'usable' | 'revoked' | 'unavailable' };
 
 function derive(master: Buffer, purpose: 'indexing' | 'sealing'): Buffer {
   return Buffer.from(hkdfSync('sha256', master, '', `brAIn Google OAuth ${purpose} v1`, 32));
@@ -90,11 +96,11 @@ function owner(indexKey: Buffer, identity: GoogleConnectionIdentity): string {
   return hash(indexKey, principal.provider, principal.accountId, principal.senderId);
 }
 
-async function lockOwner(client: PoolClient, ownerKey: string): Promise<void> {
+async function lockOwner(client: Pick<PoolClient, 'query'>, ownerKey: string): Promise<void> {
   await client.query("SELECT pg_advisory_xact_lock(('x' || substr($1::text, 1, 16))::bit(64)::bigint)", [ownerKey]);
 }
 
-async function deleteOwner(client: PoolClient, ownerKey: string): Promise<boolean> {
+export async function deleteGoogleConnectionByOwnerKey(client: Pick<PoolClient, 'query'>, ownerKey: string): Promise<boolean> {
   await lockOwner(client, ownerKey);
   const pending = await client.query('DELETE FROM google_oauth_links WHERE owner_key = $1', [ownerKey]);
   const active = await client.query('DELETE FROM google_connections WHERE owner_key = $1', [ownerKey]);
@@ -102,7 +108,11 @@ async function deleteOwner(client: PoolClient, ownerKey: string): Promise<boolea
 }
 
 export function deleteGoogleConnectionInTransaction(client: PoolClient, key: Buffer, identity: GoogleConnectionIdentity): Promise<boolean> {
-  return deleteOwner(client, owner(derive(key, 'indexing'), identity));
+  return deleteGoogleConnectionByOwnerKey(client, googleConnectionOwnerKey(key, identity));
+}
+
+export function googleConnectionOwnerKey(key: Buffer, identity: GoogleConnectionIdentity): string {
+  return owner(derive(key, 'indexing'), identity);
 }
 
 export function validateGoogleOAuthOptions(options: OAuthOptions): void {
@@ -139,38 +149,57 @@ export class GoogleOnboarding {
     this.#sealingKey = derive(key, 'sealing');
   }
 
-  async begin(identity: GoogleConnectionIdentity): Promise<GoogleConnectionStart> {
+  async begin(identity: GoogleConnectionIdentity, forceReconnect = false): Promise<GoogleConnectionStart> {
     const verified = identitySchema.parse(identity);
     const ownerKey = owner(this.#indexKey, verified);
-    return this.#transaction(async (client) => {
+    const start = (checked?: ConnectionCheck) => this.#transaction<GoogleConnectionStart | { kind: 'check'; binding: string }>(async (client) => {
       await lockOwner(client, ownerKey);
-      const connected = await client.query('SELECT 1 FROM google_connections WHERE owner_key = $1', [ownerKey]);
-      if (connected.rows.length) return { kind: 'connected' };
+      const current = await this.#binding(client, ownerKey);
       const { rows: [pending] } = await client.query<LinkRow>(`
         SELECT *, expires_at > statement_timestamp() AS unexpired
         FROM google_oauth_links WHERE owner_key = $1 FOR UPDATE
       `, [ownerKey]);
       if (pending?.unexpired) {
-        if (pending.stage === 'exchanging') return { kind: 'exchanging' };
         const payload = this.#open(['link', ownerKey, pending.state_hash], pending.sealed_payload);
         if (pending.stage === 'awaiting_chat') {
-          const { confirmationCode } = completedSchema.parse(payload);
-          return { kind: 'awaiting_confirmation', confirmationCode };
+          const { confirmationCode, replaceBinding } = completedSchema.parse(payload);
+          if (replaceBinding === current) return { kind: 'awaiting_confirmation', confirmationCode };
+        } else {
+          const handshake = handshakeSchema.parse(payload);
+          if (handshake.replaceBinding === current) {
+            return pending.stage === 'exchanging' ? { kind: 'exchanging' } : this.#authorize(handshake);
+          }
         }
-        return { kind: 'authorize', url: this.#authorize(handshakeSchema.parse(payload)) };
+      }
+      if (current && !forceReconnect) {
+        if (!checked) return { kind: 'check', binding: current };
+        if (checked.binding !== current || checked.status === 'unavailable') return { kind: 'unavailable' };
+        if (checked.status === 'usable') return { kind: 'connected' };
       }
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
       const stateHash = this.#hash('state', state);
-      const payload = { identity: verified, state, verifier };
+      const payload = { identity: verified, state, verifier, replaceBinding: current };
       await client.query(`
         INSERT INTO google_oauth_links (owner_key, state_hash, stage, sealed_payload, expires_at)
         VALUES ($1, $2, 'awaiting_oauth', $3, statement_timestamp() + interval '10 minutes')
         ON CONFLICT (owner_key) DO UPDATE SET state_hash = EXCLUDED.state_hash, stage = EXCLUDED.stage,
           sealed_payload = EXCLUDED.sealed_payload, confirmation_hash = NULL, expires_at = EXCLUDED.expires_at
       `, [ownerKey, stateHash, this.#seal(['link', ownerKey, stateHash], payload)]);
-      return { kind: 'authorize', url: this.#authorize(payload) };
+      return this.#authorize(payload);
     });
+    const initial = await start();
+    if (initial.kind !== 'check') return initial;
+    let status: ConnectionCheck['status'];
+    try {
+      status = await this.#accessToken(ownerKey, initial.binding) ? 'usable' : 'revoked';
+    } catch (error) {
+      if (!(error instanceof GoogleApiError) || error.status !== 503) throw error;
+      status = 'unavailable';
+    }
+    // Refresh runs outside the owner lock. Only start a replacement for the binding we checked.
+    const result = await start({ binding: initial.binding, status });
+    return result.kind === 'check' ? { kind: 'unavailable' } : result;
   }
 
   async complete(input: { state: string; code: string }, isActive: IsActive): Promise<GoogleConnectionCompletion> {
@@ -200,7 +229,7 @@ export class GoogleOnboarding {
     const ownerKey = link.owner_key;
     const binding = ['link', ownerKey, stateHash];
     try {
-      const { identity, verifier } = handshakeSchema.parse(this.#open(binding, link.sealed_payload));
+      const { identity, verifier, replaceBinding } = handshakeSchema.parse(this.#open(binding, link.sealed_payload));
       if (owner(this.#indexKey, identity) !== ownerKey || !await isActive(identity)) throw new GoogleOAuthError('inactive');
       const token = await this.#exchange({ grant_type: 'authorization_code', code: input.code,
         redirect_uri: this.options.redirectUri, code_verifier: verifier });
@@ -213,7 +242,7 @@ export class GoogleOnboarding {
           expires_at = statement_timestamp() + interval '10 minutes'
         WHERE owner_key = $1 AND state_hash = $2 AND stage = 'exchanging' AND expires_at > statement_timestamp()
       `, [ownerKey, stateHash, this.#hash('confirm', ownerKey, confirmationCode),
-        this.#seal(binding, { identity, codeHash, confirmationCode, credentials })]);
+        this.#seal(binding, { identity, codeHash, confirmationCode, credentials, replaceBinding })]);
       if (saved.rowCount !== 1) throw new GoogleOAuthError('invalid-state');
       return { kind: 'fresh', identity, confirmationCode };
     } catch (error) {
@@ -239,7 +268,12 @@ export class GoogleOnboarding {
           AND expires_at > statement_timestamp() FOR UPDATE
       `, [ownerKey, this.#hash('confirm', ownerKey, code)]);
       if (!link) throw new GoogleOAuthError('invalid-code');
-      const { credentials } = completedSchema.parse(this.#open(['link', ownerKey, link.state_hash], link.sealed_payload));
+      const { credentials, replaceBinding } = completedSchema.parse(this.#open(['link', ownerKey, link.state_hash], link.sealed_payload));
+      if (await this.#binding(client, ownerKey) !== replaceBinding) throw new GoogleOAuthError('invalid-code');
+      if (replaceBinding) {
+        const removed = await client.query('DELETE FROM google_connections WHERE owner_key = $1 AND binding = $2', [ownerKey, replaceBinding]);
+        if (removed.rowCount !== 1) throw new GoogleOAuthError('invalid-code');
+      }
       const binding = randomBytes(16).toString('base64url');
       await client.query(`
         INSERT INTO google_connections (owner_key, binding, sealed_credentials) VALUES ($1, $2, $3)
@@ -250,18 +284,16 @@ export class GoogleOnboarding {
 
   async get(identity: GoogleConnectionIdentity, beforeDispatch?: () => Promise<void>): Promise<GoogleWorkspace | null> {
     const ownerKey = owner(this.#indexKey, identity);
-    const { rows: [row] } = await this.pool.query<Pick<ConnectionRow, 'binding'>>(
-      'SELECT binding FROM google_connections WHERE owner_key = $1', [ownerKey],
-    );
-    if (!row) return null;
+    const binding = await this.#binding(this.pool, ownerKey);
+    if (!binding) return null;
     return new GoogleApi({
-      accessToken: (rejected) => this.#accessToken(ownerKey, row.binding, rejected), binding: row.binding,
-      request: this.request, journal: this.#journal(row.binding), beforeDispatch,
+      accessToken: (rejected) => this.#accessToken(ownerKey, binding, rejected), binding,
+      request: this.request, journal: this.#journal(binding), beforeDispatch,
     });
   }
 
   disconnect(identity: GoogleConnectionIdentity): Promise<boolean> {
-    return this.#transaction((client) => deleteOwner(client, owner(this.#indexKey, identity)));
+    return this.#transaction((client) => deleteGoogleConnectionByOwnerKey(client, owner(this.#indexKey, identity)));
   }
 
   async purge(): Promise<void> {
@@ -269,14 +301,22 @@ export class GoogleOnboarding {
     await this.pool.query('DELETE FROM google_creates WHERE expires_at <= statement_timestamp()');
   }
 
-  #authorize({ state, verifier }: Pick<z.infer<typeof handshakeSchema>, 'state' | 'verifier'>): string {
+  #authorize({ state, verifier, replaceBinding }: Pick<z.infer<typeof handshakeSchema>, 'state' | 'verifier' | 'replaceBinding'>):
+    Extract<GoogleConnectionStart, { kind: 'authorize' }> {
     const url = new URL(authorizeUrl);
     url.search = new URLSearchParams({
       client_id: this.options.clientId, redirect_uri: this.options.redirectUri, response_type: 'code',
       scope: GOOGLE_SCOPES.join(' '), state, access_type: 'offline', prompt: 'consent select_account',
       code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     }).toString();
-    return url.toString();
+    return { kind: 'authorize', url: url.toString(), ...(replaceBinding ? { replacing: true } : {}) };
+  }
+
+  async #binding(db: Pick<PoolClient, 'query'>, ownerKey: string): Promise<string | undefined> {
+    const { rows: [row] } = await db.query<Pick<ConnectionRow, 'binding'>>(
+      'SELECT binding FROM google_connections WHERE owner_key = $1', [ownerKey],
+    );
+    return row?.binding;
   }
 
   #hash(...parts: string[]): string { return hash(this.#indexKey, ...parts); }
@@ -317,11 +357,13 @@ export class GoogleOnboarding {
     const read = (row: ConnectionRow) => credentialsSchema.parse(this.#open(tag, row.sealed_credentials));
     const valid = (credentials: Credentials) => credentials.expiresAt > this.now() + minutes && credentials.token !== rejected;
     const old = read(initial);
+    if (old.reconnectRequired) return null;
     if (valid(old)) return old.token;
     return this.#transaction(async (client) => {
       const { rows: [locked] } = await client.query<ConnectionRow>(`${query} FOR UPDATE`, [ownerKey, binding]);
       if (!locked) return null;
       const current = read(locked);
+      if (current.reconnectRequired) return null;
       if (valid(current)) return current.token;
       try {
         const token = await this.#exchange({ grant_type: 'refresh_token', refresh_token: current.refreshToken });
@@ -333,7 +375,13 @@ export class GoogleOnboarding {
         `, [ownerKey, binding, this.#seal(tag, replacement)]);
         return replacement.token;
       } catch (error) {
-        if (error instanceof GoogleOAuthError && ['revoked', 'scope'].includes(error.reason)) return null;
+        if (error instanceof GoogleOAuthError && (error.reason === 'revoked' || error.reason === 'scope')) {
+          await client.query(`
+            UPDATE google_connections SET sealed_credentials = $3, updated_at = statement_timestamp()
+            WHERE owner_key = $1 AND binding = $2
+          `, [ownerKey, binding, this.#seal(tag, { ...current, reconnectRequired: true })]);
+          return null;
+        }
         throw new GoogleApiError(503);
       }
     });
@@ -349,7 +397,8 @@ export class GoogleOnboarding {
       const value: unknown = await response.json();
       if (!response.ok) {
         const result = z.object({ error: z.string() }).safeParse(value);
-        if (input.grant_type === 'refresh_token' && result.success && result.data.error === 'invalid_grant') {
+        if (input.grant_type === 'refresh_token' && (response.status === 400 || response.status === 401)
+          && result.success && result.data.error === 'invalid_grant') {
           throw new GoogleOAuthError('revoked');
         }
         throw new GoogleOAuthError('provider');

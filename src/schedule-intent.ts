@@ -7,6 +7,46 @@ import { taskGroupDay } from './recent-task-group.js';
 const quoted = /"(?:[^"\\\r\n]|\\[^\r\n])*"|«[^»\r\n]*»|“[^”\r\n]*”|„[^“\r\n]*“|\x60[^\x60\r\n]*\x60|(?<![\p{L}\p{N}])'(?:[^'\r\n]|'(?=[\p{L}\p{N}]))*'(?![\p{L}\p{N}])/gu;
 const withoutQuotes = (text: string) => text.replace(quoted, (match) => '\uFFFD'.repeat(match.length));
 const polite = '(?:(?:please|could you|can you|пожалуйста|можешь|өтінемін)[ ,]+)*';
+const seriesTitle = '(' + quoted.source + ')';
+const seriesTime = '((?:[01]\\d|2[0-3]):[0-5]\\d)';
+const seriesCommands = [
+  new RegExp('^' + polite + '(?:move|reschedule)\\s+(?:(?:the\\s+)?(?:entire|whole)\\s+series|all\\s+occurrences\\s+of)\\s+' + seriesTitle + '\\s+to\\s+' + seriesTime + '[.!]?$', 'iu'),
+  new RegExp('^' + polite + '(?:перенеси|сдвинь|передвинь)\\s+(?:всю\\s+серию|все\\s+повторы)\\s+' + seriesTitle + '\\s+на\\s+' + seriesTime + '[.!]?$', 'iu'),
+  new RegExp('^' + polite + seriesTitle + '\\s+сериясының\\s+барлық\\s+қайталауын\\s+(?:сағат\\s+)?' + seriesTime
+    + '-(?:ға|ге|қа|ке)\\s+(?:ауыстыр|жылжыт)[.!]?$', 'iu'),
+];
+
+export function parseSeriesMove(text: string): { title: string; time: string } | null {
+  if (text.length > 300 || /[\r\n]/u.test(text)) return null;
+  for (const command of seriesCommands) {
+    const match = command.exec(text.trim());
+    if (!match?.[1] || !match[2]) continue;
+    const title = match[1].slice(1, -1).trim();
+    if (title && title.length <= 180) return { title, time: match[2] };
+  }
+  return null;
+}
+
+const seriesDay = '(\\d{4}-\\d{2}-\\d{2})';
+const splitCommands = [
+  new RegExp('^' + polite + '(?:move|reschedule)\\s+(?:this and (?:all )?(?:the )?following|all future)\\s+occurrences\\s+of\\s+'
+    + seriesTitle + '\\s+(?:from|starting)\\s+' + seriesDay + '\\s+to\\s+' + seriesTime + '[.!]?$', 'iu'),
+  new RegExp('^' + polite + '(?:перенеси|сдвинь|передвинь)\\s+(?:этот и (?:все )?следующие|все будущие)\\s+повторы\\s+'
+    + seriesTitle + '\\s+с\\s+' + seriesDay + '\\s+на\\s+' + seriesTime + '[.!]?$', 'iu'),
+  new RegExp('^' + polite + seriesTitle + '\\s+сериясын\\s+' + seriesDay + '\\s+күнінен бастап\\s+(?:сағат\\s+)?'
+    + seriesTime + '-(?:ға|ге|қа|ке)\\s+(?:ауыстыр|жылжыт)[.!]?$', 'iu'),
+];
+
+export function parseSeriesSplit(text: string): { title: string; day: string; time: string } | null {
+  if (text.length > 300 || /[\r\n]/u.test(text)) return null;
+  for (const command of splitCommands) {
+    const match = command.exec(text.trim());
+    if (!match?.[1] || !match[2] || !match[3]) continue;
+    const title = match[1].slice(1, -1).trim();
+    if (title && title.length <= 180) return { title, day: match[2], time: match[3] };
+  }
+  return null;
+}
 const verbs: Record<SingleWritePlan['kind'], string> = {
   create: 'create|add|schedule|make|set up|book|запиши|создай|добавь|поставь|назначь|запланируй|жаса|қос|жаз|жоспарла',
   update: 'move|reschedule|shift|postpone|push back|перенеси|сдвинь|передвинь|отложи|жылжыт|ауыстыр',
@@ -41,7 +81,8 @@ function scheduleClauses(text: string): string[] {
 }
 
 function commandKind(text: string): SingleWritePlan['kind'] | undefined {
-  return operationVerbs.find(([, pattern]) => pattern.test(text))?.[0] as SingleWritePlan['kind'] | undefined;
+  return parseSeriesMove(text) || parseSeriesSplit(text) ? 'update'
+    : operationVerbs.find(([, pattern]) => pattern.test(text))?.[0] as SingleWritePlan['kind'] | undefined;
 }
 
 export function isMixedScheduleRequest(text: string): boolean {
@@ -92,6 +133,8 @@ export function supportsCompound(steps: Extract<Plan, { kind: 'compound' }>['ste
       || (operation.kind !== 'create' && operation.targetId !== undefined)) return false;
     const title = operation.kind === 'create' ? operation.entry.title : operation.title;
     const recordKind = operation.kind === 'create' ? operation.entry.kind : operation.recordKind;
+    const series = parseSeriesMove(clause) ?? parseSeriesSplit(clause);
+    if (series && (recordKind !== 'meeting' || series.title !== title)) return false;
     const exactKind = (operation.kind !== 'create' && explicitMutationRecordKind(clause, operation.kind)) || authoredKind(clause);
     if (exactKind && exactKind !== recordKind) return false;
     if (operation.kind !== 'create') {
@@ -113,7 +156,12 @@ export function supportsCompound(steps: Extract<Plan, { kind: 'compound' }>['ste
 }
 
 export function asksSeriesChange(text: string): boolean {
-  return /(?:\b(?:all|every|future)\s+(?:occurrences?|instances?|repeats?)\b|\b(?:whole|entire)\s+series\b|(?:всю серию|все (?:будущие )?(?:повторы|вхождения)|этот и (?:все )?следующие|барлық қайталаулар))/iu.test(withoutQuotes(text));
+  return asksFutureSeriesChange(text)
+    || /(?:\b(?:all|every)\s+(?:occurrences?|instances?|repeats?)\b|\b(?:whole|entire)\s+series\b|всю серию|все (?:повторы|вхождения)|барлық қайталау)/iu.test(withoutQuotes(text));
+}
+
+export function asksFutureSeriesChange(text: string): boolean {
+  return /(?:\b(?:all )?future\s+(?:occurrences?|instances?|repeats?)\b|\b(?:this|current) and (?:all )?(?:the )?(?:following|future)\b|все будущие (?:повторы|вхождения)|этот и (?:все )?следующие|осы және кейінгі|сериясын\s+\d{4}-\d{2}-\d{2}\s+күнінен бастап)/iu.test(withoutQuotes(text));
 }
 
 function authoredDay(text: string, receivedAt: string, timezone: string): string | null {
@@ -131,10 +179,15 @@ export function occurrenceSourceDay(text: string, receivedAt: string, timezone: 
 
 export function requestedTaskMoveDay(text: string, receivedAt: string, timezone: string) {
   const masked = withoutQuotes(text);
+  const alternative = /(?<![\p{L}\p{N}_])(?:or|или|либо|немесе|әлде)(?![\p{L}\p{N}_])/iu;
+  const firstDestination = /\s(?:to|on|for|на|в|к)\s/iu.exec(masked);
+  if (firstDestination && alternative.test(masked.slice(firstDestination.index))) return { kind: 'ambiguous' as const };
   const destination = [...masked.matchAll(/\s(?:to|на)\s+/giu)].at(-1)
     ?? [...masked.matchAll(/\s(?:on|for|в)\s+/giu)].at(-1);
   if (!destination) return extractTaskDueDay(text, receivedAt, timezone);
-  return extractTaskDueDay('due ' + text.slice(destination.index + destination[0].length), receivedAt, timezone);
+  const value = text.slice(destination.index + destination[0].length).trim().replace(/[.!?]+$/u, '');
+  const day = taskGroupDay(value, receivedAt, timezone);
+  return day ? { kind: 'exact' as const, day } : extractTaskDueDay('due ' + value, receivedAt, timezone);
 }
 
 export type NamedTaskGroup = { titles: string[]; scheduledAt?: string };

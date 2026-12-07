@@ -19,7 +19,7 @@ test('Telegram ingress verifies the secret and awaits durable enqueue before ack
   const received = new Promise<ChannelEvent>((resolve) => { markEnqueued = resolve; });
   const pendingCommit = new Promise<void>((resolve) => { releaseEnqueue = resolve; });
   const app = makeHttp({
-    accountId: 'brain-test', secret: headers['x-telegram-bot-api-secret-token'],
+    accountId: 'brain-test', secret: headers['x-telegram-bot-api-secret-token'], botId: '123',
     enqueue: async (event) => { markEnqueued(event); await pendingCommit; },
   });
   t.after(() => app.close());
@@ -33,7 +33,7 @@ test('Telegram ingress verifies the secret and awaits durable enqueue before ack
   try {
     const event = await received;
     assert.equal(event.accountId, 'brain-test');
-    assert.equal(event.eventId, '314');
+    assert.equal(event.eventId, '123:314');
     assert.equal(acknowledged, false);
   } finally {
     releaseEnqueue();

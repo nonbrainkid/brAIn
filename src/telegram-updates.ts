@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
-import { parseTelegramUpdate, TelegramBotApiError } from './telegram.js';
+import { parseTelegramUpdate, TelegramBotApiError, telegramBotId } from './telegram.js';
 
 const telegramResult = z.object({
   ok: z.boolean(),
@@ -26,6 +26,7 @@ export async function pollTelegramBatch(options: {
   enqueue(event: ChannelEvent): Promise<void>;
   request?: typeof fetch;
 }): Promise<number | undefined> {
+  const botId = telegramBotId(options.token);
   const token = encodeURIComponent(options.token).replace('%3A', ':');
   const timeout = AbortSignal.timeout(31_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -65,7 +66,7 @@ export async function pollTelegramBatch(options: {
 
   let next: number | undefined;
   for (const update of parsed.data.result.sort((left, right) => left.update_id - right.update_id)) {
-    const event = parseTelegramUpdate(update, options.account);
+    const event = parseTelegramUpdate(update, options.account, botId);
     if (event) await options.enqueue(event);
     next = update.update_id + 1;
   }

@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
+import { simpleSeriesRule, splitSeriesRule } from './google-series-rule.js';
 
 const calendar = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const tasks = 'https://tasks.googleapis.com/tasks/v1';
@@ -31,6 +33,7 @@ const rawEvent = z.object({
   description: z.string().optional(),
   start: eventEndpoint.optional(),
   end: eventEndpoint.optional(),
+  endTimeUnspecified: z.boolean().optional(),
   htmlLink: z.string().optional(),
   etag: z.string().optional(),
   organizer: z.object({ self: z.boolean().optional() }).optional(),
@@ -42,10 +45,60 @@ const rawEvent = z.object({
   recurringEventId: z.string().optional(),
   originalStartTime: eventEndpoint.optional(),
   eventType: z.string().optional(),
-  extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).optional(),
+  location: z.string().optional(), colorId: z.string().optional(),
+  visibility: z.string().optional(), transparency: z.string().optional(), reminders: z.unknown().optional(),
+  attachments: z.array(z.unknown()).optional(), conferenceData: z.unknown().optional(), source: z.unknown().optional(),
+  hangoutLink: z.string().optional(),
+  extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional(),
+    shared: z.record(z.string(), z.string()).optional() }).optional(),
+});
+const invitationEmail = z.email().max(254);
+const invitationEtag = z.string().max(1024).regex(/^"[\x21\x23-\x7e]+"$/u);
+const groupInvitationEmails = z.array(invitationEmail).min(1).max(5)
+  .refine((emails) => new Set(emails.map(calendarInviteAddressKey)).size === emails.length);
+const bookingOperationId = z.templateLiteral(['event-booking:', z.uuid()]);
+const calendarOperationRequestId = z.string().min(1).max(512);
+const invitationAttendee = z.object({
+  email: invitationEmail, self: z.boolean().optional(), organizer: z.boolean().optional(), resource: z.boolean().optional(),
+  asyncOperation: z.boolean().optional(), additionalGuests: z.number().int().nonnegative().optional(),
+});
+const rawInvitationEvent = rawEvent.extend({
+  organizer: z.object({ email: invitationEmail.optional(), self: z.boolean().optional() }).optional(),
+  attendees: z.array(invitationAttendee).optional(),
+  guestsCanInviteOthers: z.boolean().optional(), guestsCanModify: z.boolean().optional(),
+  guestsCanSeeOtherGuests: z.boolean().optional(),
+  anyoneCanAddSelf: z.boolean().optional(), privateCopy: z.boolean().optional(), gadget: z.unknown().optional(),
+  eventLabelId: z.string().optional(), focusTimeProperties: z.unknown().optional(),
+  outOfOfficeProperties: z.unknown().optional(), workingLocationProperties: z.unknown().optional(),
+});
+const rawOccurrenceCancellationEvent = rawEvent.extend({
+  attendees: z.array(invitationAttendee.pick({ self: true, resource: true, asyncOperation: true, additionalGuests: true })).optional(),
+});
+const fullOccurrenceEvent = z.custom<Record<string, unknown>>((value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value));
+const rawSeriesListing = rawEvent.pick({ id: true, summary: true, status: true, recurrence: true, recurringEventId: true });
+const busyEndpoint = eventEndpoint.pick({ date: true, dateTime: true });
+const rawBusyEvent = z.object({
+  id: z.string().min(1).max(1024), start: busyEndpoint.optional(), end: busyEndpoint.optional(),
+  etag: z.string().optional(),
+  status: z.enum(['confirmed', 'tentative', 'cancelled']).optional(),
+  transparency: z.enum(['opaque', 'transparent']).optional(),
+  attendees: z.array(z.object({
+    self: z.boolean().optional(), responseStatus: z.enum(['needsAction', 'declined', 'tentative', 'accepted']).optional(),
+  })).optional(),
+  attendeesOmitted: z.boolean().optional(),
+});
+const busyPageSize = 100;
+const rawBusyPage = z.object({
+  accessRole: z.literal('owner'), timeZone: timezone, items: z.array(rawBusyEvent).max(busyPageSize),
+  nextPageToken: z.string().min(1).max(4096).optional(), error: z.never().optional(),
+});
+const rawActiveHoldPage = z.object({
+  accessRole: z.literal('owner'), items: z.array(rawEvent.pick({ id: true })).max(2),
+  nextPageToken: z.string().min(1).max(4096).optional(), error: z.never().optional(),
 });
 const rawTask = z.object({
-  id: z.string(),
+  id: recordId,
   title: z.string().optional(),
   notes: z.string().optional(),
   due: timestamp.optional(),
@@ -59,7 +112,7 @@ const rawFile = z.object({
   id: z.string(), name: z.string(), mimeType: z.string().optional(), trashed: z.boolean().optional(),
   appProperties: z.record(z.string(), z.string()).optional(),
 });
-const rawTaskList = z.object({ id: z.string(), title: z.string() });
+const rawTaskList = z.object({ id: recordId, title: z.string() });
 const docsElement = z.object({ endIndex: z.number().optional(), paragraph: z.object({
   elements: z.array(z.object({ textRun: z.object({ content: z.string() }).optional() })).optional(),
 }).optional() });
@@ -69,12 +122,31 @@ const rawDocument = z.object({
 });
 
 type EventData = z.infer<typeof rawEvent>;
+type InvitationEventData = z.infer<typeof rawInvitationEvent>;
+type ShareableInvitationEvent = InvitationEventData & { etag: string; organizer: { email: string; self: true } };
+type SeriesListing = z.infer<typeof rawSeriesListing>;
 type TaskData = z.infer<typeof rawTask>;
 type DocumentData = z.infer<typeof rawDocument>;
 
 export interface GoogleEventOccurrence {
   seriesId: string;
   originalStart: string;
+}
+
+export interface GoogleOccurrenceCancellationTarget extends GoogleEventOccurrence {
+  id: string;
+  etag: string;
+  start: string;
+}
+
+const occurrenceCancellationTarget = z.strictObject({
+  id: recordId, seriesId: recordId, etag: invitationEtag, start: timestamp, originalStart: timestamp,
+}).refine(({ id, seriesId }) => id !== seriesId);
+
+export interface GoogleOccurrenceCancellations {
+  inspect(target: GoogleOccurrenceCancellationTarget): Promise<'eligible' | 'cancelled' | 'unavailable'>;
+  reviewVersion?(target: GoogleOccurrenceCancellationTarget, approvedFingerprint?: string): Promise<{ etag: string; fingerprint: string } | null>;
+  cancel(target: GoogleOccurrenceCancellationTarget): Promise<void>;
 }
 
 export interface GoogleEvent {
@@ -87,7 +159,112 @@ export interface GoogleEvent {
   url?: string;
   etag?: string;
   status?: 'confirmed' | 'cancelled' | 'tentative';
+  visibility?: string;
   recurring?: GoogleEventOccurrence;
+  recurrence?: string[];
+  standaloneCancellationEligible?: boolean;
+}
+
+export interface GoogleMeetingInvitationTarget {
+  holdId: string;
+  holdOperationId: string;
+  title: string;
+  start: string;
+  end: string;
+  timeZone: string;
+  email: string;
+}
+
+export interface GoogleMeetingInvitations {
+  prepare(target: GoogleMeetingInvitationTarget): Promise<string>;
+  dispatch(target: GoogleMeetingInvitationTarget, expectedEtag: string, operationId: string): Promise<void>;
+  verify(target: GoogleMeetingInvitationTarget, expectedEtag: string, operationId: string): Promise<GoogleEvent | null>;
+}
+
+export interface GoogleGroupMeetingInvitationTarget extends Omit<GoogleMeetingInvitationTarget, 'email'> {
+  emails: string[];
+}
+
+export interface GoogleGroupMeetingInvitations {
+  prepare(target: GoogleGroupMeetingInvitationTarget): Promise<string>;
+  dispatch(target: GoogleGroupMeetingInvitationTarget, expectedEtag: string, operationId: string): Promise<void>;
+  verify(target: GoogleGroupMeetingInvitationTarget, expectedEtag: string, operationId: string): Promise<GoogleEvent | null>;
+}
+
+type MeetingInvitationVersion = {
+  invitedStart: string;
+  invitedEnd: string;
+  invitationEtag: string;
+  invitationId: string;
+};
+
+export type GoogleInvitedMeetingTarget = GoogleMeetingInvitationTarget & MeetingInvitationVersion;
+export type GoogleGroupInvitedMeetingTarget = GoogleGroupMeetingInvitationTarget & MeetingInvitationVersion;
+
+export type GoogleInvitedMeetingChange = { kind: 'move'; start: string; end: string } | { kind: 'cancel' };
+
+export interface GoogleInvitedMeetingChanges {
+  prepare(target: GoogleInvitedMeetingTarget, change: GoogleInvitedMeetingChange): Promise<string>;
+  dispatch(target: GoogleInvitedMeetingTarget, change: GoogleInvitedMeetingChange, etag: string, operationId: string): Promise<void>;
+  verify(target: GoogleInvitedMeetingTarget, change: GoogleInvitedMeetingChange, etag: string, operationId: string): Promise<boolean>;
+}
+
+export interface GoogleGroupInvitedMeetingChanges {
+  prepare(target: GoogleGroupInvitedMeetingTarget, change: GoogleInvitedMeetingChange): Promise<string>;
+  dispatch(target: GoogleGroupInvitedMeetingTarget, change: GoogleInvitedMeetingChange, etag: string, operationId: string): Promise<void>;
+  verify(target: GoogleGroupInvitedMeetingTarget, change: GoogleInvitedMeetingChange, etag: string, operationId: string): Promise<boolean>;
+}
+
+export type GoogleBookingCancellationRead = { state: 'active'; event: GoogleEvent }
+  | { state: 'cancelled' } | { state: 'unavailable' };
+
+export interface GoogleBookingCancellations {
+  read(operationId: string, id: string): Promise<GoogleBookingCancellationRead>;
+  cancel(operationId: string, id: string, etag: string, beforeDelete?: () => Promise<boolean>): Promise<boolean>;
+}
+
+const bookingRescheduleTarget = z.strictObject({
+  operationId: bookingOperationId, id: recordId, etag: invitationEtag, timeZone: timezone, title: briefTitle,
+  fromStart: timestamp, fromEnd: timestamp, toStart: timestamp, toEnd: timestamp,
+});
+export type GoogleBookingRescheduleTarget = z.infer<typeof bookingRescheduleTarget>;
+
+export interface GoogleBookingReschedules {
+  available(target: GoogleBookingRescheduleTarget): Promise<boolean>;
+  move(target: GoogleBookingRescheduleTarget, requestId: string, beforeWrite?: () => Promise<boolean>): Promise<boolean>;
+  verify(target: GoogleBookingRescheduleTarget, requestId: string): Promise<boolean>;
+}
+
+const bookingWriteNotClaimed = Symbol('booking write not claimed');
+
+export interface GoogleRecurringSeries extends GoogleEvent {
+  timeZone: string;
+  recurrence: string[];
+}
+
+export interface GoogleSeriesSplitPlan {
+  binding: string;
+  operationId: string;
+  original: GoogleRecurringSeries;
+  cutoff: string;
+  trimmedRecurrence: string[];
+  future: GoogleRecurringSeries;
+  metadata: ReturnType<typeof splitMetadata>;
+}
+
+export interface GoogleSeriesSplitState {
+  source: 'original' | 'trimmed' | 'restored';
+  sourceEtag: string;
+  future: GoogleRecurringSeries | null;
+}
+
+export interface GoogleSeriesSplits {
+  prepare(title: string, day: string, time: string, operationId: string): Promise<GoogleSeriesSplitPlan | null>;
+  inspect(plan: GoogleSeriesSplitPlan): Promise<GoogleSeriesSplitState>;
+  trim(plan: GoogleSeriesSplitPlan): Promise<void>;
+  create(plan: GoogleSeriesSplitPlan, trimmedEtag: string): Promise<void>;
+  remove(plan: GoogleSeriesSplitPlan, trimmedEtag: string, futureEtag: string): Promise<void>;
+  restore(plan: GoogleSeriesSplitPlan, trimmedEtag: string): Promise<void>;
 }
 export interface GoogleTask {
   id: string;
@@ -102,24 +279,69 @@ export interface GoogleTask {
 export interface GoogleTaskList { id: string; title: string }
 export interface GoogleNote { id: string; title: string; body?: string; url: string; revision?: string }
 
-export interface GoogleEventInput { title: string; start: string; end: string; timeZone?: string; description?: string }
-export type GoogleEventPatch = Partial<GoogleEventInput> & { status?: 'confirmed' | 'cancelled' };
+export interface GoogleEventInput {
+  title: string; start: string; end: string; timeZone?: string; description?: string;
+  visibility?: 'private'; disableReminders?: true;
+}
+export type GoogleEventPatch = Partial<Omit<GoogleEventInput, 'visibility' | 'disableReminders'>> & { status?: 'confirmed' | 'cancelled' };
+interface GoogleEventProofOptions { requirePrivateUninvited?: true; requireRemindersDisabled?: true }
 export interface GoogleTaskInput { title: string; notes?: string | null; due?: string | null }
 export interface GoogleNoteInput { title: string; body: string }
+export interface GoogleBusyInterval { start: string; end: string }
+export interface GoogleBusyExclusion { id: string; etag: string }
+type GoogleBusyExclusions = GoogleBusyExclusion | readonly GoogleBusyExclusion[];
 
-export interface EventListing { timeMin: string; timeMax: string; query?: string; limit?: number; requireComplete?: boolean }
+export function googleAvailabilityFields(withVersion = false): string {
+  return `nextPageToken,accessRole,timeZone,items(id${withVersion ? ',etag' : ''},start(date,dateTime),end(date,dateTime),status,transparency,attendees(self,responseStatus),attendeesOmitted)`;
+}
+
+export interface EventListing {
+  timeMin: string;
+  timeMax: string;
+  query?: string;
+  limit?: number;
+  requireComplete?: boolean;
+  checkStandaloneCancellation?: boolean;
+}
 export interface TaskListing { limit?: number; showCompleted?: boolean; requireComplete?: boolean }
 export interface NoteListing { query?: string; limit?: number }
+
+const maxTaskListsPerRead = 32;
+export const maxTasksPerListForLookup = 500;
+const maxTasksPerPage = 100;
+const taskListConcurrency = 4;
+const seriesScanLimit = 5_000;
+const seriesScanPageSize = 1_000;
+const seriesMarkerKey = 'brAInSeriesMove';
+const splitMarkerKey = 'brAInSeriesSplit';
+const invitationMarkerKey = 'brAInInvite';
+const groupInvitationMarkerKey = 'brAInGroupInvite';
+const bookingMoveMarkerKey = 'brAInBookingMove';
+const invitedMeetingMoveKey = 'brAInMeetingMove';
+const groupInvitedMeetingMoveKey = 'brAInGroupMove';
 
 export interface GoogleWorkspace {
   readonly binding: string;
   listEvents(options: EventListing): Promise<GoogleEvent[]>;
+  readPrimaryBusy?(timeMin: string, timeMax: string, excluded?: GoogleBusyExclusions): Promise<GoogleBusyInterval[]>;
   createEvent(input: GoogleEventInput, operationId?: string): Promise<GoogleEvent>;
   getEvent(id: string): Promise<GoogleEvent | null>;
-  findEventByOperation(operationId: string): Promise<GoogleEvent | null>;
+  findEventByOperation(operationId: string, options?: GoogleEventProofOptions): Promise<GoogleEvent | null>;
+  readonly meetingInvitations?: GoogleMeetingInvitations;
+  readonly groupMeetingInvitations?: GoogleGroupMeetingInvitations;
+  readonly invitedMeetingChanges?: GoogleInvitedMeetingChanges;
+  readonly groupInvitedMeetingChanges?: GoogleGroupInvitedMeetingChanges;
+  readonly bookingCancellations?: GoogleBookingCancellations;
+  readonly bookingReschedules?: GoogleBookingReschedules;
+  readonly occurrenceCancellations?: GoogleOccurrenceCancellations;
   updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string, occurrence?: GoogleEventOccurrence): Promise<GoogleEvent>;
   deleteEvent(id: string, expectedEtag?: string): Promise<void>;
-  listTaskLists(limit?: number): Promise<GoogleTaskList[]>;
+  listRecurringSeries?(title: string): Promise<GoogleRecurringSeries[]>;
+  getRecurringSeries?(id: string): Promise<GoogleRecurringSeries | null>;
+  moveRecurringSeries?(id: string, start: string, expectedEtag: string, operationId: string): Promise<GoogleRecurringSeries>;
+  findRecurringSeriesMove?(id: string, start: string, operationId: string): Promise<GoogleRecurringSeries | null>;
+  readonly seriesSplits?: GoogleSeriesSplits;
+  listTaskLists(limit?: number, requireComplete?: boolean): Promise<GoogleTaskList[]>;
   listTasks(listId?: string, options?: TaskListing): Promise<GoogleTask[]>;
   createTask(input: GoogleTaskInput, listId?: string, operationId?: string): Promise<GoogleTask>;
   getTask(id: string, listId?: string): Promise<GoogleTask | null>;
@@ -134,9 +356,23 @@ export interface GoogleWorkspace {
   deleteNote(id: string): Promise<void>;
 }
 
+export async function listGoogleTaskGroups(workspace: Pick<GoogleWorkspace, 'listTaskLists' | 'listTasks'>,
+  options: TaskListing): Promise<Array<{ list: GoogleTaskList; tasks: GoogleTask[] }>> {
+  const lists = await workspace.listTaskLists(maxTaskListsPerRead, true);
+  if (lists.length > maxTaskListsPerRead || new Set(lists.map(({ id }) => id)).size !== lists.length) {
+    throw new GoogleApiError(409, 'uncertain');
+  }
+  const groups: Array<{ list: GoogleTaskList; tasks: GoogleTask[] }> = [];
+  for (let index = 0; index < lists.length; index += taskListConcurrency) {
+    const batch = lists.slice(index, index + taskListConcurrency);
+    groups.push(...await Promise.all(batch.map(async (list) => ({ list, tasks: await workspace.listTasks(list.id, options) }))));
+  }
+  return groups;
+}
+
 export class GoogleApiError extends Error {
   constructor(readonly status: number,
-    readonly reason: 'provider' | 'invalid' | 'unlinked' | 'stale' | 'read-only' | 'uncertain' = 'provider') {
+    readonly reason: 'provider' | 'invalid' | 'unlinked' | 'stale' | 'read-only' | 'uncertain' | 'busy' = 'provider') {
     super(`Google workspace ${reason}`);
     this.name = 'GoogleApiError';
   }
@@ -179,6 +415,12 @@ function safeGoogleLink(value: string | undefined, host: string): string | undef
   }
 }
 
+export function googleTaskWebLink(value: string | undefined): string | undefined {
+  if (!value || value.length > 2048) return undefined;
+  const url = safeGoogleLink(value, 'tasks.google.com');
+  return url && url.length <= 2048 ? url : undefined;
+}
+
 function eventEndpointWrite(value: string, timeZone?: string): object {
   if (date.safeParse(value).success) return { date: value };
   return { dateTime: validated(timestamp, value), ...(timeZone ? { timeZone: validated(timezone, timeZone) } : {}) };
@@ -196,6 +438,25 @@ function sameOccurrence(left: GoogleEventOccurrence | undefined, right: GoogleEv
     && Date.parse(left.originalStart) === Date.parse(right.originalStart);
 }
 
+function sortJsonKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortJsonKeys);
+  if (value === null || typeof value !== 'object') return value;
+  const fields = value as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(fields).sort().map((key) => [key, sortJsonKeys(fields[key])]));
+}
+
+function occurrenceFingerprint(raw: Record<string, unknown>): string {
+  // Retain every calendar field except the top-level version and modification time.
+  const { etag: _etag, updated: _updated, ...stable } = raw;
+  return createHash('sha256').update(JSON.stringify(sortJsonKeys(stable))).digest('hex');
+}
+
+function allowsCalendarEventWrite(event: EventData): boolean {
+  return !event.locked && (!event.organizer || event.organizer.self === true) && !event.attendeesOmitted
+    && !event.attendees?.some((person) => !person.self) && !event.recurrence?.length
+    && (event.eventType === undefined || event.eventType === 'default');
+}
+
 function asEvent(event: EventData): GoogleEvent {
   const start = event.start?.dateTime ?? event.start?.date;
   const end = event.end?.dateTime ?? event.end?.date;
@@ -204,16 +465,102 @@ function asEvent(event: EventData): GoogleEvent {
   return {
     id: event.id, title: event.summary ?? '', start, end, timeZone: event.start?.timeZone,
     status: z.enum(['confirmed', 'cancelled', 'tentative']).safeParse(event.status).data,
+    ...(event.visibility ? { visibility: event.visibility } : {}),
     description: event.description, etag: event.etag, url: safeGoogleLink(event.htmlLink, 'calendar.google.com')
       ?? safeGoogleLink(event.htmlLink, 'www.google.com'),
     ...(recurring ? { recurring } : {}),
+    ...(event.recurrence?.length ? { recurrence: event.recurrence } : {}),
   };
+}
+
+function busyInterval(event: z.infer<typeof rawBusyEvent>, clock: Intl.DateTimeFormat): [number, number] | null {
+  if (event.status === 'cancelled' || event.transparency === 'transparent') return null;
+  const self = event.attendees?.filter((attendee) => attendee.self) ?? [];
+  if (!event.attendeesOmitted && self.length === 1 && self[0]?.responseStatus === 'declined') return null;
+  const { start, end } = event;
+  let from: number | null = null;
+  let to: number | null = null;
+  if (start?.dateTime && end?.dateTime && !start.date && !end.date) {
+    from = Date.parse(start.dateTime);
+    to = Date.parse(end.dateTime);
+  } else if (start?.date && end?.date && !start.dateTime && !end.dateTime) {
+    from = unambiguousLocalMinute(clock, `${start.date}T00:00`);
+    to = unambiguousLocalMinute(clock, `${end.date}T00:00`);
+  }
+  if (from === null || to === null || !Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
+    throw new GoogleApiError(502, 'uncertain');
+  }
+  return [from, to];
+}
+
+function mergeBusyIntervals(intervals: [number, number][]): GoogleBusyInterval[] {
+  const merged: [number, number][] = [];
+  for (const interval of intervals.sort((a, b) => a[0] - b[0])) {
+    const previous = merged.at(-1);
+    if (previous && previous[1] >= interval[0]) previous[1] = Math.max(previous[1], interval[1]);
+    else merged.push(interval);
+  }
+  return merged.map(([start, end]) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() }));
+}
+
+function seriesTitleKey(title: string): string {
+  return title.normalize('NFKC').trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/gu, ' ');
+}
+
+const weekDays = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+
+function asRecurringSeries(event: EventData): GoogleRecurringSeries {
+  const timeZone = timezone.safeParse(event.start?.timeZone);
+  if (!event.etag || !event.organizer?.self || event.attendeesOmitted || event.locked || event.attendees?.some((person) => !person.self)
+    || (event.eventType !== undefined && event.eventType !== 'default') || event.endTimeUnspecified
+    || (event.status !== undefined && event.status !== 'confirmed' && event.status !== 'tentative')
+    || event.recurringEventId !== undefined || event.originalStartTime !== undefined
+    || !event.recurrence || !timeZone.success || !event.start?.dateTime || !event.end?.dateTime
+    || !(Date.parse(event.end.dateTime) > Date.parse(event.start.dateTime))
+    || (event.end.timeZone !== undefined && event.end.timeZone !== timeZone.data)) {
+    throw new GoogleApiError(403, 'read-only');
+  }
+  const clock = localClock(timeZone.data);
+  const anchor = localMinute(clock, Date.parse(event.start.dateTime));
+  const anchorDay = weekDays[new Date(`${anchor.slice(0, 10)}T00:00:00Z`).getUTCDay()];
+  if (!anchorDay || !simpleSeriesRule(event.recurrence, anchorDay) || unambiguousLocalMinute(clock, anchor) === null) {
+    throw new GoogleApiError(403, 'read-only');
+  }
+  return { ...asEvent(event), timeZone: timeZone.data, recurrence: event.recurrence };
+}
+
+const eventReminders = z.object({ useDefault: z.boolean(), overrides: z.array(z.object({
+  method: z.enum(['email', 'popup']), minutes: z.number().int().min(0).max(40320),
+})).max(5).optional() });
+
+function sortedProperties(properties: Record<string, string> | undefined) {
+  return Object.fromEntries(Object.entries(properties ?? {}).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1));
+}
+
+function splitMetadata(event: EventData) {
+  if (event.attachments?.length || event.conferenceData || event.hangoutLink || event.source) throw new GoogleApiError(403, 'read-only');
+  const reminders = eventReminders.safeParse(event.reminders ?? { useDefault: true });
+  if (!reminders.success) throw new GoogleApiError(403, 'read-only');
+  const properties = sortedProperties(event.extendedProperties?.private);
+  for (const key of ['brAInOperation', seriesMarkerKey, splitMarkerKey]) delete properties[key];
+  return {
+    ...(event.location ? { location: event.location } : {}), ...(event.colorId ? { colorId: event.colorId } : {}),
+    visibility: event.visibility ?? 'default', transparency: event.transparency ?? 'opaque',
+    reminders: reminders.data, extendedProperties: { private: properties, shared: sortedProperties(event.extendedProperties?.shared) },
+  };
+}
+
+function sameSeriesShape(actual: GoogleRecurringSeries, expected: GoogleRecurringSeries): boolean {
+  return actual.id === expected.id && actual.title === expected.title
+    && (actual.description ?? '') === (expected.description ?? '') && (actual.status ?? 'confirmed') === (expected.status ?? 'confirmed')
+    && Date.parse(actual.start) === Date.parse(expected.start) && Date.parse(actual.end) === Date.parse(expected.end)
+    && actual.timeZone === expected.timeZone && JSON.stringify(actual.recurrence) === JSON.stringify(expected.recurrence);
 }
 
 function asTask(task: TaskData, listId: string): GoogleTask {
   return {
     id: task.id, listId, title: task.title ?? '', status: task.status, due: task.due?.slice(0, 10),
-    notes: task.notes, etag: task.etag, url: safeGoogleLink(task.webViewLink, 'tasks.google.com'),
+    notes: task.notes, etag: task.etag, url: googleTaskWebLink(task.webViewLink),
   };
 }
 
@@ -244,6 +591,96 @@ function checkVersion(expected: string | undefined, received: string | undefined
   if (expected !== undefined && expected !== received) throw new GoogleApiError(412, 'stale');
 }
 
+function matchesInvitationHold(event: InvitationEventData, target: Omit<GoogleMeetingInvitationTarget, 'email'>): boolean {
+  return event.id === target.holdId && event.extendedProperties?.private?.brAInOperation === target.holdId
+    && event.summary === target.title && event.status === 'confirmed' && event.visibility === 'private'
+    && event.start?.date === undefined && event.end?.date === undefined
+    && Date.parse(event.start?.dateTime ?? '') === Date.parse(target.start)
+    && Date.parse(event.end?.dateTime ?? '') === Date.parse(target.end)
+    && event.start?.timeZone === target.timeZone
+    && (event.end?.timeZone === undefined || event.end.timeZone === target.timeZone);
+}
+
+function isActivePrivateEvent(event: EventData): boolean {
+  return event.status === 'confirmed' && event.extendedProperties?.private?.brAInOperation === event.id
+    && event.organizer?.self === true && event.visibility === 'private' && !event.locked && !event.endTimeUnspecified
+    && invitationEtag.safeParse(event.etag).success && event.start?.date === undefined && event.end?.date === undefined
+    && Boolean(event.start?.dateTime && event.end?.dateTime && Date.parse(event.start.dateTime) < Date.parse(event.end.dateTime));
+}
+
+function matchesBookingSlot(event: EventData, start: string, end: string, timeZone: string): boolean {
+  return Date.parse(event.start?.dateTime ?? '') === Date.parse(start) && Date.parse(event.end?.dateTime ?? '') === Date.parse(end)
+    && (event.start?.timeZone === undefined || event.start.timeZone === timeZone)
+    && (event.end?.timeZone === undefined || event.end.timeZone === timeZone);
+}
+
+function addressKey(email: string): string {
+  const separator = email.lastIndexOf('@');
+  return `${email.slice(0, separator)}@${email.slice(separator + 1).toLowerCase()}`;
+}
+
+export function calendarInviteAddressKey(email: string): string {
+  const normalized = email.toLowerCase();
+  const [local, domain] = normalized.split('@');
+  return local && (domain === 'gmail.com' || domain === 'googlemail.com')
+    ? `${local.split('+')[0]!.replaceAll('.', '')}@gmail.com` : normalized;
+}
+
+function canShareInvitationHold(event: InvitationEventData, emails: readonly string[]): event is ShareableInvitationEvent {
+  const organizer = event.organizer;
+  return organizer?.self === true && organizer.email !== undefined
+    && !emails.map(calendarInviteAddressKey).includes(calendarInviteAddressKey(organizer.email))
+    && invitationEtag.safeParse(event.etag).success && !event.endTimeUnspecified && !event.locked && !event.attendeesOmitted
+    && !event.privateCopy && !event.anyoneCanAddSelf && event.guestsCanModify !== true
+    && (event.eventType === undefined || event.eventType === 'default')
+    && (event.transparency === undefined || event.transparency === 'opaque')
+    && event.recurrence === undefined && event.recurringEventId === undefined && event.originalStartTime === undefined
+    && !event.description && !event.location && !event.attachments?.length && !event.conferenceData && !event.hangoutLink
+    && !event.source && !event.gadget && !event.eventLabelId && !event.workingLocationProperties && !event.focusTimeProperties
+    && !event.outOfOfficeProperties && Object.keys(event.extendedProperties?.shared ?? {}).length === 0;
+}
+
+function hasInvitationRecipients(attendees: InvitationEventData['attendees'], owner: string, emails: readonly string[]): boolean {
+  const guests = attendees?.filter((attendee) => !attendee.self && !attendee.organizer) ?? [];
+  const organizerEntries = attendees?.filter((attendee) => attendee.self || attendee.organizer) ?? [];
+  const expected = emails.map(addressKey).sort();
+  const recorded = guests.map(({ email }) => addressKey(email)).sort();
+  return recorded.length === expected.length && recorded.every((email, index) => email === expected[index])
+    && guests.every((guest) => !guest.resource && !guest.asyncOperation && !guest.additionalGuests)
+    && organizerEntries.length <= 1
+    && organizerEntries.every((attendee) => addressKey(attendee.email) === addressKey(owner)
+      && !attendee.resource && !attendee.asyncOperation && !attendee.additionalGuests);
+}
+
+function provesMeetingInvitation(event: InvitationEventData, target: GoogleMeetingInvitationTarget,
+  previousEtag: string, marker: string): event is ShareableInvitationEvent {
+  return matchesInvitationHold(event, target) && canShareInvitationHold(event, [target.email]) && event.etag !== previousEtag
+    && event.extendedProperties?.private?.[invitationMarkerKey] === marker && event.guestsCanInviteOthers === false
+    && hasInvitationRecipients(event.attendees, event.organizer.email, [target.email]);
+}
+
+function canShareGroupInvitationHold(event: InvitationEventData, emails: readonly string[], allowMove = false): event is ShareableInvitationEvent {
+  const reminders = eventReminders.safeParse(event.reminders);
+  const properties = event.extendedProperties?.private ?? {};
+  return canShareInvitationHold(event, emails) && reminders.success && reminders.data.useDefault === false
+    && !reminders.data.overrides?.length && Object.entries(properties).every(([key, value]) => key === 'brAInOperation'
+      || key === groupInvitationMarkerKey || (allowMove && key === groupInvitedMeetingMoveKey && /^[0-9a-f]{64}$/u.test(value)));
+}
+
+function matchesInvitedGroupHold(event: InvitationEventData, target: GoogleGroupMeetingInvitationTarget,
+  allowMove = false): event is ShareableInvitationEvent {
+  return matchesInvitationHold(event, target) && canShareGroupInvitationHold(event, target.emails, allowMove)
+    && event.guestsCanSeeOtherGuests === false && event.guestsCanInviteOthers === false && event.guestsCanModify === false
+    && hasInvitationRecipients(event.attendees, event.organizer.email, target.emails);
+}
+
+function isCancelledInvitationHold(event: InvitationEventData, holdId: string, approvedEtag: string): boolean {
+  const holdMarker = event.extendedProperties?.private?.brAInOperation;
+  return event.id === holdId && event.status === 'cancelled' && event.etag !== approvedEtag
+    && event.recurringEventId === undefined && event.originalStartTime === undefined && !event.recurrence?.length
+    && (holdMarker === undefined || holdMarker === holdId);
+}
+
 export class GoogleApi implements GoogleWorkspace {
   readonly binding: string;
   readonly #fetch: typeof fetch;
@@ -261,7 +698,69 @@ export class GoogleApi implements GoogleWorkspace {
       timeMin, timeMax, orderBy: 'startTime', singleEvents: 'true', showDeleted: 'false',
       ...(options.query ? { q: validated(z.string().max(300), options.query) } : {}),
     }, options.requireComplete);
-    return records.filter((event) => event.status !== 'cancelled').map(asEvent);
+    return records.filter((event) => event.status !== 'cancelled').map((event) => {
+      const entry = asEvent(event);
+      if (!options.checkStandaloneCancellation) return entry;
+      return { ...entry, standaloneCancellationEligible: Boolean(event.etag && event.organizer?.self
+        && allowsCalendarEventWrite(event) && event.recurringEventId === undefined && event.originalStartTime === undefined) };
+    });
+  }
+
+  async readPrimaryBusy(timeMin: string, timeMax: string, excluded?: GoogleBusyExclusions): Promise<GoogleBusyInterval[]> {
+    return this.#readPrimaryBusy(timeMin, timeMax, excluded);
+  }
+
+  async #readPrimaryBusy(timeMin: string, timeMax: string, excluded?: GoogleBusyExclusions): Promise<GoogleBusyInterval[]> {
+    const from = Date.parse(validated(timestamp, timeMin));
+    const until = Date.parse(validated(timestamp, timeMax));
+    if (!Number.isFinite(from) || !Number.isFinite(until) || from >= until || until - from > 8 * 86_400_000) invalid();
+    const requireExclusions = excluded !== undefined && !('id' in excluded);
+    const exclusions = excluded === undefined ? [] : 'id' in excluded ? [excluded] : excluded;
+    const versions = new Map<string, string>();
+    for (const { id, etag } of exclusions) {
+      if (versions.has(id)) invalid();
+      versions.set(validated(recordId, id), validated(z.string().min(1), etag));
+    }
+    const range = {
+      timeMin: new Date(Math.floor(from / 1000) * 1000).toISOString(),
+      timeMax: new Date(Math.ceil(until / 1000) * 1000).toISOString(),
+      singleEvents: 'true', showDeleted: 'false', showHiddenInvitations: 'true', maxResults: String(busyPageSize),
+      fields: googleAvailabilityFields(versions.size > 0),
+    };
+    const eventIds = new Set<string>();
+    const pageTokens = new Set<string>();
+    const intervals: [number, number][] = [];
+    let pageToken: string | undefined;
+    let calendarTimezone: string | undefined;
+    for (let pageNumber = 0; pageNumber < 5; pageNumber += 1) {
+      const page = await this.#json(withQuery(calendar, { ...range, ...(pageToken ? { pageToken } : {}) }), rawBusyPage);
+      if (calendarTimezone !== undefined && calendarTimezone !== page.timeZone) throw new GoogleApiError(502, 'uncertain');
+      calendarTimezone = page.timeZone;
+      const clock = localClock(calendarTimezone);
+      for (const event of page.items) {
+        if (eventIds.has(event.id)) throw new GoogleApiError(502, 'uncertain');
+        eventIds.add(event.id);
+        const etag = versions.get(event.id);
+        if (etag !== undefined) {
+          checkVersion(etag, event.etag);
+          continue;
+        }
+        const interval = busyInterval(event, clock);
+        if (interval && interval[0] < until && interval[1] > from) {
+          intervals.push([Math.max(from, interval[0]), Math.min(until, interval[1])]);
+        }
+      }
+      pageToken = page.nextPageToken;
+      if (!pageToken) {
+        // An overlap in a batch requires proof of every already-created sibling.
+        // A moved event can legitimately be outside the query for a single exclusion.
+        if (requireExclusions && exclusions.some(({ id }) => !eventIds.has(id))) throw new GoogleApiError(412, 'stale');
+        return mergeBusyIntervals(intervals);
+      }
+      if (pageTokens.has(pageToken)) break;
+      pageTokens.add(pageToken);
+    }
+    throw new GoogleApiError(502, 'uncertain');
   }
 
   async createEvent(input: GoogleEventInput, operationId?: string): Promise<GoogleEvent> {
@@ -272,6 +771,8 @@ export class GoogleApi implements GoogleWorkspace {
     const body = {
       summary: validated(briefTitle, input.title), start, end,
       ...(input.description === undefined ? {} : { description: validated(noteBody, input.description) }),
+      ...(input.visibility === undefined ? {} : { visibility: validated(z.literal('private'), input.visibility) }),
+      ...(input.disableReminders ? { reminders: { useDefault: false } } : {}),
       ...(id ? { id, extendedProperties: { private: { brAInOperation: id } } } : {}),
     };
     try {
@@ -292,11 +793,257 @@ export class GoogleApi implements GoogleWorkspace {
     return event && (event.status !== 'cancelled' || (event.start && event.end)) ? asEvent(event) : null;
   }
 
-  async findEventByOperation(operationId: string): Promise<GoogleEvent | null> {
+  async findEventByOperation(operationId: string, options?: GoogleEventProofOptions): Promise<GoogleEvent | null> {
     const id = this.#operation('event', operationId);
     const event = await this.#readEvent(id);
-    return event && event.status !== 'cancelled' && event.extendedProperties?.private?.brAInOperation === id ? asEvent(event) : null;
+    if (!event || event.id !== id || event.status === 'cancelled' || event.extendedProperties?.private?.brAInOperation !== id) return null;
+    if (options?.requirePrivateUninvited && (!isActivePrivateEvent(event) || !allowsCalendarEventWrite(event)
+      || event.attendees?.length || event.recurringEventId || event.originalStartTime || event.location
+      || event.attachments?.length || event.conferenceData || event.hangoutLink || event.source)) return null;
+    if (options?.requireRemindersDisabled) {
+      const reminders = eventReminders.safeParse(event.reminders);
+      if (!reminders.success || reminders.data.useDefault || reminders.data.overrides?.length) return null;
+    }
+    return asEvent(event);
   }
+
+  readonly bookingCancellations: GoogleBookingCancellations = {
+    read: (operationId, id) => this.#readBookingCancellation(operationId, id),
+    cancel: async (operationId, id, expectedEtag, beforeDelete) => {
+      const etag = validated(invitationEtag, expectedEtag);
+      const target = await this.#readBookingCancellation(operationId, id);
+      if (target.state !== 'active' || Date.parse(target.event.start) <= Date.now()) throw new GoogleApiError(412, 'stale');
+      checkVersion(etag, target.event.etag);
+      try {
+        const result = await this.#send(withQuery(`${calendar}/${encodedId(id)}`, { sendUpdates: 'none' }),
+          this.#write('DELETE', undefined, etag), {
+            retryUnauthorized: false,
+            beforeFirstRequest: async () => {
+              if (beforeDelete && !await beforeDelete()) throw bookingWriteNotClaimed;
+            },
+          });
+        await result.body?.cancel().catch(() => undefined);
+        return true;
+      } catch (error) {
+        if (error === bookingWriteNotClaimed) return false;
+        throw error;
+      }
+    },
+  };
+
+  readonly bookingReschedules: GoogleBookingReschedules = {
+    available: async (input) => {
+      const target = this.#validateBookingReschedule(input);
+      return (await this.#preflightBookingReschedule(target)).free;
+    },
+    move: async (input, requestId, beforeWrite) => {
+      const target = this.#validateBookingReschedule(input);
+      const marker = this.#bookingMoveMarker(target, requestId);
+      const { event, free } = await this.#preflightBookingReschedule(target);
+      if (!free) throw new GoogleApiError(409, 'busy');
+      try {
+        const result = await this.#send(withQuery(`${calendar}/${encodedId(target.id)}`, { sendUpdates: 'none' }), this.#write('PATCH', {
+          start: eventEndpointWrite(target.toStart, target.timeZone), end: eventEndpointWrite(target.toEnd, target.timeZone),
+          extendedProperties: { private: { ...event.extendedProperties?.private, [bookingMoveMarkerKey]: marker } },
+        }, target.etag), {
+          retryUnauthorized: false,
+          beforeFirstRequest: async () => {
+            this.#assertFutureBookingReschedule(target);
+            if (beforeWrite && !await beforeWrite()) throw bookingWriteNotClaimed;
+          },
+        });
+        await result.body?.cancel().catch(() => undefined);
+        return true;
+      } catch (error) {
+        if (error === bookingWriteNotClaimed) return false;
+        throw error;
+      }
+    },
+    verify: async (input, requestId) => {
+      const target = this.#validateBookingReschedule(input);
+      const marker = this.#bookingMoveMarker(target, requestId);
+      const event = await this.#readBookingEvent(target.operationId, target.id);
+      return Boolean(event && isActivePrivateEvent(event) && event.summary === target.title && event.etag !== target.etag
+        && matchesBookingSlot(event, target.toStart, target.toEnd, target.timeZone)
+        && event.extendedProperties?.private?.[bookingMoveMarkerKey] === marker);
+    },
+  };
+
+  readonly meetingInvitations: GoogleMeetingInvitations = {
+    prepare: async (target) => (await this.#requireUninvitedHold({ ...target })).etag,
+    dispatch: async (input, expectedEtag, operationId) => {
+      const target = { ...input };
+      const etag = validated(invitationEtag, expectedEtag);
+      const event = await this.#requireUninvitedHold(target);
+      checkVersion(etag, event.etag);
+      const marker = this.#meetingInviteMarker(target, etag, operationId);
+      const result = await this.#send(withQuery(`${calendar}/${encodedId(target.holdId)}`, { sendUpdates: 'all' }), this.#write('PATCH', {
+        attendees: [{ email: target.email }], guestsCanInviteOthers: false, guestsCanModify: false,
+        extendedProperties: { private: { [invitationMarkerKey]: marker } },
+      }, etag));
+      // Verification uses a separate GET, even when the PATCH returns a representation.
+      await result.body?.cancel().catch(() => undefined);
+    },
+    verify: async (input, expectedEtag, operationId) => {
+      const target = { ...input };
+      const etag = validated(invitationEtag, expectedEtag);
+      const event = await this.#readInvitationHold(target);
+      const marker = this.#meetingInviteMarker(target, etag, operationId);
+      return event && provesMeetingInvitation(event, target, etag, marker) ? asEvent(event) : null;
+    },
+  };
+
+  readonly groupMeetingInvitations: GoogleGroupMeetingInvitations = {
+    prepare: async (input) => {
+      const target = { ...input, emails: validated(groupInvitationEmails, input.emails) };
+      return (await this.#requireUninvitedGroupHold(target)).etag;
+    },
+    dispatch: async (input, expectedEtag, operationId) => {
+      const target = { ...input, emails: validated(groupInvitationEmails, input.emails) };
+      const etag = validated(invitationEtag, expectedEtag);
+      const event = await this.#requireUninvitedGroupHold(target);
+      checkVersion(etag, event.etag);
+      const marker = this.#groupInvitationMarker(target, event.organizer.email, etag, operationId);
+      const update = this.#write('PATCH', {
+        attendees: target.emails.map((email) => ({ email })),
+        guestsCanSeeOtherGuests: false, guestsCanInviteOthers: false, guestsCanModify: false,
+        extendedProperties: { private: { [groupInvitationMarkerKey]: marker } },
+      }, etag);
+      const result = await this.#send(withQuery(`${calendar}/${encodedId(target.holdId)}`, { sendUpdates: 'all' }), update,
+        { retryUnauthorized: false });
+      await result.body?.cancel().catch(() => undefined);
+    },
+    verify: async (input, expectedEtag, operationId) => {
+      const target = { ...input, emails: validated(groupInvitationEmails, input.emails) };
+      const etag = validated(invitationEtag, expectedEtag);
+      const event = await this.#readInvitationHold(target, 'group');
+      if (!event || !matchesInvitedGroupHold(event, target) || event.etag === etag) return null;
+      const marker = this.#groupInvitationMarker(target, event.organizer.email, etag, operationId);
+      return event.extendedProperties?.private?.[groupInvitationMarkerKey] === marker ? asEvent(event) : null;
+    },
+  };
+
+  readonly invitedMeetingChanges: GoogleInvitedMeetingChanges = {
+    prepare: (target, change) => this.#preflightInvitedMeetingChange({ ...target }, { ...change }),
+    dispatch: async (input, requested, approvedEtag, operationId) => {
+      const target = { ...input };
+      const change = { ...requested };
+      const etag = validated(invitationEtag, approvedEtag);
+      const operation = this.#operation('invited-meeting-change', operationId);
+      await this.#preflightInvitedMeetingChange(target, change, etag);
+      const update = change.kind === 'move' ? this.#write('PATCH', {
+        start: eventEndpointWrite(change.start, target.timeZone), end: eventEndpointWrite(change.end, target.timeZone),
+        extendedProperties: { private: { [invitedMeetingMoveKey]: this.#invitedMeetingMoveMarker(target, change, etag, operation) } },
+      }, etag) : this.#write('DELETE', undefined, etag);
+      const result = await this.#send(withQuery(`${calendar}/${encodedId(target.holdId)}`, { sendUpdates: 'all' }), update);
+      await result.body?.cancel().catch(() => undefined);
+    },
+    verify: async (input, requested, approvedEtag, operationId) => {
+      const target = { ...input };
+      const change = { ...requested };
+      const etag = validated(invitationEtag, approvedEtag);
+      const operation = this.#operation('invited-meeting-change', operationId);
+      const invitationMarker = this.#invitedMeetingChangeInvitation(target, change);
+      const event = await this.#readInvitationHold(target);
+      if (change.kind === 'cancel') {
+        if (!event) return this.#hasNoActiveHold(target.holdId);
+        const inviteMarker = event.extendedProperties?.private?.[invitationMarkerKey];
+        return isCancelledInvitationHold(event, target.holdId, etag)
+          && (inviteMarker === undefined || inviteMarker === invitationMarker);
+      }
+      return event !== null && event.etag !== etag
+        && provesMeetingInvitation(event, { ...target, start: change.start, end: change.end }, target.invitationEtag, invitationMarker)
+        && event.extendedProperties?.private?.[invitedMeetingMoveKey] === this.#invitedMeetingMoveMarker(target, change, etag, operation);
+    },
+  };
+
+  readonly groupInvitedMeetingChanges: GoogleGroupInvitedMeetingChanges = {
+    prepare: async (input, change) => this.#preflightGroupInvitedMeetingChange({
+      ...input, emails: validated(groupInvitationEmails, input.emails),
+    }, { ...change }),
+    dispatch: async (input, requested, approvedEtag, operationId) => {
+      const target = { ...input, emails: validated(groupInvitationEmails, input.emails) };
+      const change = { ...requested };
+      const etag = validated(invitationEtag, approvedEtag);
+      const operation = this.#operation('group-invited-meeting-change', operationId);
+      await this.#preflightGroupInvitedMeetingChange(target, change, etag);
+      const update = change.kind === 'move' ? this.#write('PATCH', {
+        start: eventEndpointWrite(change.start, target.timeZone), end: eventEndpointWrite(change.end, target.timeZone),
+        extendedProperties: { private: { [groupInvitedMeetingMoveKey]: this.#invitedMeetingMoveMarker(target, change, etag, operation) } },
+      }, etag) : this.#write('DELETE', undefined, etag);
+      const result = await this.#send(withQuery(`${calendar}/${encodedId(target.holdId)}`, { sendUpdates: 'all' }), update,
+        { retryUnauthorized: false });
+      await result.body?.cancel().catch(() => undefined);
+    },
+    verify: async (input, requested, approvedEtag, operationId) => {
+      const target = { ...input, emails: validated(groupInvitationEmails, input.emails) };
+      const change = { ...requested };
+      const etag = validated(invitationEtag, approvedEtag);
+      const operation = this.#operation('group-invited-meeting-change', operationId);
+      this.#validateInvitedMeetingChange(target, change);
+      const event = await this.#readInvitationHold(target, 'group');
+      if (change.kind === 'cancel') {
+        if (!event) return this.#hasNoActiveHold(target.holdId);
+        const inviteMarker = event.extendedProperties?.private?.[groupInvitationMarkerKey];
+        return isCancelledInvitationHold(event, target.holdId, etag) && event.organizer?.self !== false
+          && (inviteMarker === undefined || (event.organizer?.email !== undefined && event.organizer.self === true
+            && inviteMarker === this.#originalGroupInvitationMarker(target, event.organizer.email)));
+      }
+      return event !== null && event.etag !== etag && event.etag !== target.invitationEtag
+        && matchesInvitedGroupHold(event, { ...target, start: change.start, end: change.end }, true)
+        && event.extendedProperties?.private?.[groupInvitationMarkerKey] === this.#originalGroupInvitationMarker(target, event.organizer.email)
+        && event.extendedProperties?.private?.[groupInvitedMeetingMoveKey] === this.#invitedMeetingMoveMarker(target, change, etag, operation);
+    },
+  };
+
+  readonly occurrenceCancellations: GoogleOccurrenceCancellations = {
+    inspect: async (input) => {
+      const target = validated(occurrenceCancellationTarget, input);
+      const event = await this.#readCalendarEvent(target.id, rawOccurrenceCancellationEvent);
+      if (event?.status === 'cancelled') {
+        return event.id === target.id && !event.recurrence?.length && sameOccurrence(eventOccurrence(event), target)
+          && event.etag !== target.etag ? 'cancelled' : 'unavailable';
+      }
+      try {
+        this.#requireOccurrenceCancellation(event, target);
+        return 'eligible';
+      } catch (error) {
+        if (error instanceof GoogleApiError && (error.reason === 'read-only' || error.reason === 'stale')) return 'unavailable';
+        throw error;
+      }
+    },
+    reviewVersion: async (input, approvedFingerprint) => {
+      const target = validated(occurrenceCancellationTarget, input);
+      const raw = await this.#readCalendarEvent(target.id, fullOccurrenceEvent);
+      if (!raw) return null;
+      const event = rawOccurrenceCancellationEvent.safeParse(raw);
+      if (!event.success) throw new GoogleApiError(502);
+      const currentEtag = invitationEtag.safeParse(event.data.etag);
+      if (!currentEtag.success) return null;
+      const etag = currentEtag.data;
+      try {
+        this.#requireOccurrenceCancellation(event.data, approvedFingerprint === undefined ? target : { ...target, etag });
+      } catch (error) {
+        if (error instanceof GoogleApiError && (error.reason === 'read-only' || error.reason === 'stale')) return null;
+        throw error;
+      }
+      const fingerprint = occurrenceFingerprint(raw);
+      if (approvedFingerprint !== undefined && fingerprint !== approvedFingerprint) return null;
+      return { etag, fingerprint };
+    },
+    cancel: async (input) => {
+      const target = validated(occurrenceCancellationTarget, input);
+      this.#requireOccurrenceCancellation(await this.#readCalendarEvent(target.id, rawOccurrenceCancellationEvent), target);
+      const result = await this.#send(withQuery(`${calendar}/${encodedId(target.id)}`, { sendUpdates: 'none' }),
+        this.#write('PATCH', { status: 'cancelled' }, target.etag), {
+          retryUnauthorized: false,
+          beforeFirstRequest: async () => {
+            if (Date.parse(target.start) <= Date.now()) throw new GoogleApiError(412, 'stale');
+          },
+        });
+      await result.body?.cancel().catch(() => undefined);
+    },
+  };
 
   async updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string, occurrence?: GoogleEventOccurrence): Promise<GoogleEvent> {
     const previous = await this.#readEvent(id);
@@ -336,14 +1083,225 @@ export class GoogleApi implements GoogleWorkspace {
     await this.#send(withQuery(`${calendar}/${encodedId(id)}`, { sendUpdates: 'none' }), this.#write('DELETE', undefined, previous.etag));
   }
 
-  async listTaskLists(limit?: number): Promise<GoogleTaskList[]> {
-    return this.#list(`${tasks}/users/@me/lists`, 'items', rawTaskList, limitFor(limit), 'maxResults');
+  async listRecurringSeries(title: string): Promise<GoogleRecurringSeries[]> {
+    const key = seriesTitleKey(validated(briefTitle, title));
+    const records = await this.#calendarSeriesRecords();
+    const matches = records.filter((entry) => entry.status !== 'cancelled' && !entry.recurringEventId
+      && entry.recurrence?.length && seriesTitleKey(entry.summary ?? '') === key);
+    if (matches.length > 1) throw new GoogleApiError(409, 'stale');
+    if (!matches.length) return [];
+    const id = matches[0]!.id;
+    const event = await this.#readEvent(id);
+    if (!event || event.id !== id || seriesTitleKey(event.summary ?? '') !== key) throw new GoogleApiError(412, 'stale');
+    const series = asRecurringSeries(event);
+    this.#checkSeriesRecords(id, records);
+    return [series];
+  }
+
+  async getRecurringSeries(id: string): Promise<GoogleRecurringSeries | null> {
+    const event = await this.#readEvent(id);
+    if (!event) return null;
+    if (event.id !== id) throw new GoogleApiError(412, 'stale');
+    const series = asRecurringSeries(event);
+    this.#checkSeriesRecords(id, await this.#calendarSeriesRecords());
+    return series;
+  }
+
+  async moveRecurringSeries(id: string, start: string, expectedEtag: string, operationId: string): Promise<GoogleRecurringSeries> {
+    const requestedStart = Date.parse(validated(timestamp, start));
+    if (!expectedEtag || !Number.isFinite(requestedStart)) invalid();
+    const before = await this.getRecurringSeries(id);
+    if (!before) throw new GoogleApiError(404);
+    checkVersion(expectedEtag, before.etag);
+    const oldStart = Date.parse(before.start);
+    const clock = localClock(before.timeZone);
+    const original = localMinute(clock, oldStart);
+    const requested = localMinute(clock, requestedStart);
+    if (original.slice(0, 10) !== requested.slice(0, 10) || unambiguousLocalMinute(clock, requested) === null
+      || oldStart === requestedStart) invalid();
+    const end = new Date(requestedStart + Date.parse(before.end) - oldStart).toISOString();
+    const marker = this.#seriesMoveMarker({ ...before, start, end }, operationId);
+    const response = await this.#send(withQuery(`${calendar}/${encodedId(id)}`, { sendUpdates: 'none' }), this.#write('PATCH', {
+      start: eventEndpointWrite(start, before.timeZone), end: eventEndpointWrite(end, before.timeZone),
+      extendedProperties: { private: { [seriesMarkerKey]: marker } },
+    }, expectedEtag));
+    // Independently verify the stored resource. The PATCH body is not sufficient evidence of the result.
+    await response.body?.cancel().catch(() => undefined);
+    try {
+      const after = await this.findRecurringSeriesMove(id, start, operationId);
+      if (after && after.etag !== expectedEtag && this.#seriesMoveMarker(after, operationId) === marker) return after;
+    } catch (error) {
+      if (!(error instanceof GoogleApiError)) throw error;
+    }
+    throw new GoogleApiError(502, 'uncertain');
+  }
+
+  async findRecurringSeriesMove(id: string, start: string, operationId: string): Promise<GoogleRecurringSeries | null> {
+    const requestedStart = Date.parse(validated(timestamp, start));
+    const event = await this.#readEvent(id);
+    if (!event || event.id !== id || !event.start?.dateTime || Date.parse(event.start.dateTime) !== requestedStart) return null;
+    const series = asRecurringSeries(event);
+    if (event.extendedProperties?.private?.[seriesMarkerKey] !== this.#seriesMoveMarker(series, operationId)) return null;
+    this.#checkSeriesRecords(id, await this.#calendarSeriesRecords());
+    return series;
+  }
+
+  readonly seriesSplits: GoogleSeriesSplits = {
+    prepare: (title, day, time, operationId) => this.#prepareSeriesSplit(title, day, time, operationId),
+    inspect: (plan) => this.#inspectSeriesSplit(plan),
+    trim: async (plan) => {
+      const state = await this.#inspectSeriesSplit(plan);
+      if (state.source !== 'original' || state.future) throw new GoogleApiError(412, 'stale');
+      await this.#patchSplitRule(plan, 'trimmed', state.sourceEtag, plan.trimmedRecurrence);
+    },
+    create: async (plan, trimmedEtag) => {
+      const state = await this.#inspectSeriesSplit(plan);
+      if (state.source !== 'trimmed' || state.sourceEtag !== trimmedEtag || state.future) throw new GoogleApiError(412, 'stale');
+      const { future } = plan;
+      const result = await this.#send(withQuery(calendar, { sendUpdates: 'none' }), this.#write('POST', {
+        ...plan.metadata, id: future.id, summary: future.title, description: future.description,
+        status: future.status ?? 'confirmed', recurrence: future.recurrence,
+        start: eventEndpointWrite(future.start, future.timeZone), end: eventEndpointWrite(future.end, future.timeZone),
+        extendedProperties: { ...plan.metadata.extendedProperties, private: {
+          ...plan.metadata.extendedProperties.private, [splitMarkerKey]: this.#splitMarker(plan, 'future'),
+        } },
+      }));
+      await result.body?.cancel().catch(() => undefined);
+    },
+    remove: async (plan, trimmedEtag, futureEtag) => {
+      const state = await this.#inspectSeriesSplit(plan);
+      if (state.source !== 'trimmed' || state.sourceEtag !== trimmedEtag || state.future?.etag !== futureEtag) {
+        throw new GoogleApiError(412, 'stale');
+      }
+      const result = await this.#send(withQuery(`${calendar}/${encodedId(plan.future.id)}`, { sendUpdates: 'none' }),
+        this.#write('DELETE', undefined, futureEtag));
+      await result.body?.cancel().catch(() => undefined);
+    },
+    restore: async (plan, trimmedEtag) => {
+      const state = await this.#inspectSeriesSplit(plan);
+      if (state.source !== 'trimmed' || state.sourceEtag !== trimmedEtag || state.future) throw new GoogleApiError(412, 'stale');
+      await this.#patchSplitRule(plan, 'restored', trimmedEtag, plan.original.recurrence);
+    },
+  };
+
+  async #prepareSeriesSplit(title: string, day: string, time: string, operationId: string): Promise<GoogleSeriesSplitPlan | null> {
+    validated(date, day);
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(time)) invalid();
+    const records = await this.#calendarSeriesRecords();
+    const candidates = records.filter((record) => !record.recurringEventId && record.status !== 'cancelled'
+      && record.recurrence?.length && seriesTitleKey(record.summary ?? '') === seriesTitleKey(title));
+    if (candidates.length > 5) throw new GoogleApiError(409, 'stale');
+    const matches = [];
+    for (const { id } of candidates) {
+      const event = await this.#readEvent(id);
+      if (!event || event.id !== id || seriesTitleKey(event.summary ?? '') !== seriesTitleKey(title)) throw new GoogleApiError(412, 'stale');
+      const zone = timezone.safeParse(event.start?.timeZone);
+      if (!zone.success) throw new GoogleApiError(403, 'read-only');
+      const clock = localClock(zone.data);
+      const tomorrow = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
+      const dayStart = unambiguousLocalMinute(clock, `${day}T00:00`);
+      const dayEnd = unambiguousLocalMinute(clock, `${tomorrow}T00:00`);
+      if (dayStart === null || dayEnd === null) throw new GoogleApiError(403, 'read-only');
+      const found = (await this.#seriesInstances(id, dayEnd, dayStart)).filter((instance) => {
+        const original = instance.originalStartTime?.dateTime;
+        return original && localMinute(clock, Date.parse(original)).slice(0, 10) === day;
+      });
+      if (found.length > 1) throw new GoogleApiError(409, 'stale');
+      if (found[0]) matches.push({ event, selected: found[0], clock });
+    }
+    if (matches.length > 1) throw new GoogleApiError(409, 'stale');
+    const match = matches[0];
+    if (!match) return null;
+    const { event, selected, clock } = match;
+    this.#checkSeriesRecords(event.id, records);
+    const original = asRecurringSeries(event);
+    const cutoff = selected.originalStartTime?.dateTime;
+    const destination = unambiguousLocalMinute(clock, `${day}T${time}`);
+    if (!cutoff || destination === null || Date.parse(cutoff) <= Date.parse(original.start)
+      || destination === Date.parse(cutoff) || selected.recurringEventId !== original.id || selected.status === 'cancelled'
+      || !selected.start?.dateTime || Date.parse(selected.start.dateTime) !== Date.parse(cutoff)) throw new GoogleApiError(403, 'read-only');
+    const count = /(?:^|;)COUNT=/u.test(original.recurrence[0]!.slice('RRULE:'.length));
+    let earlier = 1;
+    if (count) {
+      const instances = await this.#seriesInstances(original.id, Date.parse(cutoff));
+      if (instances.some((item) => item.recurringEventId !== original.id || item.status === 'cancelled'
+        || !item.originalStartTime?.dateTime || !item.start?.dateTime
+        || Date.parse(item.start.dateTime) !== Date.parse(item.originalStartTime.dateTime)
+        || Date.parse(item.start.dateTime) >= Date.parse(cutoff))
+        || new Set(instances.map((item) => Date.parse(item.originalStartTime!.dateTime!))).size !== instances.length) {
+        throw new GoogleApiError(502, 'uncertain');
+      }
+      earlier = instances.length;
+    }
+    const rules = splitSeriesRule(original.recurrence, earlier, cutoff);
+    if (!rules) throw new GoogleApiError(403, 'read-only');
+    const metadata = splitMetadata(event);
+    const start = new Date(destination).toISOString();
+    const end = new Date(destination + Date.parse(original.end) - Date.parse(original.start)).toISOString();
+    return { binding: this.binding, operationId, original, cutoff, trimmedRecurrence: rules.original, metadata,
+      future: { id: this.#operation('series-split-future', operationId), title: original.title, description: original.description,
+        status: original.status, timeZone: original.timeZone, start, end, recurrence: rules.future } };
+  }
+
+  async #seriesInstances(id: string, before: number, after?: number): Promise<EventData[]> {
+    return this.#list(`${calendar}/${encodedId(id)}/instances`, 'items', rawEvent, seriesScanLimit, 'maxResults', {
+      timeMax: new Date(before).toISOString(), showDeleted: 'true',
+      ...(after === undefined ? {} : { timeMin: new Date(after).toISOString() }),
+    }, true, seriesScanPageSize).catch((error: unknown) => {
+      if (error instanceof GoogleApiError && error.reason === 'uncertain') throw new GoogleApiError(502, 'uncertain');
+      throw error;
+    });
+  }
+
+  #splitMarker(plan: GoogleSeriesSplitPlan, phase: 'trimmed' | 'future' | 'restored'): string {
+    return this.#operation(`series-split-${phase}`, plan.operationId);
+  }
+
+  async #inspectSeriesSplit(plan: GoogleSeriesSplitPlan): Promise<GoogleSeriesSplitState> {
+    if (plan.binding !== this.binding || plan.future.id !== this.#operation('series-split-future', plan.operationId)) {
+      throw new GoogleApiError(412, 'stale');
+    }
+    const [original, replacement, records] = await Promise.all([
+      this.#readEvent(plan.original.id), this.#readEvent(plan.future.id), this.#calendarSeriesRecords(),
+    ]);
+    if (!original?.etag) throw new GoogleApiError(412, 'stale');
+    this.#checkSeriesRecords(plan.original.id, records);
+    const marker = original.extendedProperties?.private?.[splitMarkerKey];
+    const source = marker === this.#splitMarker(plan, 'trimmed') ? 'trimmed'
+      : marker === this.#splitMarker(plan, 'restored') ? 'restored' : 'original';
+    const rule = source === 'trimmed' ? plan.trimmedRecurrence : plan.original.recurrence;
+    const baseline = asRecurringSeries({ ...original, recurrence: plan.original.recurrence });
+    if ((source === 'original' && original.etag !== plan.original.etag)
+      || JSON.stringify(original.recurrence) !== JSON.stringify(rule) || !sameSeriesShape(baseline, plan.original)
+      || JSON.stringify(splitMetadata(original)) !== JSON.stringify(plan.metadata)) throw new GoogleApiError(412, 'stale');
+    let future: GoogleRecurringSeries | null = null;
+    if (replacement && replacement.status !== 'cancelled') {
+      this.#checkSeriesRecords(plan.future.id, records);
+      future = asRecurringSeries(replacement);
+      if (source !== 'trimmed' || replacement.extendedProperties?.private?.[splitMarkerKey] !== this.#splitMarker(plan, 'future')
+        || !sameSeriesShape(future, plan.future) || JSON.stringify(splitMetadata(replacement)) !== JSON.stringify(plan.metadata)) {
+        throw new GoogleApiError(412, 'stale');
+      }
+    }
+    return { source, sourceEtag: original.etag, future };
+  }
+
+  async #patchSplitRule(plan: GoogleSeriesSplitPlan, phase: 'trimmed' | 'restored', etag: string, recurrence: string[]) {
+    const result = await this.#send(withQuery(`${calendar}/${encodedId(plan.original.id)}`, { sendUpdates: 'none' }), this.#write('PATCH', {
+      recurrence, extendedProperties: { private: { [splitMarkerKey]: this.#splitMarker(plan, phase) } },
+    }, etag));
+    await result.body?.cancel().catch(() => undefined);
+  }
+
+  async listTaskLists(limit?: number, requireComplete = false): Promise<GoogleTaskList[]> {
+    return this.#list(`${tasks}/users/@me/lists`, 'items', rawTaskList, limitFor(limit), 'maxResults', {}, requireComplete);
   }
 
   async listTasks(listId = '@default', options: TaskListing = {}): Promise<GoogleTask[]> {
-    const records = await this.#list(taskUrl(listId), 'items', rawTask, limitFor(options.limit), 'maxResults', {
+    const limit = options.limit === undefined ? 20 : validated(z.number().int().min(1).max(maxTasksPerListForLookup), options.limit);
+    const records = await this.#list(taskUrl(listId), 'items', rawTask, limit, 'maxResults', {
       showCompleted: options.showCompleted ? 'true' : 'false', showHidden: options.showCompleted ? 'true' : 'false', showDeleted: 'false',
-    }, options.requireComplete);
+    }, options.requireComplete, maxTasksPerPage);
     return records.filter((task) => !task.deleted).map((task) => asTask(task, listId));
   }
 
@@ -362,7 +1320,8 @@ export class GoogleApi implements GoogleWorkspace {
 
   async findTaskByOperation(operationId: string, listId = '@default'): Promise<GoogleTask | null> {
     const id = await this.options.journal?.readResult('task', this.#operation('task', operationId));
-    return id ? this.getTask(id, listId) : null;
+    const task = id ? await this.getTask(id, listId) : null;
+    return task?.id === id ? task : null;
   }
 
   async updateTask(id: string, patch: Partial<GoogleTaskInput> & { status?: GoogleTask['status'] }, listId = '@default',
@@ -478,8 +1437,217 @@ export class GoogleApi implements GoogleWorkspace {
   }
 
   #operation(kind: string, operationId: string): string {
-    const value = validated(z.string().min(1).max(512), operationId);
+    const value = validated(calendarOperationRequestId, operationId);
     return createHash('sha256').update(JSON.stringify([this.binding, kind, value])).digest('hex');
+  }
+
+  async #readBookingCancellation(operationId: string, id: string): Promise<GoogleBookingCancellationRead> {
+    const event = await this.#readBookingEvent(operationId, id);
+    if (!event) return { state: 'unavailable' };
+    const marker = event.extendedProperties?.private?.brAInOperation;
+    // Google can omit the operation marker and times from a cancelled event. An absent record leaves the outcome unknown.
+    if (event.status === 'cancelled' && (marker === id || marker === undefined)) return { state: 'cancelled' };
+    return isActivePrivateEvent(event) ? { state: 'active', event: asEvent(event) } : { state: 'unavailable' };
+  }
+
+  async #readBookingEvent(operationId: string, id: string): Promise<EventData | null> {
+    if (!bookingOperationId.safeParse(operationId).success || id !== this.#operation('event', operationId)) {
+      return null;
+    }
+    const event = await this.#readEvent(id);
+    if (!event || event.id !== id || event.recurringEventId !== undefined || event.originalStartTime !== undefined
+      || event.recurrence?.length || event.attendees?.length || event.attendeesOmitted
+      || event.organizer?.self === false || (event.visibility !== undefined && event.visibility !== 'private')
+      || (event.eventType !== undefined && event.eventType !== 'default')) return null;
+    return event;
+  }
+
+  #validateBookingReschedule(input: GoogleBookingRescheduleTarget): GoogleBookingRescheduleTarget {
+    const target = validated(bookingRescheduleTarget, input);
+    const oldStart = Date.parse(target.fromStart);
+    const newStart = Date.parse(target.toStart);
+    const duration = Date.parse(target.fromEnd) - oldStart;
+    if (duration <= 0 || duration !== Date.parse(target.toEnd) - newStart || oldStart === newStart) invalid();
+    return target;
+  }
+
+  #assertFutureBookingReschedule(target: GoogleBookingRescheduleTarget): void {
+    if (Math.min(Date.parse(target.fromStart), Date.parse(target.toStart)) <= Date.now()) throw new GoogleApiError(412, 'stale');
+  }
+
+  async #preflightBookingReschedule(target: GoogleBookingRescheduleTarget): Promise<{ event: EventData; free: boolean }> {
+    this.#assertFutureBookingReschedule(target);
+    const event = await this.#readBookingEvent(target.operationId, target.id);
+    if (!event || !isActivePrivateEvent(event) || event.summary !== target.title
+      || !matchesBookingSlot(event, target.fromStart, target.fromEnd, target.timeZone)) {
+      throw new GoogleApiError(412, 'stale');
+    }
+    checkVersion(target.etag, event.etag);
+    const busy = await this.#readPrimaryBusy(target.toStart, target.toEnd, target);
+    this.#assertFutureBookingReschedule(target);
+    return { event, free: busy.length === 0 };
+  }
+
+  #bookingMoveMarker(target: GoogleBookingRescheduleTarget, requestId: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      this.#operation('booking-reschedule', validated(z.uuid(), requestId)), target.operationId, target.id, target.etag, target.title,
+      Date.parse(target.fromStart), Date.parse(target.fromEnd), Date.parse(target.toStart), Date.parse(target.toEnd), target.timeZone,
+    ])).digest('hex');
+  }
+
+  async #readInvitationHold(target: GoogleMeetingInvitationTarget | GoogleGroupMeetingInvitationTarget,
+    kind: 'single' | 'group' = 'single'): Promise<InvitationEventData | null> {
+    const operation = kind === 'group' ? /^meeting-group-hold:[\w-]+$/u : /^meeting-hold:[\w-]+$/u;
+    if (!operation.test(target.holdOperationId)
+      || target.holdId !== this.#operation('event', target.holdOperationId)) throw new GoogleApiError(412, 'stale');
+    if (validated(briefTitle, target.title) !== target.title) invalid();
+    validated(timezone, target.timeZone);
+    if ('email' in target) validated(invitationEmail, target.email);
+    this.#validateInterval(validated(timestamp, target.start), validated(timestamp, target.end));
+    return this.#readCalendarEvent(target.holdId, rawInvitationEvent);
+  }
+
+  async #requireUninvitedHold(target: GoogleMeetingInvitationTarget) {
+    const event = await this.#readInvitationHold(target);
+    if (!event) throw new GoogleApiError(404);
+    if (!matchesInvitationHold(event, target)) throw new GoogleApiError(412, 'stale');
+    if (!canShareInvitationHold(event, [target.email]) || event.attendees?.length
+      || event.extendedProperties?.private?.[invitationMarkerKey] !== undefined) throw new GoogleApiError(403, 'read-only');
+    return event;
+  }
+
+  #meetingInviteMarker(target: GoogleMeetingInvitationTarget, etag: string, operationId: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      this.#operation('meeting-invite', operationId), target.holdId, target.title, Date.parse(target.start), Date.parse(target.end),
+      target.timeZone, addressKey(target.email), etag,
+    ])).digest('hex');
+  }
+
+  async #requireUninvitedGroupHold(target: GoogleGroupMeetingInvitationTarget) {
+    const event = await this.#readInvitationHold(target, 'group');
+    if (!event) throw new GoogleApiError(404);
+    if (!matchesInvitationHold(event, target) || Date.parse(target.start) <= Date.now()) throw new GoogleApiError(412, 'stale');
+    if (!canShareGroupInvitationHold(event, target.emails) || event.attendees?.length
+      || event.extendedProperties?.private?.[groupInvitationMarkerKey] !== undefined) throw new GoogleApiError(403, 'read-only');
+    return event;
+  }
+
+  #groupInvitationMarker(target: GoogleGroupMeetingInvitationTarget, organizer: string, etag: string, operationId: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      this.#operation('meeting-group-invite', operationId), target.holdId, target.title, Date.parse(target.start), Date.parse(target.end),
+      target.timeZone, addressKey(organizer), target.emails.map(addressKey).sort(), etag,
+    ])).digest('hex');
+  }
+
+  #validateInvitedMeetingChange(target: MeetingInvitationVersion & { start: string; end: string }, change: GoogleInvitedMeetingChange): void {
+    const { invitedStart, invitedEnd, invitationEtag: etag, invitationId } = target;
+    this.#validateInterval(validated(timestamp, invitedStart), validated(timestamp, invitedEnd));
+    const currentStart = Date.parse(validated(timestamp, target.start));
+    const duration = Date.parse(validated(timestamp, target.end)) - currentStart;
+    if (duration !== Date.parse(invitedEnd) - Date.parse(invitedStart)) invalid();
+    if (change.kind === 'move') {
+      this.#validateInterval(validated(timestamp, change.start), validated(timestamp, change.end));
+      if (Date.parse(change.start) === currentStart || Date.parse(change.end) - Date.parse(change.start) !== duration) invalid();
+    } else if (change.kind !== 'cancel') invalid();
+    validated(invitationEtag, etag);
+    validated(calendarOperationRequestId, invitationId);
+  }
+
+  #invitedMeetingChangeInvitation(target: GoogleInvitedMeetingTarget, change: GoogleInvitedMeetingChange): string {
+    this.#validateInvitedMeetingChange(target, change);
+    const { invitedStart, invitedEnd, invitationEtag: etag, invitationId } = target;
+    return this.#meetingInviteMarker({ ...target, start: invitedStart, end: invitedEnd }, etag, invitationId);
+  }
+
+  #originalGroupInvitationMarker(target: GoogleGroupInvitedMeetingTarget, organizer: string): string {
+    const { invitedStart, invitedEnd, invitationEtag: etag, invitationId } = target;
+    return this.#groupInvitationMarker({ ...target, start: invitedStart, end: invitedEnd }, organizer, etag, invitationId);
+  }
+
+  async #preflightGroupInvitedMeetingChange(target: GoogleGroupInvitedMeetingTarget, change: GoogleInvitedMeetingChange,
+    etag?: string): Promise<string> {
+    this.#validateInvitedMeetingChange(target, change);
+    const now = Date.now();
+    if (Date.parse(target.start) <= now || (change.kind === 'move' && Date.parse(change.start) <= now)) {
+      throw new GoogleApiError(412, 'stale');
+    }
+    const event = await this.#readInvitationHold(target, 'group');
+    if (!event) throw new GoogleApiError(404);
+    checkVersion(etag, event.etag);
+    const properties = event.extendedProperties?.private;
+    const organizer = event.organizer?.email;
+    if (!matchesInvitationHold(event, target)
+      || (organizer !== undefined && properties?.[groupInvitationMarkerKey] !== this.#originalGroupInvitationMarker(target, organizer))
+      || (Date.parse(target.start) !== Date.parse(target.invitedStart) && properties?.[groupInvitedMeetingMoveKey] === undefined)) {
+      throw new GoogleApiError(412, 'stale');
+    }
+    if (!matchesInvitedGroupHold(event, target, true) || event.etag === target.invitationEtag) {
+      throw new GoogleApiError(403, 'read-only');
+    }
+    if (change.kind === 'move' && (await this.#readPrimaryBusy(change.start, change.end, event)).length) {
+      throw new GoogleApiError(409, 'busy');
+    }
+    return event.etag;
+  }
+
+  async #preflightInvitedMeetingChange(target: GoogleInvitedMeetingTarget, change: GoogleInvitedMeetingChange, etag?: string): Promise<string> {
+    const invitationMarker = this.#invitedMeetingChangeInvitation(target, change);
+    const event = await this.#readInvitationHold(target);
+    if (!event) throw new GoogleApiError(404);
+    checkVersion(etag, event.etag);
+    if (!matchesInvitationHold(event, target) || event.extendedProperties?.private?.[invitationMarkerKey] !== invitationMarker) {
+      throw new GoogleApiError(412, 'stale');
+    }
+    if (!provesMeetingInvitation(event, target, target.invitationEtag, invitationMarker)) throw new GoogleApiError(403, 'read-only');
+    if (change.kind === 'move' && (await this.#readPrimaryBusy(change.start, change.end, event)).length) {
+      throw new GoogleApiError(409, 'busy');
+    }
+    return event.etag;
+  }
+
+  #invitedMeetingMoveMarker(target: MeetingInvitationVersion & { holdId: string; start: string; end: string },
+    change: Extract<GoogleInvitedMeetingChange, { kind: 'move' }>,
+    etag: string, operation: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      operation, target.holdId, target.invitationId, target.invitationEtag, etag, Date.parse(target.start), Date.parse(target.end),
+      Date.parse(change.start), Date.parse(change.end),
+    ])).digest('hex');
+  }
+
+  async #hasNoActiveHold(id: string): Promise<boolean> {
+    // A single event GET's 404 can also mean that the calendar is inaccessible.
+    const result = await this.#json(withQuery(calendar, {
+      privateExtendedProperty: `brAInOperation=${id}`, showDeleted: 'false', showHiddenInvitations: 'true', maxResults: '2',
+      fields: 'nextPageToken,accessRole,items(id)',
+    }), rawActiveHoldPage);
+    return !result.nextPageToken && result.items.length === 0;
+  }
+
+  #seriesMoveMarker(series: GoogleRecurringSeries, operationId: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      this.#operation('recurring-series-move', operationId), series.id, Date.parse(series.start), Date.parse(series.end),
+      series.timeZone, series.recurrence, series.title, series.description, series.status,
+    ])).digest('hex');
+  }
+
+  async #calendarSeriesRecords(): Promise<SeriesListing[]> {
+    // Renamed, moved and cancelled exceptions can be outside any search or date filter.
+    const records = await this.#list(calendar, 'items', rawSeriesListing, seriesScanLimit, 'maxResults', {
+      singleEvents: 'false', showDeleted: 'true', showHiddenInvitations: 'true',
+      fields: 'nextPageToken,items(id,summary,status,recurrence,recurringEventId)',
+    }, true, seriesScanPageSize).catch((error: unknown) => {
+      if (error instanceof GoogleApiError && error.reason === 'uncertain') throw new GoogleApiError(502, 'uncertain');
+      throw error;
+    });
+    if (new Set(records.map(({ id }) => id)).size !== records.length) throw new GoogleApiError(502, 'uncertain');
+    return records;
+  }
+
+  #checkSeriesRecords(id: string, records: SeriesListing[]): void {
+    if (records.some((record) => record.recurringEventId === id)) throw new GoogleApiError(403, 'read-only');
+    if (!records.some((record) => record.id === id && !record.recurringEventId && record.status !== 'cancelled' && record.recurrence?.length)) {
+      throw new GoogleApiError(412, 'stale');
+    }
   }
 
   #validateInterval(start: string, end: string): void {
@@ -488,16 +1656,26 @@ export class GoogleApi implements GoogleWorkspace {
   }
 
   #eventWritable(event: EventData, occurrence?: GoogleEventOccurrence): void {
-    if (event.locked || (event.organizer && !event.organizer.self) || event.attendeesOmitted
-      || event.attendees?.some((person) => !person.self) || event.recurrence?.length
-      || (event.eventType !== undefined && event.eventType !== 'default')) {
-      throw new GoogleApiError(403, 'read-only');
-    }
+    if (!allowsCalendarEventWrite(event)) throw new GoogleApiError(403, 'read-only');
     if (event.recurringEventId !== undefined || event.originalStartTime !== undefined) {
       if (!occurrence || !event.organizer?.self || !event.start?.dateTime || !event.end?.dateTime
         || !event.originalStartTime?.dateTime || event.status === 'cancelled') throw new GoogleApiError(403, 'read-only');
     }
     if (occurrence && !sameOccurrence(eventOccurrence(event), occurrence)) throw new GoogleApiError(412, 'stale');
+  }
+
+  #requireOccurrenceCancellation(event: z.infer<typeof rawOccurrenceCancellationEvent> | null, target: GoogleOccurrenceCancellationTarget): void {
+    if (!event || event.id !== target.id || event.status === 'cancelled' || Date.parse(target.start) <= Date.now()) {
+      throw new GoogleApiError(412, 'stale');
+    }
+    this.#eventWritable(event, target);
+    if (event.attendees?.some((guest) => guest.resource || guest.asyncOperation || guest.additionalGuests)) {
+      throw new GoogleApiError(403, 'read-only');
+    }
+    const start = Date.parse(event.start?.dateTime ?? '');
+    const end = Date.parse(event.end?.dateTime ?? '');
+    if (start !== Date.parse(target.start) || !(end > start)) throw new GoogleApiError(412, 'stale');
+    checkVersion(target.etag, event.etag);
   }
 
   #isNote(file: z.infer<typeof rawFile>): boolean {
@@ -525,8 +1703,12 @@ export class GoogleApi implements GoogleWorkspace {
   }
 
   async #readEvent(id: string) {
+    return this.#readCalendarEvent(id, rawEvent);
+  }
+
+  async #readCalendarEvent<T>(id: string, schema: z.ZodType<T>): Promise<T | null> {
     try {
-      return await this.#json(`${calendar}/${encodedId(id)}`, rawEvent);
+      return await this.#json(`${calendar}/${encodedId(id)}`, schema);
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
@@ -544,19 +1726,20 @@ export class GoogleApi implements GoogleWorkspace {
   }
 
   async #list<T>(url: string, itemsKey: 'items' | 'files', schema: z.ZodType<T>, limit: number, sizeKey: string,
-    query: Record<string, string> = {}, requireComplete = false): Promise<T[]> {
+    query: Record<string, string> = {}, requireComplete = false, maxPageSize = limit): Promise<T[]> {
     const items: T[] = [];
+    const seenPageTokens = new Set<string>();
     let pageToken: string | undefined;
     const recordList = z.array(schema).optional();
     const responseSchema = z.object({ nextPageToken: z.string().optional(), items: recordList, files: recordList });
     for (let page = 0; page < 5 && items.length < limit; page += 1) {
       const result = await this.#json(withQuery(url, {
-        ...query, [sizeKey]: String(limit - items.length), ...(pageToken ? { pageToken } : {}),
+        ...query, [sizeKey]: String(Math.min(maxPageSize, limit - items.length)), ...(pageToken ? { pageToken } : {}),
       }), responseSchema);
       items.push(...(result[itemsKey] ?? []));
-      const repeatsPage = result.nextPageToken === pageToken;
       pageToken = result.nextPageToken;
-      if (!pageToken || repeatsPage) break;
+      if (!pageToken || seenPageTokens.has(pageToken)) break;
+      seenPageTokens.add(pageToken);
     }
     if (requireComplete && (pageToken || items.length > limit)) throw new GoogleApiError(409, 'uncertain');
     return items.slice(0, limit);
@@ -579,11 +1762,15 @@ export class GoogleApi implements GoogleWorkspace {
     }
   }
 
-  async #send(url: string, init: RequestInit = {}): Promise<Response> {
+  async #send(url: string, init: RequestInit = {}, options: {
+    beforeFirstRequest?: () => Promise<void>;
+    retryUnauthorized?: boolean;
+  } = {}): Promise<Response> {
     let token = await this.options.accessToken();
     if (!token) throw new GoogleApiError(401, 'unlinked');
-    const run = async (accessToken: string): Promise<Response> => {
+    const run = async (accessToken: string, prepare?: () => Promise<void>): Promise<Response> => {
       await this.options.beforeDispatch?.();
+      await prepare?.();
       try {
         const headers = new Headers(init.headers);
         headers.set('authorization', `Bearer ${accessToken}`);
@@ -592,8 +1779,8 @@ export class GoogleApi implements GoogleWorkspace {
         throw new GoogleApiError(0);
       }
     };
-    let response = await run(token);
-    if (response.status === 401) {
+    let response = await run(token, options.beforeFirstRequest);
+    if (response.status === 401 && options.retryUnauthorized !== false) {
       await response.body?.cancel().catch(() => undefined);
       token = await this.options.accessToken(token);
       if (!token) throw new GoogleApiError(401, 'unlinked');

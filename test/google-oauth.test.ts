@@ -6,7 +6,7 @@ import pg from 'pg';
 import type { ChannelEvent } from '../src/channels.js';
 import { GoogleApiError } from '../src/google-api.js';
 import { googleConnectionCommand } from '../src/google-commands.js';
-import { GOOGLE_SCOPES, GoogleOnboarding, GoogleOAuthError, validateGoogleOAuthOptions } from '../src/google-oauth.js';
+import { GOOGLE_SCOPES, GoogleOnboarding, GoogleOAuthError, validateGoogleOAuthOptions, type GoogleConnectionStart } from '../src/google-oauth.js';
 import { JobLeaseLostError } from '../src/job-lease.js';
 
 const owner = { provider: 'telegram' as const, accountId: 'bot1', senderId: '81111' };
@@ -44,6 +44,37 @@ test('Google chat commands match only the private direct owner, including a manu
     input: { kind: 'text', text: '/google testCode12345678' } }, setup))?.text ?? '', /Google подключён/u);
   assert.match((await googleConnectionCommand({ ...event, input: { kind: 'text', text: '/google-disconnect' } }, setup))?.text ?? '', /отключена/u);
   assert.deepEqual(calls, ['lease', 'lease', 'whatsapp:testCode12345678', 'lease', 'disconnect']);
+});
+
+test('Google chat offers a private reconnect and explains where a loopback callback can run', async () => {
+  const calls: Array<{ senderId: string; forced: boolean }> = [];
+  const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  url.searchParams.set('redirect_uri', options.redirectUri);
+  const setup = {
+    onboarding: {
+      begin: async (identity: { senderId: string }, forced = false): Promise<GoogleConnectionStart> => {
+        calls.push({ senderId: identity.senderId, forced });
+        return forced ? { kind: 'authorize', url: url.href, replacing: true } : { kind: 'unavailable' };
+      },
+      confirm: async () => { assert.fail('No confirmation was sent'); },
+      disconnect: async () => { assert.fail('Reconnect leaves the current link in place'); },
+    },
+    isActive: async () => true,
+    checkLease: async () => undefined,
+  };
+  const event: ChannelEvent = { ...owner, chatId: owner.senderId, eventId: '2', receivedAt: new Date(0).toISOString(),
+    provenance: 'direct', input: { kind: 'text', text: '/google-reconnect@test_bot' } };
+  const replacement = await googleConnectionCommand(event, setup);
+  assert.match(replacement?.text ?? '', /заменит сохранённый доступ после подтверждения/u);
+  assert.match(replacement?.text ?? '', /в браузере на компьютере/u);
+  assert.ok(replacement?.text.endsWith(url.href));
+  for (const blocked of [{ ...event, chatId: 'group' }, { ...event, provenance: 'forwarded' as const }]) {
+    assert.doesNotMatch((await googleConnectionCommand(blocked, setup))?.text ?? '', /accounts\.google\.com/u);
+  }
+  const temporary = await googleConnectionCommand({ ...event, input: { kind: 'text', text: '/google' } }, setup);
+  assert.match(temporary?.text ?? '', /Пока не удалось проверить доступ к Google/u);
+  assert.doesNotMatch(temporary?.text ?? '', /accounts\.google\.com/u);
+  assert.deepEqual(calls, [{ senderId: owner.senderId, forced: true }, { senderId: owner.senderId, forced: false }]);
 });
 
 const nativeUrl = process.env.BRAIN_TEST_DATABASE_URL;
@@ -174,6 +205,138 @@ if (nativeUrl) {
       await app.confirm(owner, link2.confirmationCode);
       assert.notEqual((await app.get(owner))?.binding, workspace.binding);
       await assert.rejects(workspace.listEvents(window), (value: unknown) => value instanceof GoogleApiError && value.reason === 'unlinked');
+    } finally {
+      await pool.end();
+      await ownerPool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await ownerPool.end();
+    }
+  });
+
+  test('native Google OAuth recovers revoked grants and replaces them only after the owning chat confirms', async () => {
+    const schema = `test_google_recovery_${randomUUID().replaceAll('-', '')}`;
+    const ownerPool = new pg.Pool({ connectionString: nativeUrl });
+    const pool = new pg.Pool({ connectionString: nativeUrl, options: `-c search_path=${schema}` });
+    const window = { timeMin: '2026-12-18T00:00:00Z', timeMax: '2026-12-19T00:00:00Z' };
+    const refreshes: string[] = [];
+    const calendarCalls: string[] = [];
+    let firstRefresh: 'unavailable' | 'revoked' = 'unavailable';
+    let now = Date.now();
+    const request: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'oauth2.googleapis.com') {
+        assert.equal(url.pathname, '/token');
+        const form = new URLSearchParams(String(init?.body));
+        if (form.get('grant_type') === 'authorization_code') {
+          const account = form.get('code');
+          assert.ok(account);
+          return Response.json({ access_token: `access-${account}`, refresh_token: `refresh-${account}`,
+            expires_in: account === 'first' ? 120 : 3600, token_type: 'Bearer',
+            scope: (account === 'incomplete' ? GOOGLE_SCOPES.slice(0, 1) : GOOGLE_SCOPES).join(' ') });
+        }
+        assert.equal(form.get('grant_type'), 'refresh_token');
+        const token = form.get('refresh_token');
+        assert.equal(token, 'refresh-first');
+        refreshes.push(token);
+        return firstRefresh === 'unavailable' ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+          : Response.json({ error: 'invalid_grant' }, { status: 400 });
+      }
+      assert.equal(url.hostname, 'www.googleapis.com');
+      assert.equal(url.pathname, '/calendar/v3/calendars/primary/events');
+      assert.equal(init?.method ?? 'GET', 'GET');
+      const token = new Headers(init?.headers).get('authorization');
+      assert.ok(token);
+      calendarCalls.push(token);
+      return Response.json({ items: [] });
+    };
+    const app = new GoogleOnboarding(pool, Buffer.alloc(32, 20), options, request, () => now);
+    const active = () => true;
+    const unlinked = (error: unknown) => error instanceof GoogleApiError && error.reason === 'unlinked';
+
+    function stateFrom(url: string): string {
+      const state = new URL(url).searchParams.get('state');
+      assert.ok(state);
+      return state;
+    }
+
+    async function connect(identity: typeof owner, code: string) {
+      const start = await app.begin(identity);
+      assert.equal(start.kind, 'authorize');
+      const link = await app.complete({ state: stateFrom(start.url), code }, active);
+      await app.confirm(identity, link.confirmationCode);
+      const workspace = await app.get(identity);
+      assert.ok(workspace);
+      return workspace;
+    }
+
+    try {
+      await ownerPool.query(`CREATE SCHEMA ${schema}`);
+      await pool.query(await readFile(new URL('../../migrations/017_google_workspace.sql', import.meta.url), 'utf8'));
+      const first = await connect(owner, 'first');
+      const second = await connect(otherChat, 'second');
+      assert.equal((await app.begin(owner)).kind, 'connected');
+      assert.equal(refreshes.length, 0);
+      await first.listEvents(window);
+
+      const incomplete = await app.begin(owner, true);
+      assert.equal(incomplete.kind, 'authorize');
+      assert.equal((await app.get(owner))?.binding, first.binding);
+      await assert.rejects(app.complete({ state: stateFrom(incomplete.url), code: 'incomplete' }, active), oauth('scope'));
+      assert.equal((await app.get(owner))?.binding, first.binding);
+      await first.listEvents(window);
+
+      now += 120_000;
+      assert.equal((await app.begin(owner)).kind, 'unavailable');
+      assert.equal((await app.get(owner))?.binding, first.binding);
+      assert.equal((await app.begin(otherChat)).kind, 'connected');
+      assert.equal((await app.get(otherChat))?.binding, second.binding);
+      assert.equal(refreshes.length, 1);
+
+      firstRefresh = 'revoked';
+      const recovery = await app.begin(owner);
+      assert.equal(recovery.kind, 'authorize');
+      assert.equal((await app.get(owner))?.binding, first.binding);
+      assert.deepEqual(await app.begin(owner), recovery);
+      await assert.rejects(first.listEvents(window), unlinked);
+      assert.equal(refreshes.length, 2);
+      const restored = await app.complete({ state: stateFrom(recovery.url), code: 'restored' }, active);
+      assert.equal((await app.begin(owner)).kind, 'awaiting_confirmation');
+      assert.equal((await app.get(owner))?.binding, first.binding);
+      await assert.rejects(app.confirm(otherChat, restored.confirmationCode), oauth('invalid-code'));
+      await second.listEvents(window);
+      await app.confirm(owner, restored.confirmationCode);
+      await assert.rejects(app.confirm(owner, restored.confirmationCode), oauth('invalid-code'));
+      const replacement = await app.get(owner);
+      assert.ok(replacement);
+      assert.notEqual(replacement.binding, first.binding);
+      await assert.rejects(first.listEvents(window), unlinked);
+      await assert.rejects(first.createEvent({ title: 'Old approval', start: window.timeMin, end: '2026-12-18T01:00:00Z',
+        timeZone: 'UTC' }, 'before-replacement'), unlinked);
+      await replacement.listEvents(window);
+
+      const forced = await app.begin(owner, true);
+      assert.equal(forced.kind, 'authorize');
+      const forcedState = stateFrom(forced.url);
+      assert.deepEqual(await app.begin(owner, true), forced);
+      assert.equal((await app.get(owner))?.binding, replacement.binding);
+      await app.cancel(forcedState);
+      await assert.rejects(app.complete({ state: forcedState, code: 'cancelled' }, active), oauth('invalid-state'));
+      assert.equal((await app.get(owner))?.binding, replacement.binding);
+
+      const switchRequest = await app.begin(owner, true);
+      assert.equal(switchRequest.kind, 'authorize');
+      const switched = await app.complete({ state: stateFrom(switchRequest.url), code: 'switched' }, active);
+      await assert.rejects(app.confirm(otherChat, switched.confirmationCode), oauth('invalid-code'));
+      await replacement.listEvents(window);
+      await app.confirm(owner, switched.confirmationCode);
+      await assert.rejects(replacement.listEvents(window), unlinked);
+      const switchedWorkspace = await app.get(owner);
+      assert.ok(switchedWorkspace && switchedWorkspace.binding !== replacement.binding);
+      await switchedWorkspace.listEvents(window);
+
+      assert.equal((await app.get(otherChat))?.binding, second.binding);
+      await second.listEvents(window);
+      assert.deepEqual(calendarCalls, ['Bearer access-first', 'Bearer access-first', 'Bearer access-second',
+        'Bearer access-restored', 'Bearer access-restored', 'Bearer access-switched', 'Bearer access-second']);
     } finally {
       await pool.end();
       await ownerPool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

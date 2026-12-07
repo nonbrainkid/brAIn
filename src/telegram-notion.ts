@@ -1,4 +1,5 @@
 import { telegramWorkspaces } from './config.js';
+import { NotionNotePublisher, NotionPublicationError } from './note-notion-api.js';
 import { createNotionWorkspace } from './notion-mcp.js';
 import type { NotionOnboarding } from './notion-oauth.js';
 import type { TelegramIdentity } from './telegram-profiles.js';
@@ -26,6 +27,47 @@ export class TelegramNotion {
     const linked = await this.onboarding?.get(identity);
     if (!linked) return null;
     return { token: linked.token, dataSourceIds: linked.dataSourceIds, timezone: 'Asia/Almaty' };
+  }
+
+  async notePublisher(identity: TelegramIdentity, beforeDispatch: () => Promise<void>) {
+    const manual = this.manual.get(identity.senderId);
+    const onboarding = manual ? undefined : this.onboarding;
+    const linked = await onboarding?.getForPublication(identity);
+    const settings = manual ?? linked;
+    if (!settings) return null;
+
+    const binding = workspaceKey(settings.dataSourceIds);
+    const checkBinding = async () => {
+      await beforeDispatch();
+      if (manual) {
+        if (this.manual.get(identity.senderId) !== manual) throw new NotionPublicationError('definite');
+      } else {
+        const current = await onboarding?.getForPublication(identity);
+        if (!current || current.generation !== linked?.generation || workspaceKey(current.dataSourceIds) !== binding) {
+          throw new NotionPublicationError('definite');
+        }
+      }
+    };
+    const request = this.wrapRequest(fetch, checkBinding);
+    let token = settings.token;
+    const authenticatedRequest: typeof fetch = async (input, init) => {
+      if (!onboarding || !linked) return request(input, init);
+      const usedToken = token;
+      const headers = new Headers(init?.headers);
+      headers.set('authorization', `Bearer ${usedToken}`);
+      const response = await request(input, { ...init, headers });
+      if (response.status !== 401) return response;
+      await checkBinding();
+      const refreshed = await onboarding.refresh(identity, usedToken, linked.generation).catch(() => null);
+      if (!refreshed || workspaceKey(refreshed.dataSourceIds) !== binding) return response;
+      token = refreshed.token;
+      headers.set('authorization', `Bearer ${token}`);
+      await response.body?.cancel().catch(() => undefined);
+      return request(input, { ...init, headers, signal: AbortSignal.timeout(7_000) });
+    };
+
+    const sourceId = settings.dataSourceIds.note;
+    return { sourceId, publisher: new NotionNotePublisher({ token, sourceId }, authenticatedRequest) };
   }
 
   manualSources(): string[] {

@@ -20,6 +20,7 @@ import { Inbox, type InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
 import { createNotionWorkspace, NotionWorkspaceError } from './notion-mcp.js';
 import { createNotionBudgetedFetch } from './notion-request-budget.js';
+import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { UsageLedger } from './usage-ledger.js';
 import { privacySubject } from './telegram-privacy.js';
 import { SubscriptionAccess, SubscriptionInactiveError } from './subscriptions.js';
@@ -33,6 +34,8 @@ const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const outgoingDecision = new RegExp('^([cd]):(' + uuid + ')$|^(u):(' + uuid + '):([0-7])$', 'u');
 const incomingDecision = new RegExp('^/(confirm|decline) (' + uuid + ')$|^/(undo) (' + uuid + '):([0-7])$', 'u');
 const commands = { c: 'confirm', d: 'decline', u: 'undo' } as const;
+// WhatsApp has no inline buttons. A saved note's Telegram buttons become the matching note commands.
+const noteButton = new RegExp('^n:([so]):(' + uuid + ')$', 'u');
 
 class WhatsAppPilotError extends Error {}
 
@@ -72,6 +75,8 @@ export async function resolveWhatsAppShortUndo(event: ChannelEvent, journal: Pic
 
 export function renderWhatsAppReply(reply: AgentReply): string {
   const lines = (reply.buttons ?? []).flatMap((button) => {
+    const note = noteButton.exec(button.data);
+    if (note) return [`${button.text}: /note-${note[1] === 'o' ? 'original' : 'show'} ${note[2]}`];
     const match = outgoingDecision.exec(button.data);
     if (!match) return [];
     const code = (match[1] ?? match[3]) as keyof typeof commands;
@@ -316,7 +321,9 @@ async function main(useWaha: boolean): Promise<void> {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 
+  let releasePrivacyRuntime: (() => Promise<void>) | undefined;
   try {
+    releasePrivacyRuntime = await acquirePrivacyRuntime(pool);
     const connection = await pool.connect();
     connection.on('error', () => {
       console.error('WhatsApp worker lost its PostgreSQL session.');
@@ -426,6 +433,7 @@ async function main(useWaha: boolean): Promise<void> {
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    await releasePrivacyRuntime?.();
     await pool.end();
   }
 }
@@ -436,7 +444,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (args.length && (args.length !== 1 || args[0] !== '--waha')) throw new WhatsAppPilotError('Use the official command or start:waha-pilot.');
     await main(args[0] === '--waha');
   } catch (error) {
-    console.error(error instanceof WhatsAppPilotError ? error.message : 'WhatsApp pilot could not start or continue. Check configuration and PostgreSQL.');
+    console.error(error instanceof WhatsAppPilotError || error instanceof PrivacyRestoreGateError
+      ? error.message : 'WhatsApp pilot could not start or continue. Check configuration and PostgreSQL.');
     process.exitCode = 1;
   }
 }

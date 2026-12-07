@@ -19,11 +19,28 @@ export class SubscriptionAccess {
     return privacySubject(this.key, identity.provider, identity.accountId, identity.senderId);
   }
 
-  async isActive(identity: EntitlementIdentity): Promise<boolean> {
-    const { rows } = await this.pool.query<{ active: boolean }>(`
+  async isActive(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<boolean> {
+    const { rows } = await db.query<{ active: boolean }>(`
       SELECT active FROM subscription_access WHERE subject_key = $1 AND provider = $2 AND account_id = $3
     `, [this.subject(identity), identity.provider, identity.accountId]);
     return rows[0]?.active ?? this.bootstrap(identity);
+  }
+
+  async canAcceptPilotInvite(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<boolean> {
+    if (identity.provider !== 'telegram' || this.bootstrap(identity)) return false;
+    const existing = await db.query('SELECT 1 FROM subscription_access WHERE subject_key = $1', [this.subject(identity)]);
+    return existing.rowCount === 0;
+  }
+
+  async grantPilotAccess(identity: EntitlementIdentity, db: Pick<Pool, 'query'>): Promise<boolean> {
+    if (identity.provider !== 'telegram' || this.bootstrap(identity)) return false;
+    const subject = this.subject(identity);
+    const granted = await db.query(`
+      INSERT INTO subscription_access (subject_key, provider, account_id, active, sealed_sender)
+      VALUES ($1, $2, $3, true, $4)
+      ON CONFLICT (subject_key) DO NOTHING
+    `, [subject, identity.provider, identity.accountId, this.seal(subject, identity.senderId)]);
+    return granted.rowCount === 1;
   }
 
   async set(identity: EntitlementIdentity, active: boolean): Promise<void> {
@@ -37,9 +54,9 @@ export class SubscriptionAccess {
     `, [subject, identity.provider, identity.accountId, active, sealedSender]);
   }
 
-  async restoreDestination(identity: EntitlementIdentity): Promise<void> {
+  async restoreDestination(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<void> {
     const subject = this.subject(identity);
-    await this.pool.query(`
+    await db.query(`
       UPDATE subscription_access SET sealed_sender = $2
       WHERE subject_key = $1 AND active = true AND sealed_sender IS NULL
     `, [subject, this.seal(subject, identity.senderId)]);

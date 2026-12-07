@@ -3,20 +3,28 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { Entry, MemorySearch } from './agent-contracts.js';
 import type { ChannelEvent } from './channels.js';
+import type { RestoredNoteReceipt } from './privacy-restore.js';
 
 export const noteStyles = ['verbatim', 'clean', 'polished'] as const;
 export type NoteStyle = typeof noteStyles[number];
 export const defaultNoteStyle: NoteStyle = 'clean';
 export const maxNoteLength = 6000;
+export const maxNoteTags = 4;
+export const maxNoteTagLength = 40;
+export const maxExportNotes = 10;
 
 const noteStyle = z.enum(noteStyles);
 const noteId = z.uuid();
 const noteTitle = z.string().trim().min(1).max(180);
 const noteText = z.string().min(1).max(maxNoteLength).refine((value) => value.trim().length > 0);
+const noteTag = z.string().trim().min(1).max(maxNoteTagLength)
+  .regex(/^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[ -](?=[\p{L}\p{N}]))*$/u);
+export const noteTagsSchema = z.array(noteTag).max(maxNoteTags);
 export const noteDraftSchema = z.strictObject({
   title: noteTitle,
   source: noteText,
   body: noteText,
+  tags: noteTagsSchema.optional(),
   transcript: noteText.optional(),
   originalRequest: noteText.optional(),
   mode: noteStyle,
@@ -37,12 +45,34 @@ const attachedDocument = z.strictObject({
     && parsed.pathname.split('/').slice(1, 4).join('/') === 'document/d/' + id;
 });
 export type NoteDocument = z.infer<typeof attachedDocument>;
-const payloadSchema = noteDraftSchema.extend({ document: attachedDocument.optional() });
+const captureKey = z.string().regex(/^[a-f0-9]{64}$/u);
+const payloadSchema = noteDraftSchema.extend({
+  document: attachedDocument.optional(), correctedSource: noteText.optional(), captureSourceKey: captureKey.optional(),
+});
 type NotePayload = z.infer<typeof payloadSchema>;
 type NoteStatus = 'open' | 'cancelled';
 export type SecondBrainNote = NoteDraft & {
   id: string; status: NoteStatus; receivedAt: string; lastEditedAt: string;
   documentId?: string; documentBinding?: string; publishedBodyHash?: string; url?: string;
+  correctedSource?: string;
+};
+export type NoteExportSnapshot = {
+  notes: SecondBrainNote[];
+  links: { from: string; to: string }[];
+};
+
+export function noteExportVersion(snapshot: NoteExportSnapshot): string {
+  const notes = snapshot.notes.map(({ id, lastEditedAt }) => `${id}:${lastEditedAt}`).sort();
+  const links = snapshot.links.map(({ from, to }) => `${from}:${to}`).sort();
+  return JSON.stringify([notes, links]);
+}
+
+type LinkedNote = Pick<SecondBrainNote, 'id' | 'title'>;
+export type SecondBrainNoteLinks = {
+  related: { note: LinkedNote; tags: string[] }[];
+  outgoing: LinkedNote[];
+  incoming: LinkedNote[];
+  truncated: boolean;
 };
 export type NoteChanges = Partial<Pick<SecondBrainNote, 'title' | 'body' | 'mode' | 'status'>>;
 type NoteRewrite = Pick<NoteDraft, 'mode' | 'body'>;
@@ -51,9 +81,13 @@ export function noteBodyHash(text: string): string {
   return createHash('sha256').update(text.replaceAll('\r\n', '\n').trimEnd(), 'utf8').digest('hex');
 }
 
+export function currentNoteDocumentUrl(note: SecondBrainNote): string | undefined {
+  if (note.url && (note.correctedSource === undefined || note.publishedBodyHash === noteBodyHash(note.body))) return note.url;
+}
+
 function editPayload(before: NotePayload, changes: Omit<NoteChanges, 'status'>): NotePayload {
   const mode = changes.mode ?? before.mode;
-  const body = changes.mode === 'verbatim' ? before.source : changes.body ?? before.body;
+  const body = changes.mode === 'verbatim' ? before.correctedSource ?? before.source : changes.body ?? before.body;
   const document = before.document && !before.document.publishedBodyHash && body !== before.body
     ? { ...before.document, publishedBodyHash: noteBodyHash(before.body) } : before.document;
   return { ...before, title: changes.title ?? before.title, body, mode, ...(document ? { document } : {}) };
@@ -66,15 +100,23 @@ export class SecondBrainConflictError extends Error {
   }
 }
 
+export class SecondBrainForgottenError extends Error {
+  constructor() {
+    super('Second brain note was forgotten');
+    this.name = 'SecondBrainForgottenError';
+  }
+}
+
 export type NoteCommand =
   | { kind: 'capture'; text: string; mode?: NoteStyle }
+  | { kind: 'correct'; id: string; text: string }
   | { kind: 'recall'; query: string }
   | { kind: 'style'; mode?: NoteStyle }
   | { kind: 'show'; id: string; original: boolean }
   | { kind: 'invalid'; usage: string };
 
 export function parseNoteCommand(text: string): NoteCommand | null {
-  const match = /^\/(note-style|note-show|note-original|notes|note)(?:@[\w_]+)?(?:\r\n|\s|$)/iu.exec(text.trimStart());
+  const match = /^\/(note-style|note-show|note-original|note-correct|notes|note)(?:@[\w_]+)?(?:\r\n|\s|$)/iu.exec(text.trimStart());
   if (!match) return null;
   const command = match[1]!.toLowerCase();
   const argument = text.trimStart().slice(match[0].length);
@@ -94,6 +136,13 @@ export function parseNoteCommand(text: string): NoteCommand | null {
     return id.success ? { kind: 'show', id: id.data, original: command === 'note-original' }
       : { kind: 'invalid', usage: '/' + command + ' <note ID>' };
   }
+  if (command === 'note-correct') {
+    const correction = /^\s*(\S+)(?:\r\n|\s)([\s\S]+)$/u.exec(argument);
+    const id = noteId.safeParse(correction?.[1]);
+    const body = noteText.safeParse(correction?.[2]);
+    return id.success && body.success ? { kind: 'correct', id: id.data, text: body.data }
+      : { kind: 'invalid', usage: '/note-correct <ID заметки> <обновлённый текст>' };
+  }
   const modeMatch = /^\s*(?:--)?(verbatim|clean|polished)(?:\r\n|\s|$)/iu.exec(argument);
   const body = modeMatch ? argument.slice(modeMatch[0].length) : argument.replace(/^--(?:\r\n|\s)/u, '');
   if (!noteText.safeParse(body).success) return { kind: 'invalid', usage: '/note [verbatim|clean|polished] <text>' };
@@ -108,7 +157,36 @@ type NoteRow = {
   id: string; operation_key: string; sealed_note: Buffer; status: NoteStatus; received_at: Date; updated_at: Date;
 };
 
-const words = (value: string) => value.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+type ForgetConfirmationRow = { note_id: string; version_key: string; expires_at: Date };
+type NoteTransaction = Pick<PoolClient, 'query'>;
+type ForgetOptions = {
+  verifyJob(client: NoteTransaction): Promise<void>;
+  scrub(client: NoteTransaction, note: SecondBrainNote, matchesOperation: (operationId: string) => boolean): Promise<string[]>;
+};
+
+function versionKey(row: NoteRow): string {
+  // Document attachments re-seal the row without changing its text revision.
+  return createHash('sha256').update(row.status).update(row.updated_at.toISOString()).update(row.sealed_note).digest('hex');
+}
+
+const noteWords = /[\p{L}\p{M}\p{N}]+/gu;
+const normalizeNoteText = (value: string) => value.normalize('NFKC').toLowerCase().replaceAll('ё', 'е');
+const words = (value: string) => normalizeNoteText(value).match(noteWords) ?? [];
+const linkedNoteLimit = 5;
+const relatedCandidateLimit = 200;
+
+export function groundedNoteTags(value: unknown, source: string): string[] {
+  if (!Array.isArray(value)) return [];
+  const authored = ` ${words(source).join(' ')} `;
+  const grounded = new Map<string, string>();
+  for (const item of value.slice(0, maxNoteTags)) {
+    const tag = noteTag.safeParse(item);
+    if (!tag.success) continue;
+    const phrase = words(tag.data).join(' ');
+    if (authored.includes(` ${phrase} `) && !grounded.has(phrase)) grounded.set(phrase, tag.data);
+  }
+  return [...grounded.values()];
+}
 
 function terms(value: string): string[] {
   return [...new Set(words(value))];
@@ -123,6 +201,53 @@ export function boundNoteText(value: string, length: number): string {
   return value.slice(0, length).replace(/[\uD800-\uDBFF]$/u, '');
 }
 
+const questionWords = new Set([
+  'about', 'could', 'find', 'from', 'have', 'know', 'many', 'much', 'note', 'notes', 'please', 'show', 'tell', 'that',
+  'their', 'these', 'this', 'those', 'want', 'were', 'what', 'when', 'where', 'which', 'with', 'would', 'your',
+  'было', 'вроде', 'где', 'зачем', 'когда', 'какая', 'какие', 'какой', 'который', 'можно', 'найди', 'найти', 'покажи',
+  'помнишь', 'почему', 'про', 'расскажи', 'скажи', 'сколько', 'только', 'сейчас', 'чтобы', 'запись', 'заметка', 'заметки',
+  'маған', 'жазба', 'қандай', 'қанша', 'қалай', 'қайда', 'қайсы', 'қашан', 'неге', 'үшін', 'туралы', 'айтшы', 'көрсет',
+]);
+
+function* originalAnchors(value: string): Generator<{ key: string; index: number; code: boolean }> {
+  for (const span of value.matchAll(/[\p{L}\p{M}\p{N}]+(?:[\p{Pd}/][\p{L}\p{M}\p{N}]+)*/gu)) {
+    const key = normalizeNoteText(span[0]).replace(/\p{Pd}/gu, '-');
+    if (/\p{L}/u.test(key) && /\p{N}/u.test(key)) {
+      // A code is one anchor. Searching for PCM-42 should not expose a capture for PCM-43.
+      yield { key, index: span.index, code: true };
+      continue;
+    }
+    for (const word of span[0].matchAll(noteWords)) {
+      const normalized = normalizeNoteText(word[0]);
+      if (normalized.length >= 4 && /\p{L}/u.test(normalized) && !questionWords.has(normalized)) {
+        yield { key: normalized, index: span.index + word.index, code: false };
+      }
+    }
+  }
+}
+
+function originalEvidence(note: SecondBrainNote, query: string): string | undefined {
+  if (note.correctedSource !== undefined || !query) return;
+  const requested = Array.from(originalAnchors(query), ({ key }) => key);
+  if (!requested.length) return;
+  const visible = new Set(Array.from(originalAnchors([note.title, note.body, ...(note.tags ?? [])].join('\n')), ({ key }) => key));
+  const wanted = new Set(requested.filter((key) => !visible.has(key)));
+  if (!wanted.size) return;
+  let anchor: number | undefined;
+  for (const { key, index, code } of originalAnchors(note.source)) {
+    if (!wanted.has(key)) continue;
+    anchor ??= index;
+    if (code) {
+      anchor = index;
+      break;
+    }
+  }
+  if (anchor === undefined) return;
+  const start = Math.max(0, anchor - 180);
+  const excerpt = boundNoteText(note.source.slice(start).replace(/^[\uDC00-\uDFFF]/u, ''), 498);
+  return (start ? '…' : '') + excerpt + (start + excerpt.length < note.source.length ? '…' : '');
+}
+
 function asMemoryEntry(note: SecondBrainNote, query: string): Entry {
   let body = note.body;
   if (body.length > 1500) {
@@ -132,8 +257,10 @@ function asMemoryEntry(note: SecondBrainNote, query: string): Entry {
     const start = Math.max(0, (indices.length ? Math.min(...indices) : 0) - 320);
     body = (start ? '…' : '') + boundNoteText(body.slice(start).replace(/^[\uDC00-\uDFFF]/u, ''), 1498) + '…';
   }
+  const url = currentNoteDocumentUrl(note);
+  const originalExcerpt = originalEvidence(note, query);
   return { id: note.id, kind: 'note', title: note.title, scheduledAt: null, body, status: note.status,
-    lastEditedAt: note.lastEditedAt, ...(note.url ? { url: note.url } : {}) };
+    lastEditedAt: note.lastEditedAt, ...(originalExcerpt ? { originalExcerpt } : {}), ...(url ? { url } : {}) };
 }
 
 export class SecondBrain {
@@ -169,7 +296,7 @@ export class SecondBrain {
   async findByOperation(subjectKey: string, operationId: string): Promise<SecondBrainNote | null> {
     const { rows: [row] } = await this.pool.query<NoteRow>(`
       SELECT * FROM second_brain_notes WHERE subject_key = $1 AND operation_key = $2
-    `, [subjectKey, this.#digest([subjectKey, 'operation', operationId])]);
+    `, [subjectKey, this.#operationKey(subjectKey, operationId)]);
     return row ? this.#note(subjectKey, row) : null;
   }
 
@@ -178,12 +305,16 @@ export class SecondBrain {
     return this.create(subjectKey, secondBrainEventOperation(event), draft, event.receivedAt);
   }
 
-  async create(subjectKey: string, operationId: string, draft: NoteDraft, receivedAt?: string): Promise<SecondBrainNote> {
-    const payload = noteDraftSchema.parse(draft);
+  async create(subjectKey: string, operationId: string, draft: NoteDraft, receivedAt?: string,
+    captureSourceKey?: string): Promise<SecondBrainNote> {
+    const authored = noteDraftSchema.parse(draft);
+    const sourceKey = captureKey.optional().parse(captureSourceKey);
+    const payload: NotePayload = { ...authored, ...(sourceKey ? { captureSourceKey: sourceKey } : {}) };
     if (payload.mode === 'verbatim' && payload.body !== payload.source) throw new Error('Invalid verbatim note');
     const timestamp = z.iso.datetime({ offset: true }).parse(receivedAt ?? payload.receivedAt ?? new Date().toISOString());
-    const operation = this.#digest([subjectKey, 'operation', operationId]);
+    const operation = this.#operationKey(subjectKey, operationId);
     return this.#write(subjectKey, timestamp, async (client) => {
+      if (await this.#isForgotten(client, subjectKey, operation, sourceKey, timestamp)) throw new SecondBrainForgottenError();
       const id = randomUUID();
       const { rows: [created] } = await client.query<NoteRow>(`
         INSERT INTO second_brain_notes (subject_key, id, operation_key, sealed_note, search_keys, status, received_at)
@@ -208,6 +339,201 @@ export class SecondBrain {
     return row ? this.#note(subjectKey, row) : null;
   }
 
+  async exportNotes(subjectKey: string, ids: readonly string[]): Promise<NoteExportSnapshot | null> {
+    if (!subjectKey || ids.length < 1 || ids.length > maxExportNotes || ids.some((id) => !noteId.safeParse(id).success)) return null;
+    const selected = ids.map((id) => id.toLowerCase());
+    if (new Set(selected).size !== selected.length) return null;
+
+    return this.#write(subjectKey, undefined, async (client) => {
+      const { rows: notes } = await client.query<NoteRow>(`
+        SELECT * FROM second_brain_notes
+        WHERE subject_key = $1 AND id = ANY($2::uuid[]) AND status = 'open'
+        ORDER BY id
+      `, [subjectKey, selected]);
+      if (notes.length !== selected.length) return null;
+
+      const { rows: links } = await client.query<NoteExportSnapshot['links'][number]>(`
+        SELECT from_note_id AS "from", to_note_id AS "to"
+        FROM second_brain_note_links
+        WHERE subject_key = $1 AND from_note_id = ANY($2::uuid[]) AND to_note_id = ANY($2::uuid[])
+        ORDER BY from_note_id, to_note_id
+      `, [subjectKey, selected]);
+      return { notes: notes.map((row) => this.#note(subjectKey, row)), links };
+    });
+  }
+
+  async linkedNotes(subjectKey: string, id: string): Promise<SecondBrainNoteLinks | null> {
+    if (!noteId.safeParse(id).success) return null;
+    return this.#write(subjectKey, undefined, async (client) => {
+      const { rows: [anchor] } = await client.query<NoteRow>(`
+        SELECT * FROM second_brain_notes WHERE subject_key = $1 AND id = $2 AND status = 'open'
+      `, [subjectKey, id]);
+      if (!anchor) return null;
+
+      const { rows: outgoing } = await client.query<NoteRow>(`
+        SELECT note.* FROM second_brain_note_links AS link
+        JOIN second_brain_notes AS note ON note.subject_key = link.subject_key AND note.id = link.to_note_id
+        WHERE link.subject_key = $1 AND link.from_note_id = $2 AND note.status = 'open'
+        ORDER BY note.received_at DESC, note.id DESC LIMIT $3
+      `, [subjectKey, id, linkedNoteLimit + 1]);
+      const { rows: incoming } = await client.query<NoteRow>(`
+        SELECT note.* FROM second_brain_note_links AS link
+        JOIN second_brain_notes AS note ON note.subject_key = link.subject_key AND note.id = link.from_note_id
+        WHERE link.subject_key = $1 AND link.to_note_id = $2 AND note.status = 'open'
+        ORDER BY note.received_at DESC, note.id DESC LIMIT $3
+      `, [subjectKey, id, linkedNoteLimit + 1]);
+
+      const { tags = [] } = this.#decode(subjectKey, anchor);
+      const tagsByKey = new Map(tags.map((tag) => [normalizeNoteText(tag), tag]));
+      const keys = this.#searchDigests(subjectKey, tags.flatMap(terms));
+      const { rows: candidates } = keys.length ? await client.query<NoteRow>(`
+        SELECT note.* FROM second_brain_notes AS note
+        WHERE note.subject_key = $1 AND note.id <> $2 AND note.status = 'open' AND note.search_keys && $3::text[]
+          AND NOT EXISTS (SELECT 1 FROM second_brain_note_links AS link WHERE link.subject_key = $1
+            AND link.from_note_id = $2 AND link.to_note_id = note.id)
+          AND NOT EXISTS (SELECT 1 FROM second_brain_note_links AS link WHERE link.subject_key = $1
+            AND link.to_note_id = $2 AND link.from_note_id = note.id)
+        ORDER BY note.received_at DESC, note.id DESC LIMIT $4
+      `, [subjectKey, id, keys, relatedCandidateLimit + 1]) : { rows: [] };
+      const related = candidates.slice(0, relatedCandidateLimit).flatMap((row) => {
+        const decoded = this.#decode(subjectKey, row);
+        const available = new Set((decoded.tags ?? []).map(normalizeNoteText));
+        const shared = [...tagsByKey].flatMap(([key, tag]) => available.has(key) ? [tag] : []);
+        return shared.length ? [{ note: { id: row.id, title: decoded.title }, tags: shared }] : [];
+      });
+      related.sort((first, second) => second.tags.length - first.tags.length);
+
+      const summaries = (rows: NoteRow[]): LinkedNote[] => rows.slice(0, linkedNoteLimit)
+        .map((row) => ({ id: row.id, title: this.#decode(subjectKey, row).title }));
+      return { related: related.slice(0, linkedNoteLimit), outgoing: summaries(outgoing), incoming: summaries(incoming),
+        truncated: candidates.length > relatedCandidateLimit
+          || [related, outgoing, incoming].some((items) => items.length > linkedNoteLimit) };
+    });
+  }
+
+  async setNoteLink(subjectKey: string, fromId: string, toId: string, link: boolean, receivedAt: string,
+    verifyJob: (client: NoteTransaction) => Promise<void>): Promise<'linked' | 'unlinked' | 'unavailable'> {
+    if (!noteId.safeParse(fromId).success || !noteId.safeParse(toId).success || fromId.toLowerCase() === toId.toLowerCase()) {
+      return 'unavailable';
+    }
+    const timestamp = z.iso.datetime({ offset: true }).parse(receivedAt);
+    return this.#write(subjectKey, timestamp, async (client) => {
+      const activeNotes = await client.query(`
+        SELECT id FROM second_brain_notes WHERE subject_key = $1 AND id IN ($2, $3) AND status = 'open'
+      `, [subjectKey, fromId, toId]);
+      if (activeNotes.rowCount !== 2) return 'unavailable';
+
+      await verifyJob(client);
+      if (link) {
+        await client.query(`
+          INSERT INTO second_brain_note_links (subject_key, from_note_id, to_note_id)
+          VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
+        `, [subjectKey, fromId, toId]);
+        return 'linked';
+      }
+      await client.query(`
+        DELETE FROM second_brain_note_links WHERE subject_key = $1 AND from_note_id = $2 AND to_note_id = $3
+      `, [subjectKey, fromId, toId]);
+      return 'unlinked';
+    });
+  }
+
+  async beginForget(subjectKey: string, id: string): Promise<{ token: string; title: string } | null> {
+    if (!noteId.safeParse(id).success) return null;
+    return this.#write(subjectKey, undefined, async (client) => {
+      const { rows: [row] } = await client.query<NoteRow>(`
+        SELECT * FROM second_brain_notes WHERE subject_key = $1 AND id = $2 FOR UPDATE
+      `, [subjectKey, id]);
+      if (!row) return null;
+      const token = randomUUID();
+      const { title } = this.#decode(subjectKey, row);
+      await client.query(`
+        INSERT INTO second_brain_forget_confirmations (subject_key, note_id, confirmation_key, version_key, expires_at)
+        VALUES ($1, $2, $3, $4, statement_timestamp() + interval '10 minutes')
+        ON CONFLICT (subject_key, note_id) DO UPDATE SET confirmation_key = EXCLUDED.confirmation_key,
+          version_key = EXCLUDED.version_key, expires_at = EXCLUDED.expires_at
+      `, [subjectKey, id, this.#confirmationKey(subjectKey, token), versionKey(row)]);
+      return { token, title };
+    });
+  }
+
+  async confirmForget(subjectKey: string, token: string, { verifyJob, scrub }: ForgetOptions):
+    Promise<'forgotten' | 'changed' | 'unavailable'> {
+    if (!noteId.safeParse(token).success) return 'unavailable';
+    const confirmationKey = this.#confirmationKey(subjectKey, token);
+    return this.#write(subjectKey, undefined, async (client) => {
+      await verifyJob(client);
+      const receipt = await client.query(`
+        SELECT 1 FROM second_brain_forgotten_notes
+        WHERE subject_key = $1 AND confirmation_key = $2 AND confirmation_expires_at > statement_timestamp()
+      `, [subjectKey, confirmationKey]);
+      if (receipt.rowCount) return 'forgotten';
+
+      const { rows: [confirmation] } = await client.query<ForgetConfirmationRow>(`
+        DELETE FROM second_brain_forget_confirmations
+        WHERE subject_key = $1 AND confirmation_key = $2 AND expires_at > statement_timestamp()
+        RETURNING note_id, version_key, expires_at
+      `, [subjectKey, confirmationKey]);
+      if (!confirmation) return 'unavailable';
+      const { rows: [row] } = await client.query<NoteRow>(`
+        SELECT * FROM second_brain_notes WHERE subject_key = $1 AND id = $2 FOR UPDATE
+      `, [subjectKey, confirmation.note_id]);
+      if (!row) return 'unavailable';
+      if (versionKey(row) !== confirmation.version_key) return 'changed';
+
+      const payload = this.#decode(subjectKey, row);
+      const captureSources = await scrub(client, this.#note(subjectKey, row, payload),
+        (operationId) => this.#operationKey(subjectKey, operationId) === row.operation_key);
+      const knownSources = new Set(captureSources.map((source) => captureKey.parse(source)));
+      if (payload.captureSourceKey) knownSources.add(payload.captureSourceKey);
+      await client.query(`
+        INSERT INTO second_brain_forgotten_notes (subject_key, note_id, operation_key, captured_at, capture_source_keys,
+          confirmation_key, confirmation_expires_at)
+        SELECT subject_key, id, operation_key, received_at, $3, $4, $5 FROM second_brain_notes
+        WHERE subject_key = $1 AND id = $2
+      `, [subjectKey, row.id, [...knownSources], confirmationKey, confirmation.expires_at]);
+      await client.query('DELETE FROM second_brain_notes WHERE subject_key = $1 AND id = $2', [subjectKey, row.id]);
+      return 'forgotten';
+    });
+  }
+
+  async forgottenCapture(subjectKey: string, sourceKey: string, receivedAt: string): Promise<boolean> {
+    return this.#isForgotten(this.pool, subjectKey, undefined, captureKey.parse(sourceKey),
+      z.iso.datetime({ offset: true }).parse(receivedAt));
+  }
+
+  /** Reapply an authenticated receipt inside the offline restore transaction. */
+  async restoreForgottenNote(client: Pick<PoolClient, 'query'>, receipt: RestoredNoteReceipt,
+    scrub: (note: SecondBrainNote | null, matchesOperation: (operationId: string) => boolean) => Promise<string[]>): Promise<boolean> {
+    const { subjectKey, noteId: id, operationKey, capturedAt, sourceKeys, confirmationKey, confirmationExpiresAt } = receipt;
+    const { rows: [row] } = await client.query<NoteRow & { same_capture: boolean }>(`
+      SELECT *, received_at = $3::timestamptz AS same_capture FROM second_brain_notes
+      WHERE subject_key = $1 AND id = $2 FOR UPDATE
+    `, [subjectKey, id, capturedAt]);
+    if (row && (row.operation_key !== operationKey || !row.same_capture)) throw new SecondBrainConflictError();
+    const additionalSources = await scrub(row ? this.#note(subjectKey, row) : null,
+      (operationId) => this.#operationKey(subjectKey, operationId) === operationKey);
+    const keys = [...new Set([...sourceKeys, ...additionalSources.map((source) => captureKey.parse(source))])];
+    const stored = await client.query(`
+      INSERT INTO second_brain_forgotten_notes (subject_key, note_id, operation_key, captured_at, capture_source_keys,
+        confirmation_key, confirmation_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (subject_key, note_id) DO UPDATE SET capture_source_keys = ARRAY(
+        SELECT DISTINCT unnest(second_brain_forgotten_notes.capture_source_keys || EXCLUDED.capture_source_keys)
+      ) WHERE second_brain_forgotten_notes.operation_key = EXCLUDED.operation_key
+        AND second_brain_forgotten_notes.captured_at = EXCLUDED.captured_at
+        AND second_brain_forgotten_notes.confirmation_key = EXCLUDED.confirmation_key
+        AND second_brain_forgotten_notes.confirmation_expires_at = EXCLUDED.confirmation_expires_at
+    `, [subjectKey, id, operationKey, capturedAt, keys, confirmationKey, confirmationExpiresAt]);
+    if (stored.rowCount !== 1) throw new SecondBrainConflictError();
+    if (!row) return false;
+    await client.query('DELETE FROM second_brain_notes WHERE subject_key = $1 AND id = $2', [subjectKey, id]);
+    return true;
+  }
+
+  async purgeForgetConfirmations(): Promise<void> {
+    await this.pool.query('DELETE FROM second_brain_forget_confirmations WHERE expires_at <= statement_timestamp()');
+  }
+
   async update(subjectKey: string, id: string, changes: NoteChanges, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
     const { status, ...checked } = z.strictObject({
       title: noteTitle.optional(), body: noteText.optional(), mode: noteStyle.optional(), status: z.enum(['open', 'cancelled']).optional(),
@@ -220,6 +546,20 @@ export class SecondBrain {
     const checked = z.strictObject({ mode: noteStyle, body: noteText }).parse(changes);
     const expected = z.iso.datetime().parse(expectedEditedAt);
     return this.#update(subjectKey, id, (before) => ({ payload: editPayload(before, checked) }), expected, true);
+  }
+
+  async correct(subjectKey: string, id: string, text: string, expectedEditedAt: string): Promise<SecondBrainNote | null> {
+    const correctedSource = noteText.parse(text);
+    const expected = z.iso.datetime().parse(expectedEditedAt);
+    return this.#update(subjectKey, id, (before) => ({
+      payload: editPayload({ ...before, correctedSource }, { mode: 'verbatim' }),
+    }), expected, true);
+  }
+
+  async setTags(subjectKey: string, id: string, tags: string[], expectedEditedAt: string): Promise<SecondBrainNote | null> {
+    const checked = noteTagsSchema.parse(tags);
+    const expected = z.iso.datetime().parse(expectedEditedAt);
+    return this.#update(subjectKey, id, (before) => ({ payload: { ...before, tags: checked } }), expected, true);
   }
 
   async attachDocument(subjectKey: string, id: string, document: NoteDocument, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
@@ -266,12 +606,34 @@ export class SecondBrain {
     return createHmac('sha256', this.#lookupKey).update(JSON.stringify(parts)).digest('base64url');
   }
 
+  #operationKey(subjectKey: string, operationId: string): string {
+    return this.#digest([subjectKey, 'operation', operationId]);
+  }
+
+  #confirmationKey(subjectKey: string, token: string): string {
+    return this.#digest([subjectKey, 'forget-confirmation', token]);
+  }
+
+  async #isForgotten(client: NoteTransaction, subjectKey: string, operation: string | undefined,
+    sourceKey: string | undefined, receivedAt: string): Promise<boolean> {
+    const result = await client.query(`
+      SELECT 1 FROM second_brain_forgotten_notes WHERE subject_key = $1 AND (
+        operation_key = $2 OR ($3::text IS NOT NULL AND (
+          capture_source_keys @> ARRAY[$3::text] OR (cardinality(capture_source_keys) = 0 AND captured_at = $4)
+        ))
+      ) LIMIT 1
+    `, [subjectKey, operation ?? null, sourceKey ?? null, receivedAt]);
+    return result.rowCount === 1;
+  }
+
   #searchDigests(subjectKey: string, words: string[]): string[] {
     return [...new Set(words)].map((word) => this.#digest([subjectKey, 'search', word]));
   }
 
   #index(subjectKey: string, payload: NotePayload): string[] {
-    return this.#searchDigests(subjectKey, terms([payload.title, payload.body, payload.source].join('\n')).flatMap(variants));
+    const content = [payload.title, payload.body, ...(payload.tags ?? [])];
+    if (payload.correctedSource === undefined) content.push(payload.source);
+    return this.#searchDigests(subjectKey, terms(content.join('\n')).flatMap(variants));
   }
 
   #seal(subjectKey: string, id: string, operation: string, payload: NotePayload): Buffer {
@@ -294,8 +656,8 @@ export class SecondBrain {
     }
   }
 
-  #note(subjectKey: string, row: NoteRow): SecondBrainNote {
-    const { document, ...payload } = this.#decode(subjectKey, row);
+  #note(subjectKey: string, row: NoteRow, decoded = this.#decode(subjectKey, row)): SecondBrainNote {
+    const { document, captureSourceKey: _captureSourceKey, ...payload } = decoded;
     return { ...payload, id: row.id, status: row.status, receivedAt: row.received_at.toISOString(),
       lastEditedAt: row.updated_at.toISOString(), ...(document ? { documentId: document.id, url: document.url,
         ...(document.binding ? { documentBinding: document.binding } : {}),
@@ -354,6 +716,8 @@ export class SecondBrain {
 }
 
 export async function deleteSecondBrainData(transaction: Pick<PoolClient, 'query'>, subjectKey: string): Promise<void> {
+  await transaction.query('DELETE FROM second_brain_forgotten_notes WHERE subject_key = $1', [subjectKey]);
+  // Deleting each note also removes its pending confirmation and links in both directions.
   await transaction.query('DELETE FROM second_brain_notes WHERE subject_key = $1', [subjectKey]);
   await transaction.query('DELETE FROM second_brain_preferences WHERE subject_key = $1', [subjectKey]);
 }
