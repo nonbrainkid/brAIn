@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>brAIn: выбор баннера</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: решающая записка владельцу — коротко, вывод первым, что сделать до 23:59.
+   IDEA: коридор Technopark EXPO — три баннера висят рядом на стене, как их увидят гости.
+   PICTURE: «стена» с тремя баннерами на полу-тени, рекомендованный подписан.
+   COLOUR and TYPE: нейтральный графит/бумага, цвет несут сами баннеры; Unbounded + Onest (шрифты бренда).
+   LAYOUT: стена → решения → почему → спич → сборка в Figma → файлы. Одна колонка до 1180px. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#F3F2EE,#121311);--ink:light-dark(#141512,#EDEDE8);--mut:light-dark(#62655C,#A3A69C);
+  --card:light-dark(#FFFFFF,#1C1E1A);--line:light-dark(#DEDDD6,#2C2F29);--wall:light-dark(#E6E4DC,#1A1B18);
+  --lime:#C6F432;--coral:#FF4D6D;--violet:#5B3BFF;--ok:light-dark(#2F6B00,#C6F432)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Onest","Segoe UI",Arial,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.in{max-width:1180px;margin:0 auto}
+h1,h2,h3{font-family:"Unbounded","Arial Black",sans-serif;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(28px,4.4vw,46px);font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(22px,2.6vw,30px);font-weight:800;letter-spacing:-.01em;margin-bottom:18px}
+h3{font-size:18px;font-weight:600}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:18px;color:var(--mut);margin-top:14px}
+.deadline{display:inline-flex;gap:8px;align-items:center;margin-top:18px;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-weight:600;font-size:14px}
+.deadline i{width:8px;height:8px;border-radius:50%;background:#FF3B30}
+
+/* стена */
+.wall{background:var(--wall);border-block:1px solid var(--line)}
+.row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(14px,3vw,40px);align-items:end}
+.ban{position:relative;display:flex;flex-direction:column;gap:14px}
+.ban figure{margin:0;border-radius:6px;overflow:hidden;box-shadow:0 2px 0 rgba(0,0,0,.08),0 28px 50px -18px rgba(0,0,0,.45);aspect-ratio:2276/5121;background:#000}
+.ban img{display:block;width:100%;height:100%;object-fit:cover}
+.ban .foot{height:10px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.28),transparent);margin:-6px 12% 0}
+.tag{position:absolute;top:-12px;left:50%;transform:translateX(-50%);z-index:2;background:var(--ink);color:var(--bg);font:600 13px/1 "Onest",sans-serif;padding:8px 12px;border-radius:999px;white-space:nowrap}
+.meta{display:flex;gap:12px;align-items:flex-start}
+.sw{width:40px;height:40px;border-radius:12px;flex:none;border:1px solid rgba(0,0,0,.08)}
+.meta b{display:block;font-family:"Unbounded",sans-serif;font-weight:600;font-size:16px}
+.meta small{color:var(--mut);font-size:13px;display:block}
+.meta p{font-size:14px;margin:6px 0 0;color:var(--mut)}
+.zoom{font-size:13px;color:var(--mut);margin-top:14px}
+
+/* решения */
+.dec{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.d{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px}
+.d .n{font:800 13px "Unbounded",sans-serif;color:var(--mut)}
+.d h3{margin:8px 0 10px}
+.d p{font-size:15px}
+.d .rec{display:inline-block;font-size:13px;font-weight:600;color:var(--ok);margin-bottom:6px}
+ul.clean{margin:0;padding-left:18px}ul.clean li{margin:4px 0;font-size:15px}
+
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:32px}
+.why li{margin:10px 0}
+.note{font-size:14px;color:var(--mut);border-left:3px solid var(--line);padding-left:12px}
+
+/* спич */
+.speech{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px 24px}
+.speech p{font-size:17px;line-height:1.6;max-width:62ch}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px}
+button{font:600 15px "Onest",sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:1px solid var(--line);background:var(--ink);color:var(--bg);cursor:pointer}
+button:focus-visible{outline:3px solid var(--violet);outline-offset:2px}
+.hooks li{margin:6px 0}
+
+ol.steps{margin:0;padding-left:20px}ol.steps li{margin:8px 0;max-width:70ch}
+code{font:14px/1.4 Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px;overflow-wrap:anywhere}
+.files td{padding:8px 12px 8px 0;border-bottom:1px solid var(--line);vertical-align:top;font-size:15px}
+.files{border-collapse:collapse;width:100%}
+.small{font-size:13px;color:var(--mut)}
+
+@media(max-width:760px){
+  .row{grid-template-columns:minmax(0,1fr);gap:40px}
+  .ban figure{max-width:340px;margin:0 auto}
+  .dec,.two{grid-template-columns:minmax(0,1fr)}
+}
+@media(prefers-reduced-motion:no-preference){.ban figure{transition:transform .25s}.ban:hover figure{transform:translateY(-4px)}}
+</style>
+</head>
+<body>
+
+<header class="band">
+  <div class="in">
+    <h1>Баннер brAIn для EXPO: выбери цвет — вечером отправляем</h1>
+    <p class="lede">Три направления на одном и том же макете 2276 × 5121. Шапка X Incubator и квадрат «vote here» оставлены пустыми — в Figma они встанут из шаблона. Мой выбор как CEO — <b>«Лайм»</b>.</p>
+    <span class="deadline"><i></i>Дедлайн ментора: сегодня, 7 декабря, 23:59</span>
+  </div>
+</header>
+
+<section class="band wall" aria-label="Три варианта баннера">
+  <div class="in">
+    <div class="row">
+      <div class="ban">
+        <span class="tag">Рекомендую</span>
+        <figure><img src="lime.jpg" alt="Вариант «Лайм»: тёмный баннер с кислотно-лаймовыми акцентами, два телефона с чатом brAIn, QR и контакты внизу"></figure>
+        <div class="foot"></div>
+        <div class="meta"><span class="sw" style="background:var(--lime)"></span><div><b>Лайм</b><small>#C6F432 на почти-чёрном #0D0F0A</small><p>Самый заметный в коридоре. Звучит как «сигнал, голос, свежая мысль».</p></div></div>
+      </div>
+      <div class="ban">
+        <figure><img src="coral.jpg" alt="Вариант «Коралл»: ярко-розовый фон, белый текст, тёмные акценты"></figure>
+        <div class="foot"></div>
+        <div class="meta"><span class="sw" style="background:var(--coral)"></span><div><b>Коралл</b><small>#FF4D6D, тёмная слива #1A0B14</small><p>Тёплый, «мозговой». Но рядом с красным шаблоном рискует слиться.</p></div></div>
+      </div>
+      <div class="ban">
+        <figure><img src="violet.jpg" alt="Вариант «Фиолет»: светлый фон, электрик-фиолетовые акценты"></figure>
+        <div class="foot"></div>
+        <div class="meta"><span class="sw" style="background:var(--violet)"></span><div><b>Фиолет</b><small>#5B3BFF на светлом #F4F2FF</small><p>Безопасный «ИИ-цвет». Аккуратно, но так выглядит половина ИИ-стартапов.</p></div></div>
+      </div>
+    </div>
+    <p class="zoom">Красный штамп «ОБРАЗЕЦ QR» и красные «Имя Фамилия / @username» — плейсхолдеры. До печати их заменю.</p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="in">
+    <h2>Что нужно от тебя — три ответа</h2>
+    <div class="dec">
+      <div class="d">
+        <div class="n">1</div><h3>Цвет бренда</h3>
+        <span class="rec">Рекомендую: Лайм</span>
+        <p>Цвет закрепим за brAIn навсегда: баннер, лендинг, аватар бота, слайды, соцсети. Шрифты — Unbounded + Onest, знак — голосовая волна с точкой-напоминанием.</p>
+      </div>
+      <div class="d">
+        <div class="n">2</div><h3>Куда ведёт QR</h3>
+        <span class="rec">Рекомендую: свой лендинг</span>
+        <ul class="clean">
+          <li><b>Лендинг</b> — черновик уже готов в цветах бренда. Нужно твоё «да» на публикацию (GitHub Pages, бесплатно, без срока действия).</li>
+          <li><b>Или бот в Telegram</b> — <code>t.me/имя_бота</code>. Быстрее, но ментор просит именно лендинг. Нужен @username бота.</li>
+        </ul>
+      </div>
+      <div class="d">
+        <div class="n">3</div><h3>Контакт внизу</h3>
+        <p>Имя и фамилия одного представителя + Telegram (или телефон). Как писать имя — латиницей или кириллицей?</p>
+        <p class="small">Желательно: 2–3 настоящих скриншота с телефона. Сейчас в телефонах — точная копия реальных ответов бота, но живой скрин честнее.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" style="padding-top:0">
+  <div class="in two">
+    <div>
+      <h2>Почему Лайм</h2>
+      <ul class="clean why">
+        <li><b>Коридор.</b> Шаблон красный, пример — синий. Большинство команд останется в этих цветах. Тёмный баннер с лаймом виден издалека.</li>
+        <li><b>Свободный цвет.</b> В Казахстане красный — у Kaspi, зелёный — у Halyk, жёлто-чёрный — у Beeline. Кислотный лайм на чёрном ни за кем крупным не закреплён.</li>
+        <li><b>Смысл.</b> Лайм читается как «сигнал» и «включено»: это и голос, и напоминание, которое пришло вовремя.</li>
+        <li><b>Растягивается.</b> На тёмном — премиально и технологично, на светлом лайм работает плашкой-выделителем.</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Риск печати</h2>
+      <p class="note">Неоновый лайм шире, чем умеет обычная CMYK-печать: на баннере он выйдет чуть глуше, ближе к жёлто-зелёному. Это нормально. Ориентир для типографии — <code>C25 M0 Y90 K0</code>. Коралл и фиолет теряют яркость сильнее. QR сделан статическим, с коррекцией ошибок 30%: ссылка зашита прямо в код и не «протухнет», как у генераторов с пробным периодом.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" style="padding-top:0">
+  <div class="in">
+    <h2>Спич для Instagram Технопарка</h2>
+    <div class="speech">
+      <div class="bar"><span class="small">Основной вариант, 45–60 секунд. [Имя] — вставь своё.</span><button type="button" id="copy">Скопировать текст</button></div>
+      <div id="sp">
+        <p>Один пропущенный дедлайн стоил мне двадцати процентов оценки.</p>
+        <p>Я пропустил курсовую по Routing and Switching. Дедлайн я слышал, но в Google Tasks он так и не попал.</p>
+        <p>Знакомо? Тебе сказали дело в чате, ты кивнул, и оно потерялось.</p>
+        <p>Меня зовут [Имя], и я делаю brAIn: голосового ИИ-помощника в Telegram.</p>
+        <p>Смотрите. Я просто говорю голосом: «Курсовую сдать до пятницы, дедлайн в шесть». Всё. Заметка сохранена. Одно нажатие — и задача в Google Tasks, а время на работу в Google Calendar. Напоминание придёт в ту минуту, которую я попросил.</p>
+        <p>Говорить можно как привык: по-казахски, по-русски, по-английски или всё вперемешку.</p>
+        <p>А потом спросите: «Что у меня по курсовой?» И brAIn найдёт.</p>
+        <p>Он уже работает. Сейчас я набираю первых пилотных пользователей. А дальше — личный «Джарвис» у каждого. Помощник, который не только помнит, но и договаривается: с календарями других людей, о встречах, о делах.</p>
+        <p>Подписывайтесь, пишите мне, приходите на Technopark EXPO. Покажу вживую.</p>
+      </div>
+    </div>
+    <div class="two" style="margin-top:22px">
+      <div>
+        <h3 style="margin-bottom:8px">Другие хуки на первые 3 секунды</h3>
+        <ul class="clean hooks">
+          <li>«Сколько дел ты потерял, потому что просто не записал?»</li>
+          <li>«Хватит набирать напоминания. Просто скажи.»</li>
+        </ul>
+      </div>
+      <div>
+        <h3 style="margin-bottom:8px">Подача</h3>
+        <ul class="clean hooks">
+          <li>«Двадцать процентов» — медленно, с паузой: это крючок.</li>
+          <li>Демо запиши заранее на тестовых данных, телефон вертикально, на уровне груди.</li>
+          <li>Никаких «тысяч пользователей»: честное «набираю первых» звучит сильнее.</li>
+        </ul>
+      </div>
+    </div>
+    <p class="small" style="margin-top:14px">Полная версия с раскадровкой, коротким Reels-вариантом и подписью к посту: <code>outputs/expo/instagram-speech.md</code>. Я убрал из черновика два места, где обещалось больше, чем продукт делает сейчас.</p>
+  </div>
+</section>
+
+<section class="band" style="padding-top:0">
+  <div class="in two">
+    <div>
+      <h2>Как соберём финал в Figma</h2>
+      <ol class="steps">
+        <li>Ты: открываешь шаблон → стрелка у названия → <b>Duplicate to your drafts</b>.</li>
+        <li>Я: рендерю выбранный цвет с настоящим QR и контактом — файл <code>brAIn-banner-&lt;цвет&gt;-no-header.png</code> ровно 2276 × 5121, шапка прозрачная.</li>
+        <li>Ты: перетаскиваешь PNG в фрейм, ставишь в x 0, y 0 и опускаешь <b>под</b> шапку с лентой.</li>
+        <li>Export → PDF. Открываешь PDF и сканируешь QR камерой телефона — должен открыться лендинг.</li>
+      </ol>
+    </div>
+    <div>
+      <h2>Файлы</h2>
+      <table class="files">
+        <tr><td><code>outputs/expo/banner/banner.html</code></td><td>макет, все три цвета</td></tr>
+        <tr><td><code>outputs/expo/banner/render.py</code></td><td>рендер PNG/PDF + QR</td></tr>
+        <tr><td><code>outputs/brand/tokens.css</code></td><td>цвета и шрифты бренда</td></tr>
+        <tr><td><code>outputs/landing/index.html</code></td><td>черновик лендинга</td></tr>
+        <tr><td><code>outputs/expo/instagram-speech.md</code></td><td>спич полностью</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<script>
+{
+  const b=document.getElementById('copy');
+  b.addEventListener('click',async()=>{
+    const t=[...document.querySelectorAll('#sp p')].map(p=>p.textContent).join('\n\n');
+    try{await navigator.clipboard.writeText(t);b.textContent='Скопировано';}
+    catch(e){b.textContent='Выдели текст вручную';}
+    setTimeout(()=>{b.textContent='Скопировать текст'},2200);
+  });
+}
+</script>
+</body>
+</html>

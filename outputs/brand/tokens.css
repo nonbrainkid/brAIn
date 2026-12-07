@@ -1,0 +1,65 @@
+/* brAIn — бренд-токены (черновик, 3 направления на выбор).
+   Подключение: <html data-brand="lime|coral|violet">.
+   Шрифты: Unbounded (заголовки, вордмарк) + Onest (текст). Оба с кириллицей, Google Fonts:
+   https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;800&family=Onest:wght@400;500;600;700&display=swap */
+
+:root,
+[data-brand="lime"] {
+  /* A. «Лайм» — рекомендованный. Кислотный лайм на почти-чёрном. */
+  --brand: #C6F432;          /* фирменный цвет */
+  --brand-ink: #0D0F0A;      /* текст поверх фирменного цвета */
+  --brand-soft: #EEFBC4;     /* светлая подложка */
+  --ink: #0D0F0A;            /* основной тёмный */
+  --ink-2: #1A1D16;          /* карточки на тёмном */
+  --paper: #F6F7F0;          /* светлый фон */
+  --muted: #8A8F80;
+  --line: rgba(255,255,255,.12);
+  --print-cmyk: "C25 M0 Y90 K0"; /* ближайший печатный лайм, на бумаге будет чуть глуше */
+}
+
+[data-brand="coral"] {
+  /* B. «Коралл» — тёплый «мозговой» розовый. */
+  --brand: #FF4D6D;
+  --brand-ink: #FFFFFF;
+  --brand-soft: #FFE3E8;
+  --ink: #1A0B14;
+  --ink-2: #2A1420;
+  --paper: #FFF6F3;
+  --muted: #9C8790;
+  --line: rgba(255,255,255,.14);
+  --print-cmyk: "C0 M80 Y45 K0";
+}
+
+[data-brand="violet"] {
+  /* C. «Электрик-фиолет» — «классический ИИ», безопаснее, но менее уникально. */
+  --brand: #5B3BFF;
+  --brand-ink: #FFFFFF;
+  --brand-soft: #E7E2FF;
+  --ink: #0E0B24;
+  --ink-2: #1B1640;
+  --paper: #F7F6FF;
+  --muted: #8A86A6;
+  --line: rgba(255,255,255,.14);
+  --print-cmyk: "C75 M75 Y0 K0";
+}
+
+:root {
+  --font-display: "Unbounded", "Arial Black", sans-serif;
+  --font-text: "Onest", "Segoe UI", Arial, sans-serif;
+  --radius-s: 12px;
+  --radius-m: 20px;
+  --radius-l: 32px;
+}
+
+/* Логотип: скруглённый квадрат фирменного цвета + 4 столбика голосовой волны + точка-«напоминание».
+   Вордмарк: br + AI + n, «AI» выделено фирменным цветом (на светлом фоне — тёмным на плашке brand). */
+
+/* ===== ОСНОВНОЙ ЦВЕТ brAIn (выбран 2026-12-07): «Мозг», розовый =====
+   Почему: мозг розовый — смысл зашит в название. Лайм отклонён (цвет inDrive),
+   коралл близок к Kaspi, фиолет — к Wildberries/Kcell. Остальные блоки выше — архив. */
+:root, [data-brand="pink"] {
+  --brand:#FF7AB6; --brand-ink:#16070F; --brand-soft:#FFE0EE;
+  --ink:#110A0E; --ink-2:#22141B; --paper:#FFF5F9; --muted:#94818A;
+  --line:rgba(255,255,255,.10);
+  --print-cmyk:"C0 M60 Y5 K0 (ориентир, на бумаге чуть глуше)";
+}
