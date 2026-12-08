@@ -1096,13 +1096,13 @@ ${line}`;
     await lease.check();
     if (reply.edit && event.callbackMessageId !== undefined) {
       // The settings screen updates where it is. If Telegram refuses the edit, the new state goes out as a fresh message.
-      await telegram.editText(event.chatId, event.callbackMessageId, reply.text, reply.buttons)
-        .catch(() => telegram.sendText(event.chatId, reply.text, reply.buttons));
+      await telegram.editText(event.chatId, event.callbackMessageId, reply.text, reply.buttons, reply.links)
+        .catch(() => telegram.sendText(event.chatId, reply.text, reply.buttons, reply.links));
     } else if (reply.locationRequest) await telegram.sendLocationRequest(event.chatId, reply.text, reply.locationRequest.button);
     else if (reply.contactRequest) await telegram.sendContactRequest(event.chatId, reply.text, reply.contactRequest.button);
-    else await telegram.sendText(event.chatId, reply.text, reply.buttons);
+    else await telegram.sendText(event.chatId, reply.text, reply.buttons, reply.links);
     if (reply.followUp?.contactRequest) await telegram.sendContactRequest(event.chatId, reply.followUp.text, reply.followUp.contactRequest.button);
-    else if (reply.followUp) await telegram.sendText(event.chatId, reply.followUp.text, reply.followUp.buttons);
+    else if (reply.followUp) await telegram.sendText(event.chatId, reply.followUp.text, reply.followUp.buttons, reply.followUp.links);
     await reply.afterAccepted?.().catch(() => console.warn('Accepted Telegram reply context could not be recorded'));
     if (event.input.kind === 'text' && event.provenance === 'direct' && /^\/whoami(?:@[\w_]+)?$/u.test(event.input.text.trim())) {
       console.log('Telegram accepted a sender-ID reply');

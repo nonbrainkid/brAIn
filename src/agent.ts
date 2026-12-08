@@ -20,6 +20,7 @@ import { contextualTaskRequest, justChangedGoogleTask, recentTaskList, type Task
 import { JobLeaseLostError } from './job-lease.js';
 import { hasSupportedMeetingTime, rereadReply } from './meeting-time-evidence.js';
 import { parseRecentTaskGroup, recentTaskGroupTargets, type RecentTaskGroupRequest } from './recent-task-group.js';
+import { safeReplyUrl, type ReplyLink } from './reply-links.js';
 import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
 import { asksFutureSeriesChange, asksSeriesChange, isMixedScheduleRequest, matchesExplicitDestinationDay, occurrenceSourceDay, parseNamedTaskGroup, parseSeriesMove, parseSeriesSplit,
   requestedTaskMoveDay, supportsCompound, supportsCreateBatch, taskReplacement, type NamedTaskGroup } from './schedule-intent.js';
@@ -30,6 +31,8 @@ import { validateResearchPlan } from './research.js';
 export interface AgentReply {
   text: string;
   buttons?: { text: string; data: string }[];
+  /** Tappable spans of `text` for channels that support them (Telegram). Other channels append the URL after the span. */
+  links?: ReplyLink[];
   taskList?: TaskListContext;
   /** Show a keyboard button that shares the sender's own contact (Telegram request_contact). */
   contactRequest?: { button: string };
@@ -227,6 +230,88 @@ function receiptRange(scheduledAt: string, durationMinutes: number, timezone: st
   return day.format(start) === day.format(end)
     ? `${day.format(start)}, ${clock.format(start)}–${clock.format(end)}`
     : `${day.format(start)}, ${clock.format(start)} – ${day.format(end)}, ${clock.format(end)}`;
+}
+
+/** A short interval for list lines, such as “пт, 18 дек., 08:00–10:00”. */
+function shortRange(scheduledAt: string, durationMinutes: number, timezone: string, locale: string): string {
+  if (!scheduledAt.includes('T')) return shortWhen(scheduledAt, timezone, locale);
+  const start = new Date(scheduledAt);
+  const end = new Date(start.getTime() + durationMinutes * 60_000);
+  const clock = new Intl.DateTimeFormat(locale, { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const day = shortDay(start, timezone, locale);
+  return day === shortDay(end, timezone, locale) ? `${day}, ${clock.format(start)}–${clock.format(end)}`
+    : `${day}, ${clock.format(start)} – ${shortDay(end, timezone, locale)}, ${clock.format(end)}`;
+}
+
+function shortWhen(scheduledAt: string, timezone: string, locale: string): string {
+  const dateOnly = !scheduledAt.includes('T');
+  const start = new Date(scheduledAt);
+  const zone = dateOnly ? 'UTC' : timezone;
+  if (dateOnly) return shortDay(start, zone, locale);
+  return `${shortDay(start, zone, locale)}, ${new Intl.DateTimeFormat(locale, { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(start)}`;
+}
+
+function shortDay(date: Date, timezone: string, locale: string): string {
+  const weekday = new Intl.DateTimeFormat(locale, { timeZone: timezone, weekday: 'short' }).format(date);
+  return `${weekday}, ${new Intl.DateTimeFormat(locale, { timeZone: timezone, day: 'numeric', month: 'short' }).format(date)}`;
+}
+
+export interface ReceiptItem { group: 'event' | 'task'; title: string; when: string; url?: string; extras: string[] }
+export interface ReceiptLine { text: string; link?: { start: number; end: number; url: string }; item?: ReceiptItem }
+const maxListedReceiptChars = 3000;
+
+/** Makes the record title in a receipt sentence a link, or adds a short label when the title is not found. */
+function linkedSentence(sentence: string, titles: readonly string[], url: string | undefined, label: string): ReceiptLine {
+  if (!url) return { text: sentence };
+  for (const title of titles.filter(Boolean)) {
+    for (const [open, close] of [['«', '»'], ['“', '”']] as const) {
+      const at = sentence.indexOf(`${open}${title}${close}`);
+      if (at !== -1) return { text: sentence, link: { start: at + 1, end: at + 1 + title.length, url } };
+    }
+  }
+  const title = titles.find((candidate) => candidate && sentence.includes(candidate));
+  if (title) {
+    const at = sentence.indexOf(title);
+    return { text: sentence, link: { start: at, end: at + title.length, url } };
+  }
+  return { text: `${sentence} · ${label}`, link: { start: sentence.length + 3, end: sentence.length + 3 + label.length, url } };
+}
+
+function compactGroup(action: JournalAction, input: EntryInput, after: Entry): ReceiptItem['group'] | undefined {
+  if (action.noteWork !== undefined || after.series || after.recurring || input.noteRewritePending) return;
+  if (after.storageLabel === 'Google Calendar' && input.kind !== 'task') return 'event';
+  return after.storageLabel === 'Google Tasks' && input.kind === 'task' ? 'task' : undefined;
+}
+
+/** Turns per-record receipts into reply lines. Two or more created events (or tasks) become a header with one line each. */
+export function composeReceipt(rendered: readonly (string | ReceiptLine)[], messages: AgentMessages): { lines: string[]; links: ReplyLink[] } {
+  const entries = rendered.map((line): ReceiptLine => typeof line === 'string' ? { text: line } : line);
+  const out: ReceiptLine[] = [];
+  const done = new Set<ReceiptItem['group']>();
+  for (const entry of entries) {
+    const group = entry.item?.group;
+    const items = group ? entries.flatMap(({ item }) => item?.group === group ? [item] : []) : [];
+    if (!group || items.length < 2) { out.push(entry); continue; }
+    if (done.has(group)) continue;
+    done.add(group);
+    out.push({ text: group === 'event' ? messages.addedEventsHeader(items.length) : messages.addedTasksHeader(items.length) });
+    let used = 0;
+    for (const [index, item] of items.entries()) {
+      const prefix = `• ${item.when ? `${item.when} — ` : ''}`;
+      used += prefix.length + item.title.length + 1;
+      if (used > maxListedReceiptChars && index > 0) { out.push({ text: messages.moreReceiptItems(items.length - index) }); break; }
+      out.push({ text: `${prefix}${item.title}`,
+        ...(item.url ? { link: { start: prefix.length, end: prefix.length + item.title.length, url: item.url } } : {}) });
+    }
+    for (const extra of new Set(items.flatMap((item) => item.extras))) out.push({ text: extra });
+  }
+  const links: ReplyLink[] = [];
+  let offset = 0;
+  for (const line of out) {
+    if (line.link) links.push({ offset: offset + line.link.start, length: line.link.end - line.link.start, url: line.link.url });
+    offset += line.text.length + 1;
+  }
+  return { lines: out.map(({ text }) => text), links };
 }
 
 function noteWorkLine(entry: EntryInput, timezone: string, language: NonNullable<AgentAccount['language']>, locale: string): string {
@@ -760,11 +845,22 @@ export class BrainAgent {
       const buttons = telegram ? citations.flatMap(({ id }, index) => id
         ? [{ text: `${label} · ${index + 1}`, data: `n:s:${id}` }] : []) : [];
       // Telegram opens a source note with its button, so only other channels need the typed /note-show line.
-      const shown = citations.filter(({ id }) => !(telegram && id));
+      const shown = citations.flatMap((citation, index) => telegram && citation.id ? [] : [{ ...citation, index }]);
       const heading = shown.some(({ id }) => id) ? `\n${label}\n` : '';
+      // Telegram shows a source URL as a tappable label instead of the raw address.
+      const sourceLines = shown.map(({ text, id, index }) => telegram && !id && safeReplyUrl(text)
+        ? { text: `${label} · ${index + 1}`, url: safeReplyUrl(text) } : { text, url: undefined });
+      const head = shown.length ? `${plan.text}\n${heading}` : plan.text;
+      const links: ReplyLink[] = [];
+      let offset = head.length;
+      for (const { text, url } of sourceLines) {
+        if (url) links.push({ offset, length: text.length, url });
+        offset += text.length + 1;
+      }
       return {
-        text: shown.length ? `${plan.text}\n${heading}${shown.map(({ text }) => text).join('\n')}` : plan.text,
+        text: shown.length ? `${head}${sourceLines.map(({ text }) => text).join('\n')}` : plan.text,
         ...(buttons.length ? { buttons } : {}),
+        ...(links.length ? { links } : {}),
       };
     }
     if (plan.kind === 'notification-preference') {
@@ -1633,7 +1729,7 @@ export class BrainAgent {
     }
 
     const buttons: NonNullable<AgentReply['buttons']> = [];
-    const lines = action.results.map((result, index) => {
+    const rendered = action.results.map((result, index): string | ReceiptLine => {
       const mutation = action.mutations[index];
       const title = mutation?.kind === 'create' ? mutation.input.title : mutation?.before.title ?? '';
       if (result.stage === 'undone') return messages.undone(title);
@@ -1677,12 +1773,23 @@ export class BrainAgent {
         buttons.push({ text: action.results.length === 1 ? messages.undoButton : messages.undoItemButton(index + 1), data: `u:${action.id}:${index}` });
       }
       const { storageLabel, url, noteSyncPending } = result.after;
-      return [receiptSentence(action, mutation, result.after, account, messages),
-        ...(storageLabel && url ? [url] : []),
+      const sentence = linkedSentence(receiptSentence(action, mutation, result.after, account, messages),
+        [title, result.after.title], storageLabel ? safeReplyUrl(url) : undefined, messages.openLink);
+      const extras = [
         ...(mutation?.kind === 'create' && mutation.input.noteRewritePending ? [messages.noteRewritePending] : []),
         ...(noteSyncPending ? [messages.noteSyncPending] : []),
-      ].join('\n');
+      ];
+      const group = mutation?.kind === 'create' ? compactGroup(action, mutation.input, result.after) : undefined;
+      const timezone = action.calendarSchedule?.timezone ?? account.timezone;
+      return { text: [sentence.text, ...extras].join('\n'), ...(sentence.link ? { link: sentence.link } : {}),
+        ...(group && mutation?.kind === 'create' ? { item: { group, title: mutation.input.title, extras,
+          when: mutation.input.scheduledAt ? (mutation.input.durationMinutes
+            ? shortRange(mutation.input.scheduledAt, mutation.input.durationMinutes, timezone, messages.locale)
+            : shortWhen(mutation.input.scheduledAt, timezone, messages.locale)) : '',
+          ...(sentence.link ? { url: sentence.link.url } : {}) } } : {}) };
     });
+    const { lines: receiptLines, links } = composeReceipt(rendered, messages);
+    const lines = receiptLines;
     if (action.mutations.every(isOccurrenceCancellation)) {
       if (action.results.some(({ stage }) => stage === 'dispatched')) buttons.push({ text: messages.occurrenceCancelCheck, data: `v:${action.id}` });
       if (action.results.some(({ stage }) => stage === 'prepared')) buttons.push({ text: messages.occurrenceCancelContinue, data: `c:${action.id}` });
@@ -1711,7 +1818,7 @@ export class BrainAgent {
     }
     if (action.reminders) lines.push(...await this.#scheduleReminders(action, account));
     if (appliedWorkflow && action.requestReceivedAt) account.onWorkflowApplied?.(action.requestReceivedAt);
-    return { text: lines.join('\n'), buttons };
+    return { text: lines.join('\n'), buttons, ...(links.length ? { links } : {}) };
   }
 
   /** Sets the requested reminder for each event verified as created. Retries return the reminders already set. */

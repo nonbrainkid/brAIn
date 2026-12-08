@@ -281,7 +281,10 @@ test('answers link only to records returned by memory search and fabricated sour
       return { kind: 'answer', text: answer, sourceIds: sources };
     } });
     const reply = await run.send(textEvent('1', 'О чём поговорим с Богданом?'));
-    if (sources.length === 1 && sources[0] === meeting.id) assert.equal(reply.text, answer + '\n' + meeting.url);
+    if (sources.length === 1 && sources[0] === meeting.id) {
+      assert.equal(reply.text, answer + '\nИсточник · 1');
+      assert.deepEqual(reply.links, [{ offset: answer.length + 1, length: 'Источник · 1'.length, url: meeting.url }]);
+    }
     else {
       assert.equal(reply.text.includes(answer), false);
       assert.equal(reply.text.includes(meeting.url!), false);

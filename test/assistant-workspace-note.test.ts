@@ -104,7 +104,8 @@ if (nativeUrl) {
 
       const first = await send(voice);
       assert.match(first.text, /^Saved your note “/);
-      assert.match(first.text, /docs\.google\.com\/document\/d\/fake_document\/edit/);
+      assert.doesNotMatch(first.text, /https?:/u);
+      assert.match(first.links![0]!.url, /docs\.google\.com\/document\/d\/fake_document\/edit/);
       const [saved] = await store.recall(vault.subject);
       assert.doesNotMatch(first.text, /\/note-(?:show|original)/u);
       assert.deepEqual(first.buttons?.slice(0, 2), [

@@ -10,6 +10,7 @@ import { agentMessages } from './agent-messages.js';
 import { noteCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
 import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { ClarificationStore } from './clarifications.js';
+import { inlineReplyLinks } from './reply-links.js';
 import { ConversationMemory } from './conversation-memory.js';
 import type { ChannelEvent, ChannelSender } from './channels.js';
 import { databasePool, inboxKey, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
@@ -86,7 +87,8 @@ export function renderWhatsAppReply(reply: AgentReply): string {
     const reference = code === 'u' ? `${match[4]}:${match[5]}` : match[2];
     return [`${button.text}: /${commands[code]} ${reference}`];
   });
-  return lines.length ? `${reply.text}\n\nSend one of these commands:\n${lines.join('\n')}` : reply.text;
+  const text = inlineReplyLinks(reply.text, reply.links);
+  return lines.length ? `${text}\n\nSend one of these commands:\n${lines.join('\n')}` : text;
 }
 
 export async function pollWhatsAppOnce(options: {

@@ -5,6 +5,7 @@ import type { ChannelEvent } from './channels.js';
 import { emergencyLocationReply } from './emergency-reply.js';
 import type { AcceptedReplyKind, Inbox, InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
+import { inlineReplyLinks } from './reply-links.js';
 import { isBuyRequest, starsBuyData } from './stars-command.js';
 import type { TelegramPrivacy } from './telegram-privacy.js';
 import {
@@ -233,10 +234,10 @@ export async function deliverWhatsAppReply(options: { accounts: Pick<ChannelAcco
 
 function forWhatsApp(reply: CloudJobReply, language: WhatsAppLanguage): CloudRenderable[] {
   if (reply.document) return [{ text: copy[language].exportOnly }];
-  const main: CloudRenderable = { text: reply.text, ...(reply.buttons?.length ? { buttons: reply.buttons } : {}),
+  const main: CloudRenderable = { text: inlineReplyLinks(reply.text, reply.links), ...(reply.buttons?.length ? { buttons: reply.buttons } : {}),
     ...(reply.locationRequest ? { locationRequest: reply.locationRequest } : {}),
     ...(reply.contactRequest ? { contactRequest: reply.contactRequest } : {}) };
-  const follow = reply.followUp ? [{ text: reply.followUp.text, ...(reply.followUp.buttons?.length ? { buttons: reply.followUp.buttons } : {}),
+  const follow = reply.followUp ? [{ text: inlineReplyLinks(reply.followUp.text, reply.followUp.links), ...(reply.followUp.buttons?.length ? { buttons: reply.followUp.buttons } : {}),
     ...(reply.followUp.contactRequest ? { contactRequest: reply.followUp.contactRequest } : {}) }] : [];
   return [main, ...follow];
 }

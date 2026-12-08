@@ -4,6 +4,7 @@ import { groupGuestCountPromptHeader, type ChannelEvent, type ChannelSender } fr
 import { isEventQuoteCapture, maxForwardedQuoteText, supplierEmailCapturePattern } from './event-quote-terms.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
 import { noteWorkPromptHeader } from './note-work-command.js';
+import { telegramLinkEntities, type ReplyLink } from './reply-links.js';
 
 const telegramId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const privateChat = z.object({ id: telegramId, type: z.literal('private') });
@@ -172,14 +173,16 @@ function assertPrivateRecipient(chatId: string): void {
   }
 }
 
-function textSendPayload(chatId: string, text: string, buttons: readonly TelegramButton[] = []) {
+function textSendPayload(chatId: string, text: string, buttons: readonly TelegramButton[] = [], links?: readonly ReplyLink[]) {
   const rows = buttons.map((button) => {
     if (!button.text.trim() || !callbackData.safeParse(button.data).success) {
       throw new TelegramBotApiError('Invalid Telegram inline button', 400);
     }
     return [{ text: button.text, callback_data: button.data }];
   });
+  const entities = telegramLinkEntities(text, links);
   return { link_preview_options: { is_disabled: true }, chat_id: chatId, text,
+    ...(entities.length ? { entities } : {}),
     ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}) };
 }
 
@@ -261,8 +264,8 @@ export class TelegramBot implements ChannelSender {
     this.#request = request;
   }
 
-  async sendText(chatId: string, text: string, buttons: readonly TelegramButton[] = []): Promise<void> {
-    await this.#call('sendMessage', textSendPayload(chatId, text, buttons));
+  async sendText(chatId: string, text: string, buttons: readonly TelegramButton[] = [], links?: readonly ReplyLink[]): Promise<void> {
+    await this.#call('sendMessage', textSendPayload(chatId, text, buttons, links));
   }
 
   /** Text with a one-time keyboard button that shares the user's own contact (request_contact). */
@@ -282,17 +285,19 @@ export class TelegramBot implements ChannelSender {
   }
 
   /** Replaces the text and buttons of a message the bot sent in a private chat. */
-  async editText(chatId: string, messageId: number, text: string, buttons: readonly TelegramButton[] = []): Promise<void> {
+  async editText(chatId: string, messageId: number, text: string, buttons: readonly TelegramButton[] = [],
+    links?: readonly ReplyLink[]): Promise<void> {
     assertPrivateRecipient(chatId);
     if (!Number.isSafeInteger(messageId) || messageId < 1) throw new TelegramBotApiError('Invalid Telegram message', 400);
-    const payload = textSendPayload(chatId, text, buttons);
+    const payload = textSendPayload(chatId, text, buttons, links);
     await this.#call('editMessageText', { ...payload, message_id: messageId,
       reply_markup: payload.reply_markup ?? { inline_keyboard: [] } });
   }
 
-  async sendTextWithReceipt(chatId: string, text: string, buttons: readonly TelegramButton[] = []): Promise<{ messageId: number }> {
+  async sendTextWithReceipt(chatId: string, text: string, buttons: readonly TelegramButton[] = [],
+    links?: readonly ReplyLink[]): Promise<{ messageId: number }> {
     assertPrivateRecipient(chatId);
-    return this.#sendWithReceipt(chatId, 'sendMessage', textSendPayload(chatId, text, buttons));
+    return this.#sendWithReceipt(chatId, 'sendMessage', textSendPayload(chatId, text, buttons, links));
   }
 
   async sendReplyPrompt(chatId: string, text: string): Promise<{ messageId: number }> {
