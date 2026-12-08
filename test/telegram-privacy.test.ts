@@ -8,6 +8,7 @@ import { Inbox } from '../src/inbox.js';
 import { ConversationMemory } from '../src/conversation-memory.js';
 import { SecondBrain } from '../src/second-brain.js';
 import { privacySubject, purgeTelegramSubject, telegramErasureRestoreKeysSchema, TelegramPrivacy } from '../src/telegram-privacy.js';
+import { UserMemoryStore } from '../src/user-memory.js';
 
 const key = Buffer.alloc(32, 23);
 const sender = { accountId: 'test-bot', senderId: '121' };
@@ -98,6 +99,9 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
     VALUES ($1,'briefing','sent',1,statement_timestamp(),statement_timestamp(),$1)`, [subject]);
   await pool.query(`INSERT INTO one_off_reminders (subject_key,id,event_key,sealed_reminder,scheduled_at,next_attempt_at)
     VALUES ($1,$2,$3,$4,statement_timestamp(),statement_timestamp())`, [subject, randomUUID(), 'fixture', synthetic]);
+  const memories = new UserMemoryStore(pool, key);
+  await memories.add(subject, { content: 'я не работаю по воскресеньям', kind: 'routine', source: 'explicit' });
+  await memories.offer(subject, { content: 'я люблю зелёный чай', kind: 'preference' });
   await pool.query(`INSERT INTO meeting_coordination (id,owner_subject_key,source_key,token_hash,sealed_payload,expires_at)
     VALUES ($1,$2,$3,$4,$5,statement_timestamp()+interval '1 day')`, [randomUUID(), subject, randomBytes(32), randomBytes(32), synthetic]);
   const brief = randomUUID();
@@ -108,6 +112,17 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await pool.query(`INSERT INTO event_bookings (id,brief_id,owner_subject_key,recipient_subject_key,sealed_payload,expires_at,retained_until)
     VALUES ($1,$2,$3,$4,$5,statement_timestamp()+interval '1 day',statement_timestamp()+interval '2 days')`,
     [randomUUID(), brief, subject, randomBytes(32).toString('hex'), synthetic]);
+  const mandate = randomUUID();
+  await pool.query(`INSERT INTO negotiation_mandates (owner_subject_key,id,brief_id,state,sealed_payload,deadline)
+    VALUES ($1,$2,$3,'active',$4,statement_timestamp()+interval '1 day')`, [subject, mandate, brief, randomBytes(48)]);
+  await pool.query(`INSERT INTO negotiation_audit (owner_subject_key,mandate_id,kind,autonomous,sent,sealed_detail)
+    VALUES ($1,$2,'request_sent',true,true,$3)`, [subject, mandate, randomBytes(40)]);
+  // Voice agent: a call with its sealed transcript, a blocked caller and the spoken first name (migration 058).
+  await pool.query(`INSERT INTO voice_sessions (id,subject_key,kind,state,sealed_owner,sealed_transcript,max_seconds,expires_at)
+    VALUES ($1,$2,'third-party','ended',$3,$4,180,statement_timestamp()+interval '35 days')`, [randomUUID(), subject, randomBytes(64), randomBytes(64)]);
+  await pool.query('INSERT INTO voice_blocked_numbers (subject_key,number_hash,sealed_number) VALUES ($1,$2,$3)',
+    [subject, randomBytes(32), randomBytes(48)]);
+  await pool.query('INSERT INTO voice_settings (subject_key,sealed_name) VALUES ($1,$2)', [subject, randomBytes(48)]);
 }
 
 const nativeUrl = process.env.BRAIN_TEST_DATABASE_URL;
@@ -181,7 +196,8 @@ if (nativeUrl) {
       }
       const keptNoteSubjects = [other, separateBot]
         .map(({ accountId, senderId }) => privacySubject(key, 'telegram', accountId, senderId)).sort();
-      for (const table of ['second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants', 'one_off_reminders']) {
+      for (const table of ['second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants', 'one_off_reminders',
+        'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings']) {
         const rows = (await pool.query(`SELECT subject_key FROM ${table} ORDER BY subject_key`)).rows;
         assert.deepEqual(rows.map(({ subject_key }) => subject_key), keptNoteSubjects, table);
       }
@@ -193,6 +209,10 @@ if (nativeUrl) {
         .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects);
       assert.deepEqual((await pool.query('SELECT owner_subject_key FROM event_bookings ORDER BY owner_subject_key')).rows
         .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects);
+      for (const table of ['negotiation_mandates', 'negotiation_audit']) {
+        assert.deepEqual((await pool.query(`SELECT owner_subject_key FROM ${table} ORDER BY owner_subject_key`)).rows
+          .map(({ owner_subject_key }) => owner_subject_key), keptNoteSubjects, table);
+      }
       assert.equal((await pool.query('SELECT * FROM telegram_erasure_confirmations')).rowCount, 0);
       assert.deepEqual((await pool.query('SELECT subject_key FROM telegram_erased_subjects')).rows,
         [{ subject_key: privacySubject(key, 'telegram', sender.accountId, sender.senderId) }]);
@@ -245,7 +265,8 @@ if (nativeUrl) {
       }
       for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'telegram_profiles',
         'notion_connections', 'notion_connection_resources', 'notion_oauth_links', 'google_connections', 'google_oauth_links', 'google_creates',
-        'reminder_deliveries', 'one_off_reminders', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants']) {
+        'reminder_deliveries', 'one_off_reminders', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants',
+        'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings']) {
         assert.equal((await pool.query(`SELECT 1 FROM ${table}`)).rowCount, 2, table);
       }
       assert.deepEqual((await pool.query('SELECT event_id FROM ingress_inbox ORDER BY event_id')).rows.map(({ event_id }) => event_id), ['4', '5']);

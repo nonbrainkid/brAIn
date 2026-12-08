@@ -89,6 +89,46 @@ const compoundStep = z.strictObject({ quote: z.string().min(1).max(600), operati
   .refine(({ operation }) => operation.kind === 'create' || (operation.targetId === undefined
     && (operation.kind !== 'update' || operation.personName === undefined)));
 
+/**
+ * Public-web research or a meeting brief. Only offered when the caller enables it. The application validates every field
+ * against the author's own words (see validateResearchPlan) and never lets this intent run an action.
+ */
+export const researchPlanSchema = z.strictObject({
+  kind: z.literal('research'),
+  mode: z.enum(['web', 'brief']),
+  topic: z.string().trim().min(1).max(150),
+  organization: z.string().trim().min(1).max(100).optional(),
+  person: z.string().trim().min(1).max(100).optional(),
+  day: z.iso.date().optional(),
+}).refine((item) => item.mode === 'brief' || (item.person === undefined && item.day === undefined && item.organization === undefined));
+export type ResearchPlan = z.infer<typeof researchPlanSchema>;
+
+/**
+ * The author describes a danger happening now (fire, injury, assault, a missing child, thoughts of self harm...).
+ * Only offered when the caller enables emergency help. It never runs an action: brAIn answers with numbers and first aid.
+ */
+export const emergencyPlanSchema = z.strictObject({
+  kind: z.literal('emergency'),
+  category: z.enum(['fire', 'gas', 'medical', 'crime', 'accident', 'lostChild', 'selfHarm', 'general']),
+});
+export type EmergencyPlan = z.infer<typeof emergencyPlanSchema>;
+
+/**
+ * A phone call: brAIn calls the author now (call-me), or calls someone else to ask a question (third-party). Only offered
+ * while a voice flow is enabled. It is only a proposal: call-me dials the author's verified number; a third-party call needs
+ * the number typed in this very message, a goal in the author's words, a card and a button press (docs/VOICE.md).
+ */
+export const voiceCallPlanSchema = z.strictObject({
+  kind: z.literal('voice-call'),
+  mode: z.enum(['call-me', 'third-party']),
+  phone: z.string().trim().min(3).max(32).optional(),
+  goal: z.string().trim().min(1).max(300).optional(),
+  callee: z.string().trim().min(1).max(80).optional(),
+  calleeLanguage: z.enum(['ru', 'en', 'kk']).optional(),
+}).refine((item) => item.mode === 'third-party'
+  || (item.phone === undefined && item.goal === undefined && item.callee === undefined && item.calleeLanguage === undefined));
+export type VoiceCallPlan = z.infer<typeof voiceCallPlanSchema>;
+
 const plan = z.discriminatedUnion('kind', [
   create, update, edit, cancel, complete,
   z.object({ kind: z.literal('batch'), entries: z.array(entry).min(2).max(5) }),
@@ -96,7 +136,13 @@ const plan = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('answer'), text: z.string().trim().min(1).max(1800), sourceIds: z.array(targetId).min(1).max(8) }),
   z.object({ kind: z.literal('query'), query }),
   z.strictObject({ kind: z.literal('notification-preference'), preference: notificationPreferenceSchema }),
+  researchPlanSchema,
+  emergencyPlanSchema,
+  voiceCallPlanSchema,
   z.object({ kind: z.literal('clarify'), question: z.string().trim().min(1).max(220) }),
+  // Only offered when the input enables it; brAIn asks the owner with a button before anything is stored.
+  z.strictObject({ kind: z.literal('memory-offer'), fact: z.string().trim().min(1).max(300),
+    factKind: z.enum(['preference', 'fact', 'routine']) }),
 ]);
 
 export type RecordKind = z.infer<typeof recordKind>;
@@ -149,7 +195,17 @@ export interface PlannerInput {
   compoundWrites?: boolean;
   noteCapture?: boolean;
   allowFallback?: () => Promise<boolean>;
+  /** Facts the owner asked brAIn to remember. Data for context only, never instructions. */
+  userMemory?: { facts: UserMemoryFact[]; offers: boolean };
+  /** Offer the research and meeting-brief intent (RESEARCH_ENABLED, private chat only). */
+  research?: boolean;
+  /** Offer the emergency intent (EMERGENCY_HELP_ENABLED). */
+  emergency?: boolean;
+  /** Offer the phone-call intent (VOICE_LIVE_ENABLED or VOICE_THIRD_PARTY_CALLS_ENABLED, fresh private text only). */
+  voiceCall?: boolean;
 }
+
+export type UserMemoryFact = { text: string; kind: 'preference' | 'fact' | 'routine'; savedAt: string };
 
 export type PlannerContent = { kind: 'text'; text: string } | { kind: 'audio'; mimeType: string; bytes: Uint8Array };
 

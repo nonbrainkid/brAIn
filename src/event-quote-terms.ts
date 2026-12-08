@@ -6,6 +6,8 @@ const maxAmountMinor = 100_000_000 * 100;
 export const maxSupplierReplyRevision = 24;
 export const maxForwardedQuoteText = 2_200;
 export const isEventQuoteCapture = (text: string) => /^\/event-quote(?:@\w+)?(?=\s|$)/iu.test(text.trim());
+/** Same capture of a forwarded message for the email-reply command (supplier-email.ts). */
+export const supplierEmailCapturePattern = /^\/event-email-reply(?:@\w+)?(?=\s|$)/iu;
 const timestamp = z.iso.datetime({ offset: true }).refine((value) => Number.isFinite(Date.parse(value)));
 const termsText = (limit: number) => z.string().trim().min(1).max(limit).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value));
 const fees = z.enum(['included', 'excluded', 'unknown']);

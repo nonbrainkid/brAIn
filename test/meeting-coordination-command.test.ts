@@ -7,6 +7,7 @@ import type { ChannelEvent } from '../src/channels.js';
 import { GoogleApiError } from '../src/google-api.js';
 import { MeetingCoordinationStore } from '../src/meeting-coordination-store.js';
 import { meetingCoordinationCommand } from '../src/meeting-coordination.js';
+import { schedulingPreferences } from '../src/user-memory-rules.js';
 
 type Options = Parameters<typeof meetingCoordinationCommand>[1];
 type Store = Options['store'];
@@ -564,3 +565,31 @@ if (nativeUrl) {
     }
   });
 }
+
+test('offered slots respect the organizer’s remembered day off and earliest meeting time', async () => {
+  const offered: Array<Array<{ start: string; end: string }>> = [];
+  const config = options({
+    settings: async () => ({ timezone: 'Asia/Almaty', language: 'ru' }),
+    google: async () => calendar({ readPrimaryBusy: async () => [] }),
+    schedulingPreferences: async () => schedulingPreferences(['я не работаю по воскресеньям', 'встречи не раньше 10']),
+  });
+  config.store.prepare = async (_identity, _id, input) => {
+    offered.push(input.slots);
+    return proposal(input);
+  };
+  assert.equal(new Date('2026-11-29T12:00:00Z').getUTCDay(), 0);
+  const sunday = await meetingCoordinationCommand(message('/meet 2026-11-29 09:00-11:00 30 Team синк'), config);
+  assert.equal(sunday?.text, 'В этом окне нет свободных интервалов такой длины. Укажи другое время или дату.\n'
+    + 'Учёл твои предпочтения из памяти и убрал неподходящее время (см. /memory).');
+  assert.equal(offered.length, 0);
+
+  const monday = await meetingCoordinationCommand(message(proposalCommand, '101', 'monday'), config);
+  assert.ok(offered[0]?.length);
+  assert.ok(offered[0]!.every(({ start }) => Date.parse(start) >= Date.parse('2026-11-23T05:00:00.000Z')));
+  assert.match(monday?.text ?? '', /Учёл твои предпочтения из памяти/u);
+
+  const unconstrained = await meetingCoordinationCommand(message(proposalCommand, '101', 'plain'), { ...config,
+    schedulingPreferences: async () => schedulingPreferences(['я люблю зелёный чай']) });
+  assert.equal(offered[1]?.[0]?.start, '2026-11-23T04:00:00.000Z');
+  assert.doesNotMatch(unconstrained?.text ?? '', /памяти/u);
+});

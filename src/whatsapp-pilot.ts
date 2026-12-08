@@ -22,6 +22,7 @@ import { createNotionWorkspace, NotionWorkspaceError } from './notion-mcp.js';
 import { createNotionBudgetedFetch } from './notion-request-budget.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { UsageLedger } from './usage-ledger.js';
+import { memoryButtonCommand, userMemoryCommand, userMemoryPlanning, UserMemoryStore } from './user-memory.js';
 import { privacySubject } from './telegram-privacy.js';
 import { SubscriptionAccess, SubscriptionInactiveError } from './subscriptions.js';
 import { SecondBrain } from './second-brain.js';
@@ -77,6 +78,8 @@ export function renderWhatsAppReply(reply: AgentReply): string {
   const lines = (reply.buttons ?? []).flatMap((button) => {
     const note = noteButton.exec(button.data);
     if (note) return [`${button.text}: /note-${note[1] === 'o' ? 'original' : 'show'} ${note[2]}`];
+    const memory = memoryButtonCommand(button.data);
+    if (memory) return [`${button.text}: ${memory}`];
     const match = outgoingDecision.exec(button.data);
     if (!match) return [];
     const code = (match[1] ?? match[3]) as keyof typeof commands;
@@ -303,6 +306,7 @@ async function main(useWaha: boolean): Promise<void> {
   const noteWriter = new GeminiNoteWriter(plannerKey, model, fetch, fallbackModel);
   const pool = databasePool();
   const secondBrain = new SecondBrain(pool, key);
+  const userMemories = new UserMemoryStore(pool, key);
   const googleOnboarding = configuredGoogleOnboarding(pool, key);
   const subscriptions = new SubscriptionAccess(pool, key, () => active);
   const isActive = () => subscriptions.isActive({ provider: 'whatsapp', accountId, senderId: creatorId });
@@ -349,6 +353,9 @@ async function main(useWaha: boolean): Promise<void> {
           if (googleReply) return googleReply;
           const google = await googleOnboarding?.get({ provider: 'whatsapp', accountId, senderId: event.senderId }, checkAccess) ?? undefined;
           const subject = privacySubject(key, 'whatsapp', accountId, event.senderId);
+          const memoryOptions = { subject, store: userMemories, checkAccess };
+          const memoryReply = await userMemoryCommand(event, memoryOptions);
+          if (memoryReply) return memoryReply;
           const taskReply = await googleTaskListCommand(event, google);
           if (taskReply) {
             await checkAccess();
@@ -386,6 +393,7 @@ async function main(useWaha: boolean): Promise<void> {
               privateReplies: Boolean(google),
               allowModel,
               reportUsage,
+              userMemory: userMemoryPlanning(memoryOptions),
               ...notePlanning(event, { store: secondBrain, subject, writer: noteWriter, workspace, allowModel, reportUsage }),
             }, async (id) => {
               await checkLease();

@@ -517,9 +517,15 @@ test('a shared-slot entry waits for independent readback of its earlier sibling 
 });
 
 test('invalid or missing date and time in a roster block the whole write', async () => {
+  // A weekday that disagrees with its date is a review note, not a blocker: the preview flags it and nothing is written yet.
+  const mismatch = fixture(true);
+  const flagged = await mismatch.send(finalsRequest.replace('19 дек (сб)', '19 дек (чт)'));
+  assert.match(flagged.text, /день недели[^\n]*19 дек \(чт\)/u);
+  assert.ok(flagged.buttons?.some(({ data }) => data.startsWith('c:')));
+  assert.deepEqual(mismatch.plannerCalls, []);
+  assert.equal(mismatch.writes.length, 0);
   for (const invalid of [
     finalsRequest.replace('19 дек (сб)', '32 дек (сб)'),
-    finalsRequest.replace('19 дек (сб)', '19 дек (чт)'),
     finalsRequest.replace('11:00-13:00', '11:00'),
     finalsRequest.replace('11:00-13:00', '13:00-11:00'),
     finalsRequest.replace('19 дек (сб)', '19 ноя (чт)').replace('11:00-13:00', '08:00-09:00'),

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, ra
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
+import { stripCallOptIn } from './call-rules.js';
 import { googleTaskWebLink } from './google-api.js';
 import { localClock, localMinute, rateLimitDelay, unambiguousLocalMinute } from './reminders.js';
 import type { BotLanguage } from './telegram-profiles.js';
@@ -15,6 +16,7 @@ const maxAttempts = 3;
 const maxLength = 240;
 const recentLimit = 3;
 const recentRetention = 7 * day;
+const escalationWindow = 3 * 60 * 60_000;
 const recentExcerptLength = 80;
 const reminderListLimit = 4_000;
 const datePattern = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
@@ -27,16 +29,22 @@ const naturalRequests = [
     language: 'ru' as const,
     head: new RegExp(`^напомни\\s+(?:мне\\s+)?(?:сегодня|завтра|${datePattern})(?=[\\s.,?!]|$)`, 'iu'),
     full: new RegExp(`^напомни\\s+(?:мне\\s+)?(сегодня|завтра|${datePattern})\\s+в\\s+(${clockPattern})(?:[,:]\\s*|\\s+)([\\s\\S]+)$`, 'iu'),
+    timeHead: new RegExp(`^напомни\\s+(?:мне\\s+)?в\\s+${clockPattern}(?=[\\s.,?!:]|$)`, 'iu'),
+    timeOnly: new RegExp(`^напомни\\s+(?:мне\\s+)?в\\s+(${clockPattern})(?:[,:]\\s*|\\s+)([\\s\\S]+)$`, 'iu'),
   },
   {
     language: 'en' as const,
     head: new RegExp(`^remind me\\s+(?:on\\s+)?(?:today|tomorrow|${datePattern})(?=[\\s.,?!]|$)`, 'iu'),
     full: new RegExp(`^remind me\\s+(?:on\\s+)?(today|tomorrow|${datePattern})\\s+at\\s+(${clockPattern})(?:\\s+to\\s+|:\\s*)([\\s\\S]+)$`, 'iu'),
+    timeHead: new RegExp(`^remind me\\s+at\\s+${clockPattern}(?=[\\s.,?!:]|$)`, 'iu'),
+    timeOnly: new RegExp(`^remind me\\s+at\\s+(${clockPattern})(?:\\s+to\\s+|:\\s*)([\\s\\S]+)$`, 'iu'),
   },
   {
     language: 'kk' as const,
     head: new RegExp(`^(?:бүгін|ертең|${datePattern})(?:\\s+күні)?\\s+сағат\\s+.{0,40}еске сал(?=[\\s:.,?!]|$)`, 'iu'),
     full: new RegExp(`^(бүгін|ертең|${datePattern})(?:\\s+күні)?\\s+сағат\\s+(${clockPattern})(?:-[дт][ае])?\\s+еске сал:\\s*([\\s\\S]+)$`, 'iu'),
+    timeHead: new RegExp(`^сағат\\s+${clockPattern}(?:-[дт][ае])?\\s+еске сал(?=[\\s:.,?!]|$)`, 'iu'),
+    timeOnly: new RegExp(`^сағат\\s+(${clockPattern})(?:-[дт][ае])?\\s+еске сал:\\s*([\\s\\S]+)$`, 'iu'),
   },
 ];
 const tomorrowWords = new Set(['tomorrow', 'завтра', 'ертең']);
@@ -59,13 +67,14 @@ type State = 'pending' | 'claimed' | 'sending' | 'cancelled' | 'sent' | 'failed'
 const outcomeStates = ['sent', 'failed', 'unknown', 'missed'] as const;
 type OutcomeState = typeof outcomeStates[number];
 type ReminderRow = { id: string; event_key: string; sealed_reminder: Buffer; scheduled_at: Date; state: State;
-  attempts: number; task_source_changed?: boolean; acknowledged_at?: Date | null };
+  attempts: number; task_source_changed?: boolean; acknowledged_at?: Date | null; call_requested?: boolean };
 type DueReminderRow = ReminderRow & { next_attempt_version: string };
-type Reminder = Payload & { id: string; scheduledAt: Date; state: State | 'source_changed'; acknowledgedAt?: Date };
+type Reminder = Payload & { id: string; scheduledAt: Date; state: State | 'source_changed'; acknowledgedAt?: Date; callRequested?: boolean };
+export type EscalationCandidate = Pick<Reminder, 'id' | 'message' | 'language' | 'scheduledAt'> & { callRequested: boolean };
 type VerifyAcknowledgement = (client: Pick<PoolClient, 'query'>) => Promise<void>;
 type ScheduleResult = Reminder | 'full' | 'time' | 'erased';
 type Parsed =
-  | { kind: 'schedule'; match: RegExpExecArray | null; language?: BotLanguage }
+  | { kind: 'schedule'; match: string[] | null; language?: BotLanguage; /** No day was given: today if the time is still ahead, else tomorrow. */ implicitDay?: true }
   | { kind: 'list' }
   | { kind: 'cancel'; id: string }
   | { kind: 'acknowledge'; data: string };
@@ -137,6 +146,24 @@ const speech = {
   },
 } satisfies Record<BotLanguage, Record<string, (...args: string[]) => string>>;
 
+const callNotes = {
+  en: {
+    ready: (minutes: number) => `If you haven’t tapped “Seen” within ${minutes} min, I’ll call you.`,
+    unavailable: () => 'Phone calls are not available yet, so I’ll just message you again here if you miss it.',
+    'no-number': () => 'I don’t have a verified number yet, so I’ll message you again here. Send /calls to add one.',
+  },
+  ru: {
+    ready: (minutes: number) => `Если не нажмёте «Прочитано» в течение ${minutes} мин., я позвоню.`,
+    unavailable: () => 'Звонки пока недоступны, поэтому, если вы пропустите напоминание, я просто напишу ещё раз здесь.',
+    'no-number': () => 'У меня нет подтверждённого номера, поэтому я просто напишу ещё раз здесь. Отправьте /calls, чтобы добавить номер.',
+  },
+  kk: {
+    ready: (minutes: number) => `${minutes} минут ішінде «Оқыдым» батырмасын баспасаң, қоңырау шаламын.`,
+    unavailable: () => 'Қоңыраулар әзірге қолжетімсіз, сондықтан өткізіп алсаң, осы чатқа тағы жазамын.',
+    'no-number': () => 'Расталған нөмір жоқ, сондықтан осы чатқа тағы жазамын. Нөмір қосу үшін /calls жібер.',
+  },
+} satisfies Record<BotLanguage, Record<'ready' | 'unavailable' | 'no-number', (minutes: number) => string>>;
+
 const ruWeekdays = ['в воскресенье', 'в понедельник', 'во вторник', 'в среду', 'в четверг', 'в пятницу', 'в субботу'];
 
 function spokenTime(reminder: Reminder, language: BotLanguage): string {
@@ -148,6 +175,18 @@ function spokenTime(reminder: Reminder, language: BotLanguage): string {
   if (language === 'ru') return `${ruWeekdays[date.getUTCDay()]}, ${long('ru-RU')}, в ${clock}`;
   if (language === 'kk') return `${long('kk-KZ', 'long')}, сағат ${clock}`;
   return `on ${long('en-GB', 'long')} at ${clock}`;
+}
+
+const relativeWords = {
+  en: { today: 'today at', tomorrow: 'tomorrow at' },
+  ru: { today: 'сегодня в', tomorrow: 'завтра в' },
+  kk: { today: 'бүгін сағат', tomorrow: 'ертең сағат' },
+} as const;
+
+/** «сегодня в 18:00»: used when only a time was given, so the confirmation says which day was chosen. */
+function relativeTime(reminder: Reminder, language: BotLanguage, relativeDay: 'today' | 'tomorrow'): string {
+  const clock = localMinute(localClock(reminder.timezone), reminder.scheduledAt.getTime()).split('T')[1]!;
+  return `${relativeWords[language][relativeDay]} ${clock}`;
 }
 
 function sentence(text: string): string {
@@ -175,6 +214,10 @@ function parse(event: ChannelEvent, voiceTranscript?: string): Parsed | null {
   }
   for (const form of naturalRequests) {
     if (form.head.test(text)) return { kind: 'schedule', match: form.full.exec(text), language: form.language };
+    if (form.timeHead.test(text)) {
+      const timeOnly = form.timeOnly.exec(text);
+      return { kind: 'schedule', match: timeOnly ? [timeOnly[0], '', timeOnly[1]!, timeOnly[2]!] : null, language: form.language, implicitDay: true };
+    }
   }
   return null;
 }
@@ -189,7 +232,8 @@ function outcome(reminder: Reminder, messages: typeof copy[BotLanguage]): string
   return messages[state];
 }
 
-export function formatReminderSchedule(reminder: ScheduleResult, language: BotLanguage): { text: string } | null {
+export function formatReminderSchedule(reminder: ScheduleResult, language: BotLanguage, relativeDay?: 'today' | 'tomorrow'):
+  { text: string } | null {
   const messages = copy[language];
   if (reminder === 'erased') return null;
   if (reminder === 'time' || reminder === 'full') return { text: messages[reminder] };
@@ -198,7 +242,8 @@ export function formatReminderSchedule(reminder: ScheduleResult, language: BotLa
   }
   // No inline button can cancel a reminder yet, so the typed command stays as the one way to do it.
   const words = speech[language];
-  return { text: `${words.scheduled(spokenTime(reminder, language), sentence(reminder.message))}\n${words.cancelHint(reminder.id)}` };
+  const when = relativeDay ? relativeTime(reminder, language, relativeDay) : spokenTime(reminder, language);
+  return { text: `${words.scheduled(when, sentence(reminder.message))}\n${words.cancelHint(reminder.id)}` };
 }
 
 export class OneOffReminders {
@@ -214,7 +259,7 @@ export class OneOffReminders {
   }
 
   async schedule(subject: string, event: ChannelEvent, scheduledAt: Date, payload: Payload, now: Date,
-    restoreDestination?: (db: Pick<Pool, 'query'>) => Promise<void>):
+    restoreDestination?: (db: Pick<Pool, 'query'>) => Promise<void>, options: { callRequested?: boolean } = {}):
     Promise<ScheduleResult> {
     const eventKey = this.#keyForEvent(subject, event);
     const client = await this.pool.connect();
@@ -247,13 +292,13 @@ export class OneOffReminders {
       const { task, ...content } = payloadSchema.parse(payload);
       const sealed = Buffer.concat([cipher.update(JSON.stringify(task ? { task, payload: content } : content), 'utf8'), cipher.final()]);
       const { rows: [created] } = await client.query<ReminderRow>(`
-        INSERT INTO one_off_reminders (subject_key, id, event_key, sealed_reminder, scheduled_at, next_attempt_at)
-        SELECT $1, $2, $3, $4, $5, $5
+        INSERT INTO one_off_reminders (subject_key, id, event_key, sealed_reminder, scheduled_at, next_attempt_at, call_requested)
+        SELECT $1, $2, $3, $4, $5, $5, $8::boolean
         WHERE (SELECT count(*) FROM one_off_reminders
           WHERE subject_key = $1 AND state IN ('pending', 'claimed', 'sending') AND scheduled_at > $6) < $7
         RETURNING *
       `, [subject, id, eventKey, Buffer.concat([nonce, cipher.getAuthTag(), sealed]), scheduledAt,
-        new Date(now.getTime() - deliveryWindow), maxPending]);
+        new Date(now.getTime() - deliveryWindow), maxPending, options.callRequested === true]);
       const reminder = created ? this.#read(subject, created) : 'full';
       if (created) await restoreDestination?.(client);
       await client.query('COMMIT');
@@ -295,6 +340,33 @@ export class OneOffReminders {
       try { return [this.#read(subject, row)]; }
       catch { return []; }
     });
+  }
+
+  /**
+   * Delivered, still unacknowledged reminders from the last few hours that nobody has decided about yet
+   * and that the owner wants to be called about (per-reminder opt-in or the default rule).
+   */
+  async escalationCandidates(subject: string, now: Date): Promise<EscalationCandidate[]> {
+    const { rows } = await this.pool.query<ReminderRow>(`
+      SELECT r.* FROM one_off_reminders AS r
+      LEFT JOIN reminder_call_settings AS s ON s.subject_key = r.subject_key
+      WHERE r.subject_key = $1 AND r.state = 'sent' AND r.acknowledged_at IS NULL AND r.attempts > 0
+        AND r.scheduled_at <= $2 AND r.scheduled_at > $3
+        AND (r.call_requested OR COALESCE(s.call_by_default, false))
+        AND NOT EXISTS (SELECT 1 FROM reminder_call_attempts AS a WHERE a.subject_key = r.subject_key AND a.reminder_id = r.id)
+      ORDER BY r.scheduled_at, r.id LIMIT 10
+    `, [subject, now, new Date(now.getTime() - escalationWindow)]);
+    return rows.flatMap((row) => {
+      try {
+        const { message, language, scheduledAt, id } = this.#read(subject, row);
+        return [{ id, message, language, scheduledAt, callRequested: row.call_requested === true }];
+      } catch { return []; }
+    });
+  }
+
+  /** Callback data of the «Прочитано» button for a reminder, for follow-up messages. */
+  acknowledgementData(subject: string, id: string): string {
+    return `ra:${id}:${this.#ackSignature(subject, id)}`;
   }
 
   async cancel(subject: string, id: string): Promise<boolean> {
@@ -465,6 +537,7 @@ export class OneOffReminders {
     const plaintext = Buffer.concat([decipher.update(envelope.subarray(28)), decipher.final()]).toString('utf8');
     return { ...storedPayload.parse(JSON.parse(plaintext)), id: row.id, scheduledAt: row.scheduled_at,
       ...(row.acknowledged_at ? { acknowledgedAt: row.acknowledged_at } : {}),
+      ...(row.call_requested ? { callRequested: true } : {}),
       state: row.state === 'failed' && row.task_source_changed ? 'source_changed' : row.state };
   }
 }
@@ -478,6 +551,8 @@ export async function oneOffReminderCommand(event: ChannelEvent, options: {
   restoreDestination(db: Pick<Pool, 'query'>): Promise<void>;
   now?: Date;
   voiceTranscript?: string;
+  /** What a «call me if I do not read it» opt-in can deliver right now. Omit when calls are not wired in. */
+  callStatus?: () => Promise<{ status: 'ready' | 'unavailable' | 'no-number'; delayMinutes: number }>;
 }): Promise<{ text: string } | null> {
   const command = parse(event, options.voiceTranscript);
   if (!command) return null;
@@ -518,12 +593,25 @@ export async function oneOffReminderCommand(event: ChannelEvent, options: {
   }
   if (!command.match) return { text: messages.usage };
   const [, requestedDate, time, body] = command.match;
-  const message = body!.trim().replace(/\s+/gu, ' ');
+  const stripped = stripCallOptIn(body!.trim().replace(/\s+/gu, ' '));
+  const message = stripped.text;
   if (command.language && /^(?:или|or|немесе)(?:\s|$)/iu.test(message)) return { text: messages.usage };
   if (!message || message.length > maxLength || /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u.test(message)) return { text: messages.body };
   const formatter = localClock(timezone);
   let date = requestedDate!;
-  if (!/^\d/u.test(date)) {
+  let relativeDay: 'today' | 'tomorrow' | undefined;
+  if (command.implicitDay) {
+    // Only a time was given: today if it is still at least a minute ahead in the person's time zone, otherwise tomorrow.
+    const current = localMinute(formatter, now.getTime()).slice(0, 10);
+    const today = unambiguousLocalMinute(formatter, `${current}T${time}`);
+    if (today !== null && today >= now.getTime() + 60_000) {
+      date = current;
+      relativeDay = 'today';
+    } else {
+      date = new Date(Date.parse(current) + day).toISOString().slice(0, 10);
+      relativeDay = 'tomorrow';
+    }
+  } else if (!/^\d/u.test(date)) {
     date = localMinute(formatter, Date.parse(event.receivedAt)).slice(0, 10);
     if (tomorrowWords.has(requestedDate!.toLowerCase())) {
       date = new Date(Date.parse(date) + day).toISOString().slice(0, 10);
@@ -532,8 +620,14 @@ export async function oneOffReminderCommand(event: ChannelEvent, options: {
   const when = unambiguousLocalMinute(formatter, `${date}T${time}`);
   if (when === null) return { text: messages.time };
   await options.checkAccess();
+  const replyLanguage = command.language ?? language;
   const reminder = await store.schedule(subject, event, new Date(when), {
-    message, timezone, language: command.language ?? language,
-  }, now, options.restoreDestination);
-  return formatReminderSchedule(reminder, command.language ?? language);
+    message, timezone, language: replyLanguage,
+  }, now, options.restoreDestination, { callRequested: stripped.callRequested });
+  const scheduled = formatReminderSchedule(reminder, replyLanguage, relativeDay);
+  if (!scheduled || !stripped.callRequested || typeof reminder === 'string' || reminder.state !== 'pending' || !options.callStatus) {
+    return scheduled;
+  }
+  const call = await options.callStatus();
+  return { text: `${scheduled.text}\n${callNotes[replyLanguage][call.status](call.delayMinutes)}` };
 }

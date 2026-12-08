@@ -7,8 +7,17 @@ import { noteCommand, noteLinksCommand, notePlanning, NoteRateLimitError } from 
 import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { calendarAvailabilityIntent } from './calendar-availability-intent.js';
 import { ClarificationStore } from './clarifications.js';
+import { emergencyHelpEnabled, EmergencyState, textEmergency } from './emergency.js';
+import { emergencyReply, emergencyWeakLine } from './emergency-reply.js';
 import { ConversationMemory } from './conversation-memory.js';
-import { databasePool, inboxKey, modelRequestsPerMinute, requireEnv, telegramActiveUsers } from './config.js';
+import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, telegramActiveUsers, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { ChannelAccounts } from './channel-accounts.js';
+import { channelLinkCommand } from './channel-link-command.js';
+import { WhatsAppButtonBinder, WhatsAppCloudClient, WhatsAppCloudError } from './whatsapp-cloud.js';
+import { deliverWhatsAppReply, processWhatsAppCloudJob, type WhatsAppCloudJobOptions } from './whatsapp-cloud-job.js';
+import { configuredStarPayments, publicTermsUrl } from './stars-config.js';
+import { starsBuyData, starsCommand } from './stars-command.js';
+import { starsCopy } from './stars-messages.js';
 import { eventBookingCommand } from './event-booking.js';
 import { eventBookingCancellationCommand } from './event-booking-cancellation.js';
 import { eventBookingExecutionCommand } from './event-booking-execution.js';
@@ -19,12 +28,18 @@ import { eventProviderListingCommand } from './event-provider-listing-command.js
 import { EventProviderListings } from './event-provider-listings.js';
 import { eventQuoteCommand } from './event-quote.js';
 import { eventSourcingCommand } from './event-sourcing.js';
+import { createTwoGisSearch, twoGisSettings } from './twogis.js';
 import { EventSourcingStore } from './event-sourcing-store.js';
 import { eventStatusCommand } from './event-status.js';
 import { eventSupplierCommand } from './event-supplier.js';
+import { supplierEmailCommand } from './supplier-email.js';
+import { SupplierEmailStore } from './supplier-email-store.js';
+import { geminiReplyExtractor } from './supplier-email-reply.js';
+import { negotiationCommand, negotiationReplyHook, type NegotiationOptions } from './negotiation.js';
+import { NegotiationStore } from './negotiation-store.js';
 import { EventSupplierStore } from './event-supplier-store.js';
 import { expoRehearsalCommand } from './expo-rehearsal.js';
-import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
+import { defaultGeminiModel, GeminiPlanner, GeminiPlannerError } from './gemini.js';
 import { googleConnectionCommand, googleTaskListCommand, recordGoogleTaskListRead } from './google-commands.js';
 import { configuredGoogleOnboarding } from './google-oauth.js';
 import { justChangedGoogleTask, recentTaskList } from './google-task-context.js';
@@ -61,16 +76,31 @@ import { PilotHeartbeat } from './pilot-health.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { TelegramNotion, workspaceKey } from './telegram-notion.js';
 import { telegramNotionCommand } from './telegram-notion-commands.js';
-import { TelegramBot, TelegramBotApiError } from './telegram.js';
+import { TelegramBot, TelegramBotApiError, type TelegramButton } from './telegram.js';
 import { parseSettingsCommand, TelegramProfiles } from './telegram-profiles.js';
 import { privacySubject, TelegramPrivacy } from './telegram-privacy.js';
 import { assertTelegramWorkerSchema } from './telegram-schema.js';
 import { UsageLedger } from './usage-ledger.js';
 import { SubscriptionAccess, SubscriptionInactiveError } from './subscriptions.js';
 import { SecondBrain } from './second-brain.js';
+import { GeminiEmbedder } from './gemini-embeddings.js';
+import { SemanticNoteIndex } from './note-semantic.js';
 import { GeminiNoteWriter, NoteCaptureError } from './second-brain-gemini.js';
 import { taskDeadlineReminderCommand } from './task-deadline-reminder.js';
 import { TaskQueryUnavailableError } from './task-reference.js';
+import { callCommand } from './call-command.js';
+import { sendVoiceSummaries, voiceCallPlanning, voiceCommand, type VoiceCommandOptions } from './voice-command.js';
+import { liveVoiceBusy, liveVoiceTurn, voiceCallUnlocked } from './voice-live.js';
+import { VoiceSessionStore } from './voice-session-store.js';
+import { TwilioCallStarter } from './voice-twilio.js';
+import { settingsCommand as settingsScreen } from './settings-screen.js';
+import { CallStore } from './call-store.js';
+import { userMemoryCommand, userMemoryPlanning, UserMemoryStore } from './user-memory.js';
+import { researchCommand, researchPlanning, researchSettings, ResearchStore } from './research.js';
+import { GroundedResearcher } from './research-grounding.js';
+import { schedulingPreferences } from './user-memory-rules.js';
+import { rescheduleSuggestions, sharedFreeBusyLimiter } from './colleague-availability.js';
+import { RsvpStore, rsvpRescheduleCommand } from './rsvp-tracking.js';
 
 const pool = databasePool();
 const key = inboxKey();
@@ -80,7 +110,13 @@ const usageLedger = new UsageLedger(pool, key);
 const modelLimit = modelRequestsPerMinute();
 const clarifications = new ClarificationStore(pool, key);
 const conversations = new ConversationMemory(pool, key);
-const secondBrain = new SecondBrain(pool, key);
+const semanticSettings = semanticSearchSettings();
+const semanticIndex = semanticSettings.enabled
+  ? new SemanticNoteIndex(pool, key, new GeminiEmbedder(process.env.GEMINI_API_KEY!.trim(), semanticSettings.model,
+    semanticSettings.dimensions), { dailyTexts: semanticSettings.dailyTexts, minScore: semanticSettings.minScore })
+  : undefined;
+const secondBrain = new SecondBrain(pool, key, semanticIndex);
+let semanticIndexAt = 0;
 const githubNoteFiles = new GitHubNoteFiles(key);
 const githubNoteGrants = new GitHubNoteGrants(pool, key);
 let githubNotePublishing: GitHubNotePublishing | null = null;
@@ -90,30 +126,61 @@ const notionPublications = new NotionPublicationStore(pool, key);
 const oneOffReminders = new OneOffReminders(pool, key);
 const meetingCoordination = new MeetingCoordinationStore(pool, key);
 const groupMeetings = new GroupMeetingStore(pool, key);
+const rsvpWatches = new RsvpStore(pool, key);
 const eventSourcing = new EventSourcingStore(pool, key);
 const eventSuppliers = new EventSupplierStore(pool, key);
+const supplierEmails = new SupplierEmailStore(pool, key);
+const gmail = gmailSettings();
+const negotiations = new NegotiationStore(pool, key);
+const negotiationEnabled = negotiationAutosendEnabled();
 const eventBookings = new EventBookingStore(pool, key);
 const eventBookingReceipts = new EventBookingReceipts(pool, key, eventBookings);
+const userMemories = new UserMemoryStore(pool, key);
+// Web research with sources and meeting briefs: off unless RESEARCH_ENABLED=true (and a Gemini key exists).
+const researchConfig = researchSettings();
+const researchStore = new ResearchStore(pool);
+const callStore = new CallStore(pool, key);
+const voiceCalls = voiceCallSettings();
+// The voice agent (docs/VOICE.md). Every flag off: no command, no planner intent, no voice job and no summary loop.
+const voiceAgent = voiceAgentSettings();
+const voiceStore = voiceAgent.enabled ? new VoiceSessionStore(pool, key) : null;
+const voiceStarter = voiceAgent.enabled ? new TwilioCallStarter(voiceAgent) : null;
+let voiceSummaryAt = 0;
 const plannerKey = process.env.GEMINI_API_KEY?.trim();
 const model = process.env.GEMINI_MODEL?.trim() || undefined;
 const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || undefined;
 const planner = plannerKey ? new GeminiPlanner(plannerKey, model, fetch, fallbackModel) : null;
+const researcher = researchConfig.enabled && plannerKey
+  ? new GroundedResearcher(plannerKey, process.env.RESEARCH_MODEL?.trim() || model || defaultGeminiModel, fetch) : null;
 const agent = planner ? new BrainAgent(planner, journal, Date.now, clarifications, conversations) : null;
 const noteWorkAgent = new BrainAgent({ plan: async () => { throw new Error('Note work requires a structured request'); } }, journal);
 const noteWriter = plannerKey ? new GeminiNoteWriter(plannerKey, model, fetch, fallbackModel) : null;
 const telegram = new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN'));
 const telegramAccount = requireEnv('TELEGRAM_ACCOUNT_ID');
+// Emergency help (EMERGENCY_HELP_ENABLED): the poller answers first; this is the fallback for what it missed, voice and the planner intent.
+const emergencyOn = emergencyHelpEnabled();
+const emergencyState = new EmergencyState({ pool, key, accountId: telegramAccount });
 const pilotHeartbeat = new PilotHeartbeat(pool, telegramAccount, 'worker');
 const activeUsers = telegramActiveUsers();
 const eventProviderListings = new EventProviderListings(pool, key, activeUsers);
+const twoGisSearch = createTwoGisSearch(twoGisSettings());
 const subscriptions = new SubscriptionAccess(pool, key, (identity) => activeUsers.has(identity.senderId));
 const pilotEnrollment = new PilotEnrollmentStore(pool, key, subscriptions);
+const stars = telegramStarsSettings();
+const starPayments = configuredStarPayments(pool, key, telegramAccount, subscriptions);
 const onboarding = configuredNotionOnboarding(pool, key);
 const googleOnboarding = configuredGoogleOnboarding(pool, key);
 const notion = new TelegramNotion(undefined, onboarding, (request, beforeDispatch) =>
   createNotionBudgetedFetch(pool, key, request, { beforeDispatch }));
 const profiles = new TelegramProfiles(pool, key);
 const privacy = new TelegramPrivacy(pool, key);
+// Official WhatsApp Cloud API (WHATSAPP_CLOUD_ENABLED). Off: no WhatsApp job is claimed and Telegram behaves as before.
+const whatsappCloud = whatsappCloudSettings();
+const channelAccounts = new ChannelAccounts(pool, key, telegramAccount, undefined, channelAccountSettings());
+const whatsappClient = whatsappCloud.enabled ? new WhatsAppCloudClient(whatsappCloud) : null;
+const whatsappBinder = new WhatsAppButtonBinder(key);
+const whatsappRoute = whatsappCloud.enabled
+  ? { provider: 'whatsapp' as const, accountId: whatsappCloudAccountId(whatsappCloud.phoneNumberId) } : null;
 let stopping = false;
 let purgeAt = 0;
 
@@ -123,7 +190,7 @@ process.once('SIGTERM', stop);
 
 type NoteExportReply = NonNullable<Awaited<ReturnType<typeof noteExportCommand>>>;
 type TelegramReply = AgentReply & Pick<NoteExportReply, 'document' | 'beforeDocumentSend'>
-  & { measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void> };
+  & { emergencyHelp?: true; measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void>; edit?: true; followUp?: AgentReply };
 const retryScheduled = Symbol('retry scheduled');
 
 async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Promise<TelegramReply | typeof retryScheduled | null> {
@@ -138,6 +205,15 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   }
   if (/^\/export(?:@[\w_]+)?$/u.test(text)) {
     return { text: 'Open your brAIn page in Notion. Choose ••• → Export → Markdown & CSV and include subpages.\nhttps://www.notion.com/help/export-your-content' };
+  }
+  // A message that describes a danger happening now is answered before anything else: no access check, no planner.
+  if (emergencyOn && text) {
+    const emergency = textEmergency(text, event.languageHint);
+    if (emergency?.level === 'strong') {
+      await emergencyState.mark(event.senderId, emergency.language);
+      const help = emergencyReply(emergency.category, emergency.language, { privateChat: event.chatId === event.senderId });
+      return { text: help.text, emergencyHelp: true, ...(help.locationButton ? { locationRequest: { button: help.locationButton } } : {}) };
+    }
   }
   const erasedAt = await privacy.erasedAt(identity);
   if (erasedAt && Date.parse(event.receivedAt) <= erasedAt.getTime()) return null;
@@ -156,6 +232,18 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     }
     return { text: 'That confirmation is no longer available. Send /delete-my-data to start again.' };
   }
+  // One account across Telegram and WhatsApp: /link-whatsapp, the Yes/No confirmation, /unlink-whatsapp, /notify-via.
+  const linkReply = await channelLinkCommand(event, {
+    accounts: channelAccounts, enabled: whatsappCloud.enabled, checkLease: () => lease.check(),
+    ...(whatsappCloud.enabled && whatsappCloud.displayNumber ? { displayNumber: whatsappCloud.displayNumber } : {}),
+    language: async () => (await profiles.get(identity)).language,
+    ...(whatsappClient ? { notifyWhatsApp: async (identityKey: string, address: Parameters<typeof deliverWhatsAppReply>[1]['address'], notice: string) => {
+      const language = (await profiles.get(identity)).language ?? 'ru';
+      await deliverWhatsAppReply({ accounts: channelAccounts, sender: whatsappClient, binder: whatsappBinder },
+        { identityKey, address }, [{ text: notice }], language);
+    } } : {}),
+  });
+  if (linkReply) return linkReply;
   const verifyJob = async (client: Pick<typeof pool, 'query'>) => {
     const result = await client.query(`
       SELECT id FROM ingress_inbox WHERE id = $1 AND lease_id = $2
@@ -175,6 +263,25 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   if (forgetNote) return forgetNote;
   const pilotReply = await pilotOnboardingCommand(event, { store: pilotEnrollment, checkLease: () => lease.check(), verifyJob });
   if (pilotReply) return pilotReply;
+  // What someone without access sees. With Stars payments on it also carries the pay button.
+  const guest = (start: boolean): AgentReply => stars.enabled
+    ? { text: guestReply(event.languageHint, event.senderId, start, stars.price),
+      buttons: [{ text: starsCopy(event.languageHint).payButton(stars.price), data: starsBuyData }] }
+    : { text: guestReply(event.languageHint, event.senderId, start) };
+  // Payment commands work before the access check: a guest has to be able to pay.
+  const starsOptions = stars.enabled && starPayments ? {
+    price: stars.price, periodDays: stars.periodDays, termsUrl: publicTermsUrl(), payments: starPayments,
+    access: { isActive, paidUntil: () => subscriptions.paidUntil(entitlement) },
+    language: async () => (await profiles.get(identity)).language,
+    timezone: async () => (await profiles.get(identity)).timezone,
+    checkLease: () => lease.check(),
+    send: { text: (chatId: string, text: string) => telegram.sendText(chatId, text), invoice: (chatId: string, invoice: Parameters<typeof telegram.sendInvoice>[1]) => telegram.sendInvoice(chatId, invoice) },
+  } : null;
+  if (starsOptions) {
+    const paid = await starsCommand(event, starsOptions);
+    if (paid === 'invoice-sent') return null;
+    if (paid) return paid;
+  }
   const captureSourceKey = journal.captureSourceKey(event);
   if (event.provenance === 'direct' && event.input.kind !== 'decision'
     && await secondBrain.forgottenCapture(subject, captureSourceKey, event.receivedAt)) return null;
@@ -184,11 +291,131 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   };
   const verifyActiveJob = async (client: Pick<typeof pool, 'query'>) => {
     const { rows: [access] } = await client.query<{ active: boolean }>(`
-      SELECT active FROM subscription_access WHERE subject_key = $1 AND provider = 'telegram' AND account_id = $2 FOR SHARE
+      SELECT active AND (expires_at IS NULL OR expires_at > statement_timestamp()) AS active
+      FROM subscription_access WHERE subject_key = $1 AND provider = 'telegram' AND account_id = $2 FOR SHARE
     `, [subject, telegramAccount]);
     if (!(access?.active ?? activeUsers.has(event.senderId))) throw new SubscriptionInactiveError();
     await verifyJob(client);
   };
+  // Phone-call settings, the shared contact and number removal. Runs before memory so «удали мой номер» is not read as a memory request.
+  const callOptions = {
+    subject, store: callStore, available: voiceCalls.enabled, checkAccess,
+    acceptContact: voiceAgent.enabled && voiceAgent.flows.live,
+    language: async () => (await profiles.get(identity)).language,
+  };
+  const callReply = await callCommand(event, callOptions).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return guest(false);
+    throw error;
+  });
+  if (callReply) return callReply;
+  // The voice agent: /call-me, /call-to and their phrases, the call card buttons and the screened-call buttons.
+  const voiceOptions: VoiceCommandOptions | null = voiceAgent.enabled && voiceStore ? {
+    key, subject, identity, settings: voiceAgent, store: voiceStore, starter: voiceStarter, checkAccess,
+    verifiedNumber: async () => (await callStore.get(subject)).phone,
+    profile: async () => {
+      const profile = await profiles.get(identity);
+      return { ...(profile.language ? { language: profile.language } : {}), timezone: profile.timezone ?? 'Asia/Almaty' };
+    },
+  } : null;
+  const voiceReply = voiceOptions ? await voiceCommand(event, voiceOptions).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return guest(false);
+    throw error;
+  }) : null;
+  if (voiceReply) return voiceReply;
+  const voicePlanning = voiceOptions ? voiceCallPlanning(event, voiceOptions) : undefined;
+  // Long-term memory runs early so the text that replaces a memory being edited is not routed elsewhere.
+  const memoryOptions = {
+    subject, store: userMemories, checkAccess,
+    language: async () => (await profiles.get(identity)).language,
+  };
+  const memoryReply = naturalNoteWork ? null : await userMemoryCommand(event, memoryOptions).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return guest(false);
+    throw error;
+  });
+  if (memoryReply) return memoryReply;
+  const reportResearchUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
+    usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
+  const researchButtons = researcher ? {
+    subject, store: researchStore, researcher, dailyLimit: researchConfig.dailyLimit, checkAccess,
+    language: async () => (await profiles.get(identity)).language, reportUsage: reportResearchUsage,
+  } : null;
+  const researchButtonReply = researchButtons ? await researchCommand(event, researchButtons).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return guest(false);
+    throw error;
+  }) : null;
+  if (researchButtonReply) return researchButtonReply;
+  // One screen for connections and rules. Every button reuses the handler that owns that action.
+  const googleCommandOptions = {
+    onboarding: googleOnboarding,
+    isActive,
+    checkLease: () => lease.check(),
+    gmail,
+  };
+  const notionCommandOptions = {
+    accountId: telegramAccount, onboarding,
+    manuallyLinked: (senderId: string) => notion.manual.has(senderId), manualSources: () => notion.manualSources(),
+    isActive: (owner: { accountId: string; senderId: string }) => subscriptions.isActive({ provider: 'telegram', ...owner }),
+    checkLease: () => lease.check(),
+    connected: async (owner: { accountId: string; senderId: string }) => {
+      await subscriptions.restoreDestination({ provider: 'telegram', ...owner });
+      await notion.drop(owner);
+      return (await profiles.get(owner)).timezone;
+    },
+  };
+  const notionConnection = async () => {
+    const erased = notion.manual.has(event.senderId) && await privacy.hasErased(identity);
+    return erased ? null : notion.settings(identity);
+  };
+  const settingsReply = naturalNoteWork ? null : await settingsScreen(event, {
+    key, subject, checkAccess, googleTestingMode: googleTestingMode(),
+    profile: async () => {
+      const profile = await profiles.get(identity);
+      const legacy = await notionConnection();
+      return { language: profile.language, timezone: profile.timezone ?? legacy?.timezone ?? 'Asia/Almaty',
+        reminderMinutes: profile.reminderMinutes === undefined ? legacy?.reminderMinutes ?? null : profile.reminderMinutes,
+        briefingTime: profile.briefingTime === undefined ? legacy?.briefingTime ?? null : profile.briefingTime };
+    },
+    saveProfile: async (changes) => {
+      await lease.check();
+      await profiles.update(identity, changes);
+    },
+    google: {
+      configured: Boolean(googleOnboarding),
+      status: async () => await googleOnboarding?.status(identity) ?? null,
+      run: (input) => googleConnectionCommand(input, googleCommandOptions),
+    },
+    notion: {
+      configured: Boolean(onboarding), managed: notion.manual.has(event.senderId),
+      connected: async () => Boolean(await notionConnection()),
+      disconnect: async () => {
+        if (notion.manual.has(event.senderId)) return false;
+        await lease.check();
+        const disconnected = await onboarding?.disconnect(identity);
+        await notion.drop(identity);
+        return Boolean(disconnected);
+      },
+      run: (input) => telegramNotionCommand(input, notionCommandOptions),
+    },
+    calls: { available: voiceCalls.enabled, get: () => callStore.get(subject), run: (input) => callCommand(input, callOptions) },
+    notes: {
+      style: () => secondBrain.style(subject),
+      run: (input) => noteCommand(input, { store: secondBrain, vault: { store: secondBrain, subject }, checkLease: checkAccess }),
+    },
+    memory: { count: () => userMemories.count(subject), run: (input) => userMemoryCommand(input, memoryOptions) },
+    ...(researcher ? { research: {
+      briefMinutes: () => researchStore.briefMinutes(subject),
+      setBriefMinutes: async (minutes: number | null) => { await lease.check(); await researchStore.setBriefMinutes(subject, minutes); },
+    } } : {}),
+    access: {
+      paidUntil: () => subscriptions.paidUntil(entitlement), stars: stars.enabled ? { price: stars.price, periodDays: stars.periodDays } : null,
+      buy: async (input) => starsOptions ? starsCommand(input, starsOptions) : null,
+    },
+  }).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return guest(false);
+    throw error;
+  });
+  if (settingsReply === 'invoice-sent') return null;
+  if (settingsReply) return settingsReply;
   const providerListingReply = await eventProviderListingCommand(event, {
     store: eventProviderListings, checkLease: () => lease.check(), isActive,
     language: async () => (await profiles.get(identity)).language,
@@ -231,13 +458,15 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     }) ?? undefined,
   };
   const coordinate = (input: InboxJob['event']) => meetingCoordinationCommand(input, {
-    ...coordinationOptions, store: meetingCoordination,
+    ...coordinationOptions, store: meetingCoordination, rsvp: rsvpWatches,
+    schedulingPreferences: async () => schedulingPreferences((await userMemories.list(subject)).map(({ content }) => content)),
   }).catch((error: unknown) => {
     if (error instanceof SubscriptionInactiveError) return { text: agentMessages().inactive };
     throw error;
   });
   const coordinateGroup = (input: InboxJob['event'], voiceTranscript?: string) => groupMeetingCommand({ ...input, subjectKey: subject }, {
     ...coordinationOptions, store: groupMeetings, voiceTranscript,
+    schedulingPreferences: async () => schedulingPreferences((await userMemories.list(subject)).map(({ content }) => content)),
     guestCountPrompts: clarifications, checkPromptAccess: checkAccess,
     reserve: (organizer, proposal, approval, receivedAt) => reserveGroupMeeting(organizer, proposal, approval, receivedAt,
       { ...coordinationOptions, store: groupMeetings }),
@@ -245,12 +474,29 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     if (error instanceof SubscriptionInactiveError) return { text: agentMessages(event.languageHint).inactive };
     throw error;
   });
+  const rsvpRescheduleReply = naturalNoteWork ? null : await rsvpRescheduleCommand(event, {
+    store: rsvpWatches, checkLease: () => lease.check(), isActive,
+    language: async () => (await profiles.get(identity)).language ?? 'en',
+    suggest: async (watch) => {
+      const { timezone } = await coordinationOptions.settings();
+      const google = await coordinationOptions.google();
+      const preferences = schedulingPreferences((await userMemories.list(subject)).map(({ content }) => content));
+      const others = watch.attendees.filter(({ status }) => status !== 'declined').map(({ email }) => email);
+      return rescheduleSuggestions({ google, emails: others, timezone, now: new Date(), preferences,
+        durationMinutes: Math.max(15, Math.round((Date.parse(watch.end) - Date.parse(watch.start)) / 60_000)),
+        limiter: { allow: () => sharedFreeBusyLimiter.allow(`${identity.accountId}:${identity.senderId}`) } });
+    },
+  }).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return { text: agentMessages(event.languageHint).inactive };
+    throw error;
+  });
+  if (rsvpRescheduleReply) return rsvpRescheduleReply;
   const groupReply = naturalNoteWork ? null : await coordinateGroup(event);
   if (groupReply) return groupReply;
   const coordinationReply = naturalNoteWork ? null : await coordinate(event);
   if (coordinationReply) return coordinationReply;
   const groupInvitation = naturalNoteWork ? null : await groupMeetingInvitationCommand(event, {
-    ...coordinationOptions, store: groupMeetings,
+    ...coordinationOptions, store: groupMeetings, rsvp: rsvpWatches,
   }).catch((error: unknown) => {
     if (error instanceof SubscriptionInactiveError) return { text: agentMessages(event.languageHint).inactive };
     throw error;
@@ -317,6 +563,22 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     botUsername: process.env.TELEGRAM_BOT_USERNAME?.trim(), send: (chatId, message) => telegram.sendTextWithReceipt(chatId, message),
   });
   if (supplierReply) return supplierReply;
+  // Bounded automatic negotiation (/event-auto, «стоп переговоры»); off unless NEGOTIATION_AUTOSEND_ENABLED=true.
+  const negotiationOptions: NegotiationOptions = { enabled: negotiationEnabled, gmail, store: negotiations, emails: supplierEmails,
+    briefs: eventSourcing, approvalKey: key, google: () => bookingGoogle(identity), isActive, checkLease: () => lease.check(),
+    settings: sourcingSettings };
+  const supplierEmailReply = await supplierEmailCommand(event, {
+    negotiation: (review) => negotiationReplyHook(identity, review, negotiationOptions),
+    gmail, store: supplierEmails, briefs: eventSourcing, approvalKey: key, google: () => bookingGoogle(identity),
+    ...(plannerKey ? { extract: geminiReplyExtractor(plannerKey, model ?? defaultGeminiModel, fetch) } : {}),
+    isActive, checkLease: () => lease.check(), settings: async () => {
+      const profile = await profiles.get(identity);
+      return { language: profile.language, timezone: profile.timezone ?? 'Asia/Almaty' };
+    },
+  });
+  if (supplierEmailReply) return supplierEmailReply;
+  const negotiationReply = await negotiationCommand(event, negotiationOptions);
+  if (negotiationReply) return negotiationReply;
   if (/^\/disconnect(?:@[\w_]+)?$/u.test(text)) {
     if (notion.manual.has(event.senderId)) return { text: 'Ask the owner to remove your manually configured Notion connection.' };
     await lease.check();
@@ -326,7 +588,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   }
   if (!await isActive()) {
     // Telegram events reach this point only from private chats, so the code is shown only to its owner.
-    return { text: guestReply(event.languageHint, event.senderId, isStart) };
+    return guest(isStart);
   }
   const exportReply = await noteExportCommand(event, { subject, store: secondBrain, checkAccess }).catch((error: unknown) => {
     if (error instanceof SubscriptionInactiveError) return { text: agentMessages().inactive };
@@ -352,14 +614,14 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     throw error;
   });
   if (noteLinksReply) return noteLinksReply;
-  if (event.provenance === 'forwarded' && event.input.kind === 'text' && /^\/event-(?:brief|edit|link|quote(?:-reply)?)(?:@\w+)?(?=\s|$)/iu.test(event.input.text.trim())) {
+  if (event.provenance === 'forwarded' && event.input.kind === 'text' && /^\/event-(?:brief|edit|link|email(?:-edit|-reply|-check)?|quote(?:-reply)?)(?:@\w+)?(?=\s|$)/iu.test(event.input.text.trim())) {
     return { text: 'Send the event command directly in this private chat. To attach a forwarded quote, reply to that message with /event-quote and its terms.' };
   }
   const sourcingOptions = {
     store: eventSourcing, suppliers: eventSuppliers, isActive, checkLease: () => lease.check(), settings: sourcingSettings,
   };
   const sourcingReply = await eventStatusCommand(event, { ...sourcingOptions, bookings: eventBookings, approvalKey: key })
-    ?? await eventSourcingCommand(event, { ...sourcingOptions, listings: (input) => eventProviderListings.search(telegramAccount, input) })
+    ?? await eventSourcingCommand(event, { ...sourcingOptions, listings: (input) => eventProviderListings.search(telegramAccount, input), twoGis: twoGisSearch })
     ?? await eventQuoteCommand(event, { ...sourcingOptions, approvalKey: key });
   if (sourcingReply) return sourcingReply;
   if (manualNotionErased && /^\/connect(?:@[\w_]+)?(?:\s|$)/u.test(text)) {
@@ -373,23 +635,9 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     const confirmed = await profiles.confirmNotification(identity, event.chatId, event.input.data.slice(3), event.eventId);
     return { text: confirmed ? messages.notificationSaved : messages.buttonExpired };
   }
-  const googleReply = await googleConnectionCommand(event, {
-    onboarding: googleOnboarding,
-    isActive,
-    checkLease: () => lease.check(),
-  });
+  const googleReply = await googleConnectionCommand(event, googleCommandOptions);
   if (googleReply) return googleReply;
-  const notionReply = await telegramNotionCommand(event, {
-    accountId: telegramAccount, onboarding,
-    manuallyLinked: (senderId) => notion.manual.has(senderId), manualSources: () => notion.manualSources(),
-    isActive: (owner) => subscriptions.isActive({ provider: 'telegram', ...owner }),
-    checkLease: () => lease.check(),
-    connected: async (owner) => {
-      await subscriptions.restoreDestination({ provider: 'telegram', ...owner });
-      await notion.drop(owner);
-      return (await profiles.get(owner)).timezone;
-    },
-  });
+  const notionReply = await telegramNotionCommand(event, notionCommandOptions);
   if (notionReply) return notionReply;
   const settingsCommand = parseSettingsCommand(text);
   if (settingsCommand?.kind === 'invalid') return { text: settingsCommand.usage };
@@ -409,6 +657,11 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       return { language: profile.language, timezone: profile.timezone ?? (await notionSettings())?.timezone ?? 'Asia/Almaty' };
     },
     restoreDestination: (db: Pick<typeof pool, 'query'>) => subscriptions.restoreDestination(entitlement, db),
+    callStatus: async () => {
+      const calls = await callStore.get(subject);
+      return { status: !voiceCalls.enabled ? 'unavailable' as const : calls.phone ? 'ready' as const : 'no-number' as const,
+        delayMinutes: calls.delayMinutes };
+    },
   };
   const expoReply = await expoRehearsalCommand(event, {
     checkAccess,
@@ -585,7 +838,8 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     await checkAccess();
     if (deadlineReply && !deadlineReply.taskList) return { text: deadlineReply.text };
     const taskWorkspace = await taskBinding();
-    return { text: taskReply.text, afterAccepted: async () => {
+    const buttons = 'buttons' in taskReply && Array.isArray(taskReply.buttons) ? taskReply.buttons as TelegramButton[] : undefined;
+    return { text: taskReply.text, ...(buttons?.length ? { buttons } : {}), afterAccepted: async () => {
       await checkAccess();
       await recordGoogleTaskListRead(conversations, event, subject, taskWorkspace, taskReply.taskList);
     } };
@@ -596,14 +850,6 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   if (noteReply) return noteReply;
   const settings = await notionSettings();
   const profile = await profiles.get(identity);
-  if (settingsCommand?.kind === 'show') {
-    const reminder = profile.reminderMinutes === undefined ? settings?.reminderMinutes : profile.reminderMinutes;
-    const briefing = profile.briefingTime === undefined ? settings?.briefingTime : profile.briefingTime;
-    return { text: [`Google: ${google ? 'connected' : 'unconnected'}`, `Notion: ${settings ? 'connected' : 'unconnected'}`,
-      `Note style: ${await secondBrain.style(subject)}`, `Time zone: ${profile.timezone ?? settings?.timezone ?? 'Asia/Almaty'}`,
-      `Language: ${profile.language ?? 'en'}`, `Reminder: ${reminder == null ? 'off' : `${reminder} min`}`, `Briefing: ${briefing ?? 'off'}`,
-      '/google · /connect · /note-style · /timezone Asia/Almaty · /language en · /reminder 15 · /briefing 08:30 · /reminders · /meet'].join('\n') };
-  }
   const binding = settings ? workspaceKey(settings.dataSourceIds) : 'personal';
   if (isActionHistoryCommand(event)) {
     const [ordinary, noteWorkHistory] = await Promise.all([journal.recent(workspaceEvent(event, binding)), journal.recent(noteWorkEvent)]);
@@ -619,6 +865,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       'Скачать заметки · /note-export <ID> [ещё ID] [--original]',
       'Копии в Notion · /note-notion-setup · /note-notion <ID> [ещё ID]',
       'Приватный GitHub · /note-github',
+      'Мои подключения и правила · /settings',
       'Разовое напоминание · /remind YYYY-MM-DD HH:MM <текст> · /reminders',
       ...(google ? ['Дедлайн задачи · «Напомни о ней за день до дедлайна в 19:00» после /tasks · /remind-task 1 19:00 #1'] : []),
       'Свободные окна · «Когда я свободен завтра?» · /free YYYY-MM-DD HH:MM-HH:MM минуты',
@@ -652,6 +899,13 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       linkPeople: !google,
       privateReplies: Boolean(google),
       language: profile.language,
+      connections: { google: Boolean(google), notion: Boolean(notionWorkspace) },
+      scheduleReminder: async ({ key, at, message, language, timezone: zone }) => {
+        // A separate event key per created event, so a retried confirmation returns the reminder it already set.
+        const result = await oneOffReminders.schedule(subject, { ...event, eventId: `schedule-reminder:${key}` }, at,
+          { message, timezone: zone, language }, new Date(), reminderOptions.restoreDestination);
+        return typeof result === 'object';
+      },
       allowModel,
       reportUsage,
       onWorkflowApplied: (requestReceivedAt) => {
@@ -663,6 +917,11 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       readGoogleTaskList: google ? (transcript) => readTaskList({ ...event, input: { kind: 'text', text: transcript } }) : undefined,
       readCalendarOptions: async (transcript) => await coordinateGroup(event, transcript)
         ?? (calendarAvailabilityIntent(transcript) ? coordinate({ ...event, input: { kind: 'text', text: transcript } }) : null),
+      ...(emergencyOn ? { emergency: async (category: Parameters<typeof emergencyReply>[0], language: Parameters<typeof emergencyReply>[1]) => {
+        await emergencyState.mark(event.senderId, language);
+        const help = emergencyReply(category, language, { privateChat: event.chatId === event.senderId });
+        return { text: help.text, ...(help.locationButton ? { locationRequest: { button: help.locationButton } } : {}) };
+      } } : {}),
       readNotesWithoutModel: async (authored, cause) => {
         if (cause !== 'model-limit' && (!(cause.error instanceof GeminiPlannerError)
           || (cause.error.status !== 429 && (cause.error.status ?? 0) < 500))) return null;
@@ -671,6 +930,9 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
         return fallback;
       },
       ...notePlanning(event, { store: secondBrain, subject, captureSourceKey, writer: noteWriter, workspace, allowModel, reportUsage }),
+      userMemory: userMemoryPlanning(memoryOptions),
+      ...(researchButtons ? { research: researchPlanning({ ...researchButtons, workspace, facts: () => userMemories.promptFacts(subject) }) } : {}),
+      ...(voicePlanning ? { voiceCall: voicePlanning } : {}),
       proposeNotification: async (preference) => {
         await lease.check();
         const token = await profiles.proposeNotification(identity, event.chatId, preference);
@@ -679,7 +941,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     }, async (id) => {
       if (!await isActive()) throw new SubscriptionInactiveError();
       await lease.check();
-      return telegram.downloadVoice(id);
+      return event.channel === 'whatsapp' && whatsappClient ? whatsappClient.downloadVoice(id) : telegram.downloadVoice(id);
     });
     const measuredAs = usedLocalNotes ? 'note-lookup'
       : event.input.kind === 'decision' ? 'confirmation' : event.input.kind === 'voice' ? 'agent-voice' : 'agent-text';
@@ -695,7 +957,8 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     if (error instanceof NoteRateLimitError) return { text: messages.rateLimited };
     if (error instanceof NoteCaptureError) return { text: 'Не удалось разобрать заметку. Попробуй короче или отправь /note и её текст.' };
     if (error instanceof SubscriptionInactiveError) return { text: messages.inactive };
-    if (event.input.kind === 'voice' && error instanceof TelegramBotApiError && [400, 413, 415, 422].includes(error.status ?? 0)) {
+    if (event.input.kind === 'voice' && (error instanceof TelegramBotApiError || error instanceof WhatsAppCloudError)
+      && [400, 413, 415, 422].includes(error.status ?? 0)) {
       return { text: 'I couldn’t read that voice note. Send a shorter voice note or type the request.' };
     }
     if (error instanceof GeminiPlannerError && (!error.status || error.status < 500) && error.status !== 429) {
@@ -703,7 +966,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       return event.input.kind === 'voice' ? { text: 'Не удалось разобрать голосовое. Попробуй чуть короче или напиши текстом.' }
         : { text: 'I couldn’t interpret that request. Try a shorter message.' };
     }
-    if (error instanceof GeminiPlannerError || (error instanceof TelegramBotApiError
+    if (error instanceof GeminiPlannerError || ((error instanceof TelegramBotApiError || error instanceof WhatsAppCloudError)
       && (error.status === undefined || error.status === 429 || error.status >= 500))) {
       // These errors can only come from planning or fetching voice inside agent.respond.
       await lease.check();
@@ -770,12 +1033,36 @@ async function processJob(job: InboxJob): Promise<void> {
   }, 20_000);
   heartbeat.unref();
   try {
-    if (event.input.kind === 'decision') {
+    // An utterance of a live call carries no Telegram callback to answer.
+    if (event.input.kind === 'decision' && event.channel !== 'voice') {
       await lease.check();
       await telegram.answerCallback(event.input.callbackId).catch(() => undefined);
     }
-    const reply = await lease.run(() => replyFor(job, lease));
-    if (reply === retryScheduled) return;
+    // A spoken request counts only inside a call that was unlocked with the code from Telegram (voice-webhooks.ts).
+    if (event.channel === 'voice' && !(voiceStore && await voiceCallUnlocked(event, { store: voiceStore }))) {
+      await lease.check();
+      await inbox.complete(id, leaseId);
+      return;
+    }
+    const produced = await lease.run(() => replyFor(job, lease));
+    if (produced === retryScheduled) {
+      if (event.channel === 'voice' && voiceStore) await liveVoiceBusy(event, { store: voiceStore }).catch(() => undefined);
+      return;
+    }
+    let reply = produced;
+    if (reply && emergencyOn && !reply.emergencyHelp && !reply.locationRequest && !reply.document && !reply.bindReplyPrompt
+      && event.provenance === 'direct' && event.input.kind === 'text') {
+      // Unclear context: the normal reply stays and one short emergency line is appended.
+      const unclear = textEmergency(event.input.text, event.languageHint);
+      if (unclear?.level === 'weak') {
+        const line = emergencyWeakLine(unclear.category, unclear.language);
+        if (reply.text.length + line.length + 2 <= 4000) reply.text = `${reply.text}
+
+${line}`;
+      }
+    }
+    // A live call speaks the answer; Telegram gets only what cannot be spoken or was not heard (voice-live.ts).
+    if (event.channel === 'voice') reply = voiceStore ? await liveVoiceTurn(event, reply, { store: voiceStore }) : null;
     if (!reply) {
       await lease.check();
       await inbox.complete(id, leaseId);
@@ -807,7 +1094,15 @@ async function processJob(job: InboxJob): Promise<void> {
     }
     terminalInputFailure = reply.measuredAs === 'input-provider-error';
     await lease.check();
-    await telegram.sendText(event.chatId, reply.text, reply.buttons);
+    if (reply.edit && event.callbackMessageId !== undefined) {
+      // The settings screen updates where it is. If Telegram refuses the edit, the new state goes out as a fresh message.
+      await telegram.editText(event.chatId, event.callbackMessageId, reply.text, reply.buttons)
+        .catch(() => telegram.sendText(event.chatId, reply.text, reply.buttons));
+    } else if (reply.locationRequest) await telegram.sendLocationRequest(event.chatId, reply.text, reply.locationRequest.button);
+    else if (reply.contactRequest) await telegram.sendContactRequest(event.chatId, reply.text, reply.contactRequest.button);
+    else await telegram.sendText(event.chatId, reply.text, reply.buttons);
+    if (reply.followUp?.contactRequest) await telegram.sendContactRequest(event.chatId, reply.followUp.text, reply.followUp.contactRequest.button);
+    else if (reply.followUp) await telegram.sendText(event.chatId, reply.followUp.text, reply.followUp.buttons);
     await reply.afterAccepted?.().catch(() => console.warn('Accepted Telegram reply context could not be recorded'));
     if (event.input.kind === 'text' && event.provenance === 'direct' && /^\/whoami(?:@[\w_]+)?$/u.test(event.input.text.trim())) {
       console.log('Telegram accepted a sender-ID reply');
@@ -836,6 +1131,38 @@ async function processJob(job: InboxJob): Promise<void> {
   }
 }
 
+const whatsappJobs: WhatsAppCloudJobOptions | null = whatsappClient && whatsappRoute ? {
+  accountId: whatsappRoute.accountId, telegramAccount, key, inbox, accounts: channelAccounts, privacy,
+  sender: whatsappClient, binder: whatsappBinder, telegram,
+  ...(emergencyOn ? { emergency: { active: (senderId: string) => emergencyState.active(senderId) } } : {}),
+  language: async (senderId) => (await profiles.get({ accountId: telegramAccount, senderId })).language,
+  replyFor: async (job, lease) => {
+    const reply = await replyFor(job, lease);
+    if (reply === retryScheduled) return 'retry';
+    const { event } = job;
+    if (reply && emergencyOn && !reply.emergencyHelp && !reply.locationRequest && !reply.document && !reply.bindReplyPrompt
+      && event.provenance === 'direct' && event.input.kind === 'text') {
+      const unclear = textEmergency(event.input.text, event.languageHint);
+      if (unclear?.level === 'weak') reply.text = `${reply.text}\n\n${emergencyWeakLine(unclear.category, unclear.language)}`;
+    }
+    return reply;
+  },
+} : null;
+let preferWhatsApp = false;
+
+async function claimNext(): Promise<InboxJob | null> {
+  const telegramRoute = { provider: 'telegram' as const, accountId: telegramAccount };
+  if (!whatsappRoute) return inbox.claim(telegramRoute);
+  // Alternate the first route so neither channel can starve the other.
+  preferWhatsApp = !preferWhatsApp;
+  const routes = preferWhatsApp ? [whatsappRoute, telegramRoute] : [telegramRoute, whatsappRoute];
+  for (const route of routes) {
+    const job = await inbox.claim(route);
+    if (job) return job;
+  }
+  return null;
+}
+
 let releasePrivacyRuntime: (() => Promise<void>) | undefined;
 try {
   releasePrivacyRuntime = await acquirePrivacyRuntime(pool);
@@ -852,6 +1179,7 @@ try {
         await clarifications.purge();
         await conversations.purge();
         await secondBrain.purgeForgetConfirmations();
+        await secondBrain.purgeEmbeddingBudget();
         await privacy.purge();
         await pilotEnrollment.purge();
         await profiles.purgeNotificationProposals();
@@ -861,10 +1189,30 @@ try {
         await eventProviderListings.purge();
         await eventSuppliers.purge();
         await eventBookings.purge();
+        await userMemories.purge();
+        if (emergencyOn) await emergencyState.purge();
+        await starPayments?.purge();
+        await channelAccounts.purge();
+        await voiceStore?.purge();
         purgeAt = Date.now() + 60_000;
       }
-      const job = await inbox.claim({ provider: 'telegram', accountId: telegramAccount });
-      if (job) await processJob(job);
+      if (voiceStore && Date.now() >= voiceSummaryAt) {
+        // The Telegram message after each call: facts as the other person said them, never acted upon.
+        await sendVoiceSummaries({
+          store: voiceStore,
+          send: (chatId, text, buttons) => telegram.sendText(chatId, text, buttons),
+          permanent: (error) => error instanceof TelegramBotApiError && (error.status === 400 || error.status === 403),
+        }).catch(() => console.error('Voice call summaries failed'));
+        voiceSummaryAt = Date.now() + 5_000;
+      }
+      if (semanticIndex && Date.now() >= semanticIndexAt) {
+        // Create, edit, rewrite and backfill share one resumable queue: notes without a current vector. Never on the request path.
+        const indexed = await semanticIndex.indexPending(secondBrain).catch(() => 0);
+        semanticIndexAt = Date.now() + (indexed > 0 ? 1_500 : 10_000);
+      }
+      const job = await claimNext();
+      if (job && job.event.provider === 'whatsapp' && whatsappJobs) await processWhatsAppCloudJob(job, whatsappJobs);
+      else if (job) await processJob(job);
       await pilotHeartbeat.record();
       if (!job) await delay(500);
     } catch {

@@ -3,12 +3,21 @@ import type { ChannelEvent } from './channels.js';
 import { googleConfirmationPattern, type GoogleConnectionCompletion } from './google-oauth.js';
 import { notionConfirmationPattern, type NotionConnectionCompletion } from './notion-oauth.js';
 import { parseTelegramUpdate, validTelegramSecret } from './telegram.js';
+import { parseWhatsAppCloudWebhook, verifyWhatsAppSignature, whatsappVerificationChallenge } from './whatsapp-cloud.js';
+import { registerVoiceRoutes, type VoiceWebhookOptions } from './voice-webhooks.js';
+
+/** Meta batches up to 1000 updates; webhook payloads can be up to 3 MB. */
+const whatsappBodyLimit = 3 * 1024 * 1024;
 
 interface TelegramWebhookOptions {
   accountId: string;
   secret?: string;
   botId?: string;
   enqueue: (event: ChannelEvent) => Promise<void>;
+  /** Consumes payment updates before they reach the inbox. A throw answers 503 so Telegram redelivers. */
+  payments?: { handle(update: unknown): Promise<boolean> };
+  /** Answers emergency messages itself (EMERGENCY_HELP_ENABLED). Never throws; false continues to the inbox. */
+  emergency?: { handle(update: unknown): Promise<boolean> };
   notion?: {
     complete(state: string, code: string): Promise<NotionConnectionCompletion>;
     notify?(confirmation: NotionConnectionCompletion): Promise<void>;
@@ -19,6 +28,10 @@ interface TelegramWebhookOptions {
     notify?(confirmation: GoogleConnectionCompletion): Promise<void>;
     cancel(state: string): Promise<void>;
   };
+  /** Official WhatsApp Business Cloud API webhook (WHATSAPP_CLOUD_ENABLED). Absent: the route does not exist (404). */
+  whatsappCloud?: { accountId: string; phoneNumberId: string; appSecret: string; verifyToken: string };
+  /** Twilio voice agent webhooks (VOICE_LIVE_ENABLED, VOICE_THIRD_PARTY_CALLS_ENABLED, VOICE_SCREENING_ENABLED). Absent: no /voice route (404). */
+  voice?: VoiceWebhookOptions;
 }
 
 export function makeHttp(options: TelegramWebhookOptions) {
@@ -82,6 +95,42 @@ export function makeHttp(options: TelegramWebhookOptions) {
     }
   });
 
+  const cloud = options.whatsappCloud;
+  if (cloud) app.register(async (scope) => {
+    // The signature covers the exact bytes Meta sent, so this scope keeps the raw body and parses JSON only after the check.
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: whatsappBodyLimit }, (_request, body, done) => done(null, body));
+    scope.get('/webhooks/whatsapp', async (request, reply) => {
+      reply.header('cache-control', 'no-store').type('text/plain; charset=utf-8');
+      const challenge = whatsappVerificationChallenge(request.query, cloud.verifyToken);
+      return challenge === null ? reply.code(403).send() : reply.code(200).send(challenge);
+    });
+    scope.post('/webhooks/whatsapp', { bodyLimit: whatsappBodyLimit }, async (request, reply) => {
+      const raw = request.body;
+      if (!Buffer.isBuffer(raw) || !verifyWhatsAppSignature(raw, request.headers['x-hub-signature-256'], cloud.appSecret)) {
+        return reply.code(401).send();
+      }
+      let payload: unknown;
+      try {
+        payload = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return reply.code(400).send();
+      }
+      const batch = parseWhatsAppCloudWebhook(payload, { accountId: cloud.accountId, phoneNumberId: cloud.phoneNumberId });
+      if (batch.statuses || batch.ignored) console.log(`WhatsApp webhook: ${batch.statuses} status update(s), ${batch.ignored} ignored message(s)`);
+      try {
+        // Duplicates (Meta retries for up to 7 days) are dropped by the inbox's unique message id.
+        for (const event of batch.events) await options.enqueue(event);
+      } catch {
+        console.error('WhatsApp inbox temporarily unavailable');
+        return reply.code(503).send();
+      }
+      return reply.code(200).send();
+    });
+  });
+
+  if (options.voice) registerVoiceRoutes(app, options.voice);
+
   if (secret) app.post('/webhooks/telegram', {
     onRequest: async (request, reply) => {
       if (!validTelegramSecret(request.headers['x-telegram-bot-api-secret-token'], secret)) {
@@ -89,6 +138,15 @@ export function makeHttp(options: TelegramWebhookOptions) {
       }
     },
   }, async (request, reply) => {
+    if (options.emergency && await options.emergency.handle(request.body)) return reply.code(204).send();
+    if (options.payments) {
+      try {
+        if (await options.payments.handle(request.body)) return reply.code(204).send();
+      } catch {
+        console.error('Telegram payment temporarily unavailable');
+        return reply.code(503).send();
+      }
+    }
     const event = parseTelegramUpdate(request.body, options.accountId, options.botId);
     if (event) {
       try {

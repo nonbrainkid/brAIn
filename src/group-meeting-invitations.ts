@@ -5,6 +5,7 @@ import type { ChannelEvent } from './channels.js';
 import { GoogleApiError, type GoogleGroupMeetingInvitationTarget, type GoogleWorkspace } from './google-api.js';
 import type { GroupMeetingIdentity, GroupInvitationSnapshot, GroupMeetingStore } from './group-meeting-store.js';
 import { formatSlot } from './meeting-coordination.js';
+import type { RsvpStore } from './rsvp-tracking.js';
 import type { BotLanguage } from './telegram-profiles.js';
 
 type Options = {
@@ -14,6 +15,8 @@ type Options = {
   checkLease: () => Promise<void>;
   isActive: () => Promise<boolean>;
   guestLanguage: () => Promise<BotLanguage | undefined>;
+  /** Starts tracking Google's answers to these invitations once Calendar has recorded them. */
+  rsvp?: Pick<RsvpStore, 'watch'>;
 };
 
 const email = z.email().max(254);
@@ -67,6 +70,18 @@ const copy = {
 };
 
 class GroupInvitationChanged extends Error {}
+
+async function trackAnswers(options: Options, identity: GroupMeetingIdentity, snapshot: GroupInvitationSnapshot): Promise<void> {
+  const { proposal, attempt } = snapshot;
+  const current = proposal.calendarChange?.current;
+  const slot = current ? ('cancelled' in current ? undefined : current)
+    : proposal.selectedSlot === undefined ? undefined : proposal.slots[proposal.selectedSlot];
+  if (!options.rsvp || attempt?.stage !== 'verified' || !proposal.booking || !slot) return;
+  // Best effort: a tracking failure must never turn a verified invitation into an error for the organizer.
+  await options.rsvp.watch(identity, { kind: 'group', meetingId: proposal.id, eventId: proposal.booking.id,
+    binding: proposal.calendarBinding, title: proposal.title, timezone: proposal.timezone, start: slot.start, end: slot.end,
+    emails: attempt.recipients }).catch(() => undefined);
+}
 
 function parse(event: ChannelEvent) {
   if (event.provider !== 'telegram' || event.provenance !== 'direct' || event.chatId !== event.senderId
@@ -130,7 +145,10 @@ export async function groupMeetingInvitationCommand(event: ChannelEvent, options
   const { approval } = command;
   const attempt = current.attempt;
   if (approval !== undefined && approval !== attempt?.approvalVersion) return status(messages.stale);
-  if (attempt?.stage === 'verified') return receipt(current, messages.verified);
+  if (attempt?.stage === 'verified') {
+    await trackAnswers(options, identity, current);
+    return receipt(current, messages.verified);
+  }
   const hold = target(current, attempt?.stage === 'dispatching' || approval !== undefined ? attempt?.recipients ?? [] : current.recipients);
   if (!hold || !hold.emails.length) return { text: messages.noConsent };
   const google = await options.google();
@@ -154,7 +172,10 @@ export async function groupMeetingInvitationCommand(event: ChannelEvent, options
     if (!await isActive()) return { text: agentMessages(language).inactive };
     const claimed = await store.claimInvitation(identity, id, attempt.approvalVersion, event.receivedAt);
     if (!claimed) return status(messages.stale);
-    if (claimed.snapshot.attempt?.stage === 'verified') return receipt(claimed.snapshot, messages.verified);
+    if (claimed.snapshot.attempt?.stage === 'verified') {
+      await trackAnswers(options, identity, claimed.snapshot);
+      return receipt(claimed.snapshot, messages.verified);
+    }
     if (claimed.claimed) {
       const stillConsented = async () => {
         const stored = await store.readInvitation(identity, id);
@@ -185,5 +206,6 @@ export async function groupMeetingInvitationCommand(event: ChannelEvent, options
   await checkLease();
   if (!await isActive()) return { text: agentMessages(language).inactive };
   const verified = await store.finishInvitation(identity, id, attempt.approvalVersion);
+  if (verified) await trackAnswers(options, identity, verified);
   return verified ? receipt(verified, messages.verified) : status(messages.pending);
 }

@@ -154,7 +154,7 @@ export function secondBrainEventOperation(event: ChannelEvent): string {
 }
 
 type NoteRow = {
-  id: string; operation_key: string; sealed_note: Buffer; status: NoteStatus; received_at: Date; updated_at: Date;
+  id: string; subject_key: string; operation_key: string; sealed_note: Buffer; status: NoteStatus; received_at: Date; updated_at: Date;
 };
 
 type ForgetConfirmationRow = { note_id: string; version_key: string; expires_at: Date };
@@ -263,11 +263,21 @@ function asMemoryEntry(note: SecondBrainNote, query: string): Entry {
     lastEditedAt: note.lastEditedAt, ...(originalExcerpt ? { originalExcerpt } : {}), ...(url ? { url } : {}) };
 }
 
+/** Ranks one owner's open notes by meaning. Returns note IDs, best first. May throw when the provider is unavailable. */
+export interface SemanticRanker {
+  rank(subjectKey: string, query: string, scope: { start?: string; end?: string }): Promise<string[]>;
+}
+
+export type EmbeddingBacklogItem = { subjectKey: string; id: string; version: string; title: string; text: string };
+
+const reciprocalRankConstant = 60;
+const maxEmbeddedText = 5000;
+
 export class SecondBrain {
   readonly #contentKey: Buffer;
   readonly #lookupKey: Buffer;
 
-  constructor(private readonly pool: Pool, key: Buffer) {
+  constructor(private readonly pool: Pool, key: Buffer, private readonly semantic?: SemanticRanker) {
     if (key.length !== 32) throw new Error('Invalid second brain encryption key');
     this.#contentKey = Buffer.from(hkdfSync('sha256', key, '', 'brAIn second brain note storage v1', 32));
     this.#lookupKey = Buffer.from(hkdfSync('sha256', key, '', 'brAIn second brain note lookup v1', 32));
@@ -534,6 +544,11 @@ export class SecondBrain {
     await this.pool.query('DELETE FROM second_brain_forget_confirmations WHERE expires_at <= statement_timestamp()');
   }
 
+  /** Daily embedding counters are only a cost cap and only today's row matters: older rows are dropped after ~35 days. */
+  async purgeEmbeddingBudget(): Promise<void> {
+    await this.pool.query("DELETE FROM second_brain_embedding_budget WHERE day < (statement_timestamp() AT TIME ZONE 'UTC')::date - 35");
+  }
+
   async update(subjectKey: string, id: string, changes: NoteChanges, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
     const { status, ...checked } = z.strictObject({
       title: noteTitle.optional(), body: noteText.optional(), mode: noteStyle.optional(), status: z.enum(['open', 'cancelled']).optional(),
@@ -599,7 +614,71 @@ export class SecondBrain {
         (SELECT count(*) FROM unnest($4::text[]) AS key WHERE key = ANY(search_keys)) DESC,
         received_at DESC, id DESC LIMIT $6
     `, [subjectKey, start ?? null, end ?? null, keys, exactKeys, limit]);
-    return rows.map((row) => this.#note(subjectKey, row));
+    const keyword = rows.map((row) => this.#note(subjectKey, row));
+    if (!this.semantic || !requested) return keyword;
+    return this.#fuse(subjectKey, requested, { start, end }, keyword, limit);
+  }
+
+  /** Reciprocal rank fusion of the keyword order with the semantic order. Any semantic failure keeps keyword results. */
+  async #fuse(subjectKey: string, query: string, scope: { start?: string | undefined; end?: string | undefined },
+    keyword: SecondBrainNote[], limit: number): Promise<SecondBrainNote[]> {
+    let ids: string[];
+    try {
+      ids = await this.semantic!.rank(subjectKey, query, { ...(scope.start ? { start: scope.start } : {}),
+        ...(scope.end ? { end: scope.end } : {}) });
+    } catch {
+      return keyword;
+    }
+    ids = ids.filter((id) => noteId.safeParse(id).success);
+    if (!ids.length) return keyword;
+    const known = new Map(keyword.map((note) => [note.id, note]));
+    const missing = ids.filter((id) => !known.has(id));
+    if (missing.length) {
+      const { rows } = await this.pool.query<NoteRow>(`
+        SELECT * FROM second_brain_notes
+        WHERE subject_key = $1 AND status = 'open' AND id = ANY($2::uuid[])
+          AND ($3::timestamptz IS NULL OR received_at >= $3) AND ($4::timestamptz IS NULL OR received_at < $4)
+      `, [subjectKey, missing, scope.start ?? null, scope.end ?? null]);
+      for (const row of rows) known.set(row.id, this.#note(subjectKey, row));
+    }
+    const score = new Map<string, number>();
+    const add = (list: string[]) => list.forEach((id, index) => {
+      if (known.has(id)) score.set(id, (score.get(id) ?? 0) + 1 / (reciprocalRankConstant + index + 1));
+    });
+    add(keyword.map(({ id }) => id));
+    add(ids);
+    const keywordIds = new Set(keyword.map(({ id }) => id));
+    return [...score].sort(([a, first], [b, second]) => second - first || Number(keywordIds.has(b)) - Number(keywordIds.has(a))
+      || known.get(b)!.receivedAt.localeCompare(known.get(a)!.receivedAt))
+      .slice(0, limit).map(([id]) => known.get(id)!);
+  }
+
+  /**
+   * Open notes whose stored vector is missing, made by another model or size, or describes an older version of the note.
+   * Newest first, so a backfill reaches recent notes before old ones. Skips owners over their daily budget.
+   */
+  async embeddingBacklog(model: string, dimensions: number, limit: number, dayBudget: number,
+    skip: (subjectKey: string, id: string, version: string) => boolean = () => false): Promise<EmbeddingBacklogItem[]> {
+    const { rows } = await this.pool.query<NoteRow & { version: string }>(`
+      SELECT note.*, note.updated_at::text AS version FROM second_brain_notes AS note
+      LEFT JOIN second_brain_note_vectors AS vector ON vector.subject_key = note.subject_key AND vector.note_id = note.id
+      WHERE note.status = 'open'
+        AND (vector.note_id IS NULL OR vector.model <> $1 OR vector.dimensions <> $2 OR vector.content_version <> note.updated_at)
+        AND NOT EXISTS (SELECT 1 FROM second_brain_embedding_budget AS budget WHERE budget.subject_key = note.subject_key
+          AND budget.day = (statement_timestamp() AT TIME ZONE 'UTC')::date AND budget.texts >= $4)
+      ORDER BY note.updated_at DESC, note.id LIMIT $3
+    `, [model, dimensions, limit * 3, dayBudget]);
+    const items: EmbeddingBacklogItem[] = [];
+    for (const row of rows) {
+      if (items.length >= limit) break;
+      if (skip(row.subject_key, row.id, row.version)) continue;
+      const payload = this.#decode(row.subject_key, row);
+      const parts = [payload.title, ...(payload.tags ?? []), payload.body];
+      if (payload.correctedSource === undefined && payload.source !== payload.body) parts.push(payload.source);
+      items.push({ subjectKey: row.subject_key, id: row.id, version: row.version, title: payload.title,
+        text: boundNoteText(parts.join('\n'), maxEmbeddedText) });
+    }
+    return items;
   }
 
   #digest(parts: string[]): string {

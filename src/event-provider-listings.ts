@@ -84,7 +84,8 @@ export class EventProviderListings {
           AND NOT EXISTS (SELECT 1 FROM telegram_erased_subjects WHERE subject_key = $1 AND erased_at >= $3)
           AND ($5::bytea IS NULL OR NOT EXISTS (
             SELECT 1 FROM subscription_access
-            WHERE subject_key = $1 AND provider = 'telegram' AND account_id = $6 AND NOT active))
+            WHERE subject_key = $1 AND provider = 'telegram' AND account_id = $6
+              AND (NOT active OR expires_at <= statement_timestamp())))
         ON CONFLICT (owner_subject_key) DO UPDATE SET
           scope_key = EXCLUDED.scope_key, authored_at = EXCLUDED.authored_at, update_id = EXCLUDED.update_id,
           expires_at = EXCLUDED.expires_at, sealed_payload = EXCLUDED.sealed_payload
@@ -116,7 +117,8 @@ export class EventProviderListings {
       LEFT JOIN subscription_access entitlement ON entitlement.subject_key = listing.owner_subject_key
         AND entitlement.provider = 'telegram' AND entitlement.account_id = $2
       WHERE listing.scope_key = $1 AND listing.sealed_payload IS NOT NULL AND listing.expires_at > statement_timestamp()
-        AND coalesce(entitlement.active, listing.owner_subject_key = ANY($3::text[]))
+        AND coalesce(entitlement.active AND (entitlement.expires_at IS NULL OR entitlement.expires_at > statement_timestamp()),
+          listing.owner_subject_key = ANY($3::text[]))
       ORDER BY listing.authored_at DESC, listing.update_id DESC, listing.owner_subject_key
       LIMIT 3
     `, [lookup, accountId, bootstrap]);

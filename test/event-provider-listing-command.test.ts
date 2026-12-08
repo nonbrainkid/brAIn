@@ -85,7 +85,7 @@ test('inspection shows only the owner profile and its explicit UTC expiration wi
 
 test('malformed fields and non-public links never inspect or mutate the profile', async () => {
   const options = fixture();
-  for (const invalid of ['/provider-publish', publish + ' | extra', publish.replace('photographer', 'catering'),
+  for (const invalid of ['/provider-publish', publish + ' | extra', publish.replace('photographer', 'plumber'),
     publish.replace('https://', 'http://'), publish.replace('example.com', '127.0.0.1'), publish + '?source=private']) {
     assert.match((await eventProviderListingCommand(event(invalid), options))?.text ?? '',
       /^Use four fields and a public HTTPS link\./u);

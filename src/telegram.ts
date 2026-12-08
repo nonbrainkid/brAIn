@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { groupGuestCountPromptHeader, type ChannelEvent, type ChannelSender } from './channels.js';
-import { isEventQuoteCapture, maxForwardedQuoteText } from './event-quote-terms.js';
+import { isEventQuoteCapture, maxForwardedQuoteText, supplierEmailCapturePattern } from './event-quote-terms.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
 import { noteWorkPromptHeader } from './note-work-command.js';
 
@@ -41,13 +41,14 @@ const message = z.object({
     file_id: z.string().min(1),
     duration: z.number().int().nonnegative(),
   }).optional(),
+  contact: z.object({ phone_number: z.string().min(5).max(32), user_id: telegramId.optional() }).passthrough().optional(),
   forward_origin: z.object({}).optional(),
   reply_to_message: z.unknown().optional(),
 }).passthrough();
 const callback = z.object({
   id: z.string().min(1),
   from: sender,
-  message: z.object({ chat: privateChat, forward_origin: z.unknown().optional() }),
+  message: z.object({ chat: privateChat, message_id: telegramId.optional(), forward_origin: z.unknown().optional() }),
   data: callbackData,
 });
 const update = z.object({
@@ -92,7 +93,7 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
   const { update_id, message: incoming, callback_query } = parsed.data;
   const envelope = { provider: 'telegram' as const, accountId, eventId: botId ? `${botId}:${update_id}` : String(update_id) };
   if (callback_query && !incoming) {
-    if (/^(?:c|d|u|nc|mv|mb|mi|mc|mgv|mgb|mgi|mgc|eb|es|eq|evr|sj|ss|bo|bv|ba|bc|bm|be|bi|nf|n|pi|ra):/u.test(callback_query.data) && callback_query.message.forward_origin !== undefined) return null;
+    if (/^(?:c|d|u|nc|mv|mb|mi|mc|mgv|mgb|mgi|mgc|eb|es|eq|evr|sj|ss|bo|bv|ba|bc|bm|be|bi|nf|n|pi|ra|um|st|em|wl):/u.test(callback_query.data) && callback_query.message.forward_origin !== undefined) return null;
     return {
       ...envelope,
       receivedAt: new Date().toISOString(),
@@ -100,6 +101,7 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
       senderId: String(callback_query.from.id),
       ...languageHint(callback_query.from.language_code),
       provenance: 'direct',
+      ...(callback_query.message.message_id === undefined ? {} : { callbackMessageId: callback_query.message.message_id }),
       input: { kind: 'decision', callbackId: callback_query.id, data: callback_query.data },
     };
   }
@@ -121,10 +123,17 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
       input: { kind: 'voice', fileId: content.file_id, durationSeconds: content.duration },
     };
   }
+  if (incoming.contact && !incoming.text) {
+    // Only a contact the sender attached themselves is considered. A forwarded card is ignored.
+    if (incoming.forward_origin || normalized.provenance !== 'direct') return null;
+    return { ...normalized, sharedContact: { phoneNumber: incoming.contact.phone_number,
+      ...(incoming.contact.user_id === undefined ? {} : { userId: String(incoming.contact.user_id) }) },
+      input: { kind: 'text', text: '/calls-contact' } };
+  }
   if (!incoming.text) return null;
   const event: ChannelEvent = { ...normalized, input: { kind: 'text', text: incoming.text } };
   const meeting = isForwardedMeetingRequest(incoming.text);
-  const quote = isEventQuoteCapture(incoming.text) && incoming.chat.id === incoming.from.id;
+  const quote = (isEventQuoteCapture(incoming.text) || supplierEmailCapturePattern.test(incoming.text.trim())) && incoming.chat.id === incoming.from.id;
   if (event.provenance === 'direct' && (meeting || quote)) {
     const forwarded = forwardedText.safeParse(incoming.reply_to_message);
     if (forwarded.success && forwarded.data.chat.id === incoming.chat.id) {
@@ -256,6 +265,31 @@ export class TelegramBot implements ChannelSender {
     await this.#call('sendMessage', textSendPayload(chatId, text, buttons));
   }
 
+  /** Text with a one-time keyboard button that shares the user's own contact (request_contact). */
+  async sendContactRequest(chatId: string, text: string, buttonText: string): Promise<void> {
+    assertPrivateRecipient(chatId);
+    if (!buttonText.trim()) throw new TelegramBotApiError('Invalid Telegram keyboard button', 400);
+    await this.#call('sendMessage', { ...textSendPayload(chatId, text), reply_markup: {
+      keyboard: [[{ text: buttonText, request_contact: true }]], resize_keyboard: true, one_time_keyboard: true } });
+  }
+
+  /** Text with a one-time keyboard button that shares the sender's current location (request_location). Private chats only. */
+  async sendLocationRequest(chatId: string, text: string, buttonText: string): Promise<void> {
+    assertPrivateRecipient(chatId);
+    if (!buttonText.trim()) throw new TelegramBotApiError('Invalid Telegram keyboard button', 400);
+    await this.#call('sendMessage', { ...textSendPayload(chatId, text), reply_markup: {
+      keyboard: [[{ text: buttonText, request_location: true }]], resize_keyboard: true, one_time_keyboard: true } });
+  }
+
+  /** Replaces the text and buttons of a message the bot sent in a private chat. */
+  async editText(chatId: string, messageId: number, text: string, buttons: readonly TelegramButton[] = []): Promise<void> {
+    assertPrivateRecipient(chatId);
+    if (!Number.isSafeInteger(messageId) || messageId < 1) throw new TelegramBotApiError('Invalid Telegram message', 400);
+    const payload = textSendPayload(chatId, text, buttons);
+    await this.#call('editMessageText', { ...payload, message_id: messageId,
+      reply_markup: payload.reply_markup ?? { inline_keyboard: [] } });
+  }
+
   async sendTextWithReceipt(chatId: string, text: string, buttons: readonly TelegramButton[] = []): Promise<{ messageId: number }> {
     assertPrivateRecipient(chatId);
     return this.#sendWithReceipt(chatId, 'sendMessage', textSendPayload(chatId, text, buttons));
@@ -299,6 +333,30 @@ export class TelegramBot implements ChannelSender {
     await this.#call('answerCallbackQuery', { callback_query_id: callbackId });
   }
 
+  /** Telegram Stars invoice: currency XTR, empty provider token, exactly one price line. */
+  async sendInvoice(chatId: string, invoice: { title: string; description: string; payload: string; label: string; amount: number }):
+  Promise<void> {
+    assertPrivateRecipient(chatId);
+    if (!Number.isInteger(invoice.amount) || invoice.amount < 1 || invoice.amount > 10_000
+      || invoice.title.length < 1 || invoice.title.length > 32 || invoice.description.length < 1 || invoice.description.length > 255
+      || Buffer.byteLength(invoice.payload) < 1 || Buffer.byteLength(invoice.payload) > 128) {
+      throw new TelegramBotApiError('Invalid Telegram invoice', 400);
+    }
+    await this.#call('sendInvoice', { chat_id: chatId, title: invoice.title, description: invoice.description,
+      payload: invoice.payload, provider_token: '', currency: 'XTR', prices: [{ label: invoice.label, amount: invoice.amount }] });
+  }
+
+  /** Must run within 10 seconds of the pre_checkout_query update or Telegram cancels the payment. */
+  async answerPreCheckoutQuery(queryId: string, answer: { ok: true } | { ok: false; errorMessage: string }): Promise<void> {
+    await this.#call('answerPreCheckoutQuery', answer.ok ? { pre_checkout_query_id: queryId, ok: true }
+      : { pre_checkout_query_id: queryId, ok: false, error_message: answer.errorMessage.slice(0, 200) });
+  }
+
+  async refundStarPayment(userId: string, chargeId: string): Promise<void> {
+    assertPrivateRecipient(userId);
+    await this.#call('refundStarPayment', { user_id: Number(userId), telegram_payment_charge_id: chargeId });
+  }
+
   async downloadVoice(fileId: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
     const file = voiceFile.safeParse(await this.#call('getFile', { file_id: fileId }));
     if (!file.success) throw new TelegramBotApiError('Telegram returned an invalid voice file reference', 422);
@@ -324,7 +382,8 @@ export class TelegramBot implements ChannelSender {
     return { bytes, mimeType: 'audio/ogg' };
   }
 
-  async #call(method: 'sendMessage' | 'sendDocument' | 'answerCallbackQuery' | 'getFile', body: Record<string, unknown> | FormData,
+  async #call(method: 'sendMessage' | 'editMessageText' | 'sendDocument' | 'answerCallbackQuery' | 'getFile' | 'sendInvoice'
+    | 'answerPreCheckoutQuery' | 'refundStarPayment', body: Record<string, unknown> | FormData,
     errorHandling: 'standard' | 'require-rejection' = 'standard'): Promise<unknown> {
     let response: Response;
     try {

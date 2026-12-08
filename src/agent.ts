@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { workspaceEvent, type ActionData, type Journal, type JournalAction, type Mutation, type MutationResult, type NoteWorkSource } from './action-journal.js';
 import type { ConversationTurn, Entry, EntryChanges, EntryInput, ModelUsage, NotificationPreference, Plan, Planner, PlannerInput, SingleWritePlan, Workspace } from './agent-contracts.js';
 import { agentMessages, type AgentMessages } from './agent-messages.js';
+import { assistantCopy, cancelQuestionData, connectGoogleData, isCapabilitiesRequest, type Connections } from './assistant-copy.js';
 import type { ChannelEvent } from './channels.js';
-import type { Clarifications, PendingQuestion } from './clarifications.js';
+import type { ClarificationContext, Clarifications, PendingQuestion } from './clarifications.js';
 import type { Conversations } from './conversation-memory.js';
 import { maxCompoundOperations, NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
 import { asksForCalendarTitles, calendarCancellationDays, calendarCancellationMessages, calendarCancellationWindow,
   parseCalendarCancellation, parseCalendarOccurrenceCancellation } from './calendar-cancellation.js';
-import { parseCalendarScheduleImport } from './calendar-schedule-import.js';
+import { parseCalendarScheduleImport, scheduleReminderMinutes, type ScheduleImport } from './calendar-schedule-import.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
 import { explicitMutationRecordKind, explicitMutationTitle } from './explicit-mutation-target.js';
 import { calendarTitleWords, localDate, mentionsExactTitle, savedNoteId, seriesEntry } from './assistant-workspace.js';
@@ -17,18 +18,23 @@ import { googleFollowupTarget, parseGoogleMeetingFollowup } from './google-meeti
 import { authoredGoogleTaskChange } from './google-task-changes.js';
 import { contextualTaskRequest, justChangedGoogleTask, recentTaskList, type TaskListContext } from './google-task-context.js';
 import { JobLeaseLostError } from './job-lease.js';
-import { hasSupportedMeetingTime } from './meeting-time-evidence.js';
+import { hasSupportedMeetingTime, rereadReply } from './meeting-time-evidence.js';
 import { parseRecentTaskGroup, recentTaskGroupTargets, type RecentTaskGroupRequest } from './recent-task-group.js';
 import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
 import { asksFutureSeriesChange, asksSeriesChange, isMixedScheduleRequest, matchesExplicitDestinationDay, occurrenceSourceDay, parseNamedTaskGroup, parseSeriesMove, parseSeriesSplit,
   requestedTaskMoveDay, supportsCompound, supportsCreateBatch, taskReplacement, type NamedTaskGroup } from './schedule-intent.js';
 import { authoredTaskCompletion, googleTaskSourceSuffix, TaskQueryUnavailableError, type ExpandTaskQuery } from './task-reference.js';
 import { decideWrite } from './write-policy.js';
+import { validateResearchPlan } from './research.js';
 
 export interface AgentReply {
   text: string;
   buttons?: { text: string; data: string }[];
   taskList?: TaskListContext;
+  /** Show a keyboard button that shares the sender's own contact (Telegram request_contact). */
+  contactRequest?: { button: string };
+  /** Show a one-time keyboard button that shares the sender's current location (Telegram request_location). Emergency help only. */
+  locationRequest?: { button: string };
   bindReplyPrompt?: (messageId: number) => Promise<void>;
 }
 
@@ -57,6 +63,18 @@ export interface AgentAccount {
     Promise<EntryInput | { question: string }>;
   privateReplies?: boolean;
   linkPeople?: boolean;
+  /** The owner's long-term memory: facts for the planner, approved suggestions and spoken memory commands. */
+  userMemory?: import('./user-memory.js').UserMemoryPlanning;
+  /** Web research with sources and meeting briefs (RESEARCH_ENABLED). Absent: the planner never sees the research intent. */
+  research?: import('./research.js').ResearchPlanning;
+  /** Emergency help (EMERGENCY_HELP_ENABLED). Absent: the planner never sees the emergency intent. */
+  emergency?: (category: import('./emergency-detect.js').EmergencyCategory, language: import('./emergency-detect.js').EmergencyLanguage) => Promise<AgentReply>;
+  /** Phone calls by the voice agent (docs/VOICE.md). Absent: the planner never sees the voice-call intent. */
+  voiceCall?: import('./voice-command.js').VoiceCallPlanning;
+  /** Which stores are linked, so replies can say plainly what is missing and offer to connect it. */
+  connections?: Connections;
+  /** Sets a one-off chat reminder. The key makes a retry return the reminder it already set. */
+  scheduleReminder?: (request: { key: string; at: Date; message: string; language: 'en' | 'ru' | 'kk'; timezone: string }) => Promise<boolean>;
 }
 
 type VoiceLoader = (fileId: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
@@ -72,8 +90,33 @@ type SeriesMoveRequest = NonNullable<ReturnType<typeof parseSeriesMove> | Return
 const decisionPattern = /^([cduv]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-7]))?$/;
 const asReply = (text: string): AgentReply => ({ text });
 const normalizeName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
-const messageLanguage = (text: string): NonNullable<PlannerInput['replyLanguage']> => /[әғқңөұүһі]/iu.test(text)
-  ? 'kk' : /[а-яё]/iu.test(text) ? 'ru' : 'en';
+const listLine = /^\s*(?:[•·▪◦‣*–—-]|\d{1,2}[.)]|\d{1,2}[./]\d{1,2}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+\p{L}{3,}\.?\s*(?:\(|,))/u;
+/**
+ * The language of the author's own words. Pasted list rows (a Russian timetable under “Add it to my schedule”) do not pick it.
+ * Mixed wording goes by the dominant script.
+ */
+function messageLanguage(text: string): NonNullable<PlannerInput['replyLanguage']> {
+  const lines = text.split(/\r\n?|\n/u);
+  const own = lines.length > 1 ? lines.filter((line) => !listLine.test(line)).join(' ') : text;
+  // Quoted titles are data, not the author's language: «Weekly sync» inside a Russian request stays a Russian request.
+  const unquoted = own.replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu, ' ');
+  const basis = /\p{L}/u.test(unquoted) ? unquoted : /\p{L}/u.test(own) ? own : text;
+  if (/[әғқңөұүһі]/iu.test(basis)) return 'kk';
+  const cyrillic = basis.match(/[а-яё]/giu)?.length ?? 0;
+  const latin = basis.match(/[a-z]/giu)?.length ?? 0;
+  return cyrillic && cyrillic >= latin ? 'ru' : latin ? 'en' : cyrillic ? 'ru' : 'en';
+}
+const questionKey = (question: string) => question.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+/** A reminder lead time given as a short answer, such as “за день”, “a day before” or “бір күн бұрын”. */
+function reminderAnswer(text: string): number | undefined {
+  const answer = text.trim();
+  if (answer.length > 60) return;
+  for (const candidate of [answer, `напомни ${answer}`, `remind me ${answer}`, `${answer} еске сал`]) {
+    const minutes = scheduleReminderMinutes(candidate);
+    if (typeof minutes === 'number') return minutes;
+  }
+}
+const affirmative = /^(?:да|ага|угу|конечно|оставь(?:те)?(?: (?:оба|обе|их|так))?|пусть (?:будут|остаются)|yes|yep|yeah|sure|ok(?:ay)?|keep (?:both|them)(?: there)?|иә|йә|қалдыр)[.!)\s]*$/iu;
 const mutationKinds = ['update', 'edit', 'cancel', 'complete'] as const;
 const taskTitleKey = (title: string) => normalizeName(title).replaceAll('ё', 'е').replace(/\s+/gu, ' ');
 const specifiesGoogleTasks = (source: string) => googleTaskSourceSuffix.test(source.trim().replace(/\s+/gu, ' ').replace(/[.!]+$/u, ''));
@@ -228,6 +271,7 @@ function receiptSentence(action: JournalAction, mutation: Mutation | undefined, 
 function repeatsCalendarSchedule(text: string, earlier: string, numberOfEntries: number): boolean {
   const reply = text.trim().replace(/\r\n/gu, '\n');
   if (/^(?:в сообщении указано|там (?:есть|указано) время|the times are in (?:my|the) message)[.!]?$/iu.test(reply)) return true;
+  if (rereadReply.test(reply)) return true;
   const intervals = [...reply.matchAll(/\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}/gu)];
   return reply.includes('\n') && intervals.length === numberOfEntries && earlier.replace(/\r\n/gu, '\n').includes(reply);
 }
@@ -297,6 +341,8 @@ function withResult(action: JournalAction, index: number, result: MutationResult
     ...(action.replyLanguage ? { replyLanguage: action.replyLanguage } : {}),
     ...(action.noteWork !== undefined ? { noteWork: action.noteWork } : {}),
     ...(action.calendarSchedule ? { calendarSchedule: action.calendarSchedule } : {}),
+    ...(action.reminders ? { reminders: action.reminders } : {}),
+    ...(action.notices?.length ? { notices: action.notices } : {}),
     ...(action.requestReceivedAt ? { requestReceivedAt: action.requestReceivedAt } : {}) };
 }
 
@@ -366,12 +412,21 @@ export class BrainAgent {
     const invite = importCommand && attachment?.length && attachment.length <= maxForwardedMeetingTextLength ? attachment : undefined;
     const request = invite ? { ...message, forwardedMeetingText: invite } : message;
     const actionEvent = workspaceEvent(account.subjectKey ? { ...request, subjectKey: account.subjectKey } : request, account.workspaceKey);
-    if (event.input.kind === 'decision') return this.#decision(actionEvent, account);
+    if (event.input.kind === 'decision') {
+      if (event.input.data === cancelQuestionData) return this.#cancelQuestion(actionEvent, account);
+      return this.#decision(actionEvent, account);
+    }
     if (event.provenance !== 'direct') return asReply(event.provider === 'telegram' && event.input.kind === 'text'
       ? messages.forwardedMeetingHelp : messages.forwarded);
     if (importCommand && !invite) return asReply(messages.forwardedMeetingHelp);
     if (event.input.kind === 'text' && /^\/(start|help)(?:@[\w_]+)?(?:\s|$)/u.test(event.input.text.trim())) {
       return asReply(messages.welcome(account.timezone));
+    }
+    if (event.input.kind === 'text' && !attachment && isCapabilitiesRequest(event.input.text)) {
+      const copy = assistantCopy[account.language ?? 'en'];
+      const offerGoogle = account.connections && !account.connections.google && event.provider === 'telegram';
+      return { text: copy.capabilities(account.connections),
+        ...(offerGoogle ? { buttons: [{ text: copy.connectButton, data: connectGoogleData }] } : {}) };
     }
 
     const existing = await this.journal.find(actionEvent);
@@ -381,16 +436,40 @@ export class BrainAgent {
     if (!attachment && !account.directPlan && this.#privateTelegram(event) && event.input.kind === 'text') {
       let content = event.input;
       let schedule = parseCalendarScheduleImport(content.text, event.receivedAt, account.timezone);
-      if (!schedule && !claimed?.sameRequest && !claimed?.forwardedMeetingText && claimed?.input.kind === 'text') {
-        const prior = parseCalendarScheduleImport(claimed.input.text, claimed.receivedAt, account.timezone);
-        if (prior?.kind === 'ready' && repeatsCalendarSchedule(content.text, claimed.input.text, prior.entries.length)) {
-          content = claimed.input;
+      // The request being clarified: the original message, not the last short answer.
+      const origin = claimed?.origin ?? claimed;
+      if (!schedule && !claimed?.sameRequest && !claimed?.forwardedMeetingText && origin?.input.kind === 'text') {
+        const earlier = origin.input;
+        const prior = parseCalendarScheduleImport(earlier.text, origin.receivedAt, account.timezone);
+        const minutes = prior?.kind === 'ready' && prior.reminderUnclear ? reminderAnswer(content.text) : undefined;
+        if (prior?.kind === 'ready' && minutes !== undefined) {
+          content = earlier;
+          schedule = { ...prior, reminderMinutes: minutes, reminderUnclear: false };
+        } else if (prior?.kind === 'ready' && repeatsCalendarSchedule(content.text, earlier.text, prior.entries.length)) {
+          content = earlier;
           schedule = prior;
+        } else if (prior?.kind === 'invalid' && prior.reason === 'overlap' && !prior.line && affirmative.test(content.text.trim())) {
+          // “Yes, keep both” answers the overlap question: read the list again with that acknowledgement.
+          const acknowledged = parseCalendarScheduleImport(`${earlier.text}\nTwo events overlap.`, origin.receivedAt, account.timezone);
+          if (acknowledged?.kind === 'ready') {
+            content = earlier;
+            schedule = { ...acknowledged, language: prior.language };
+          }
         }
       }
       if (schedule) {
-        const copy = calendarScheduleCopy[account.language ?? 'en'];
-        if (schedule.kind === 'invalid') return asReply(copy.format);
+        if (!configuredLanguage) {
+          account.language = schedule.language;
+          messages = agentMessages(schedule.language);
+        }
+        const copy = assistantCopy[account.language ?? 'en'].schedule;
+        if (schedule.kind === 'invalid') {
+          const { reason, line } = schedule;
+          const question = reason === 'overlap' ? line ? copy.clash(line) : copy.overlap
+            : !line ? copy.rows : reason === 'rows' ? copy.row(line) : copy[reason](line);
+          return this.#clarify(actionEvent, question, messages, claimed);
+        }
+        if (schedule.reminderUnclear) return this.#clarify(actionEvent, copy.reminderUnclear, messages, claimed);
         return this.#calendarSchedule(schedule, content, actionEvent, account);
       }
     }
@@ -485,8 +564,45 @@ export class BrainAgent {
     if (account.language) input.replyLanguage = account.language;
     const forwardedMeetingText = invite ?? (event.provider === 'telegram' ? pending?.forwardedMeetingText : undefined);
     if (forwardedMeetingText) input.forwardedMeetingText = forwardedMeetingText;
-    if (pending) input.earlierTurn = { content: await this.#content(pending.input, loadVoice),
-      question: pending.question, receivedAt: pending.receivedAt };
+    if (pending) {
+      // Re-plan the original request with every answer so far, not just the latest short reply.
+      let earlier = await this.#content(pending.origin?.input ?? pending.input, loadVoice);
+      if (earlier.kind === 'text' && pending.origin && pending.answers?.length) {
+        earlier = { kind: 'text', text: [earlier.text, ...pending.answers].join('\n') };
+      }
+      input.earlierTurn = { content: earlier, question: pending.question, receivedAt: pending.origin?.receivedAt ?? pending.receivedAt };
+    }
+    const privateChat = event.provenance === 'direct' && event.senderId === event.chatId;
+    if (account.userMemory && !directPlan && privateChat) {
+      try {
+        const facts = await account.userMemory.facts();
+        // Suggestions only for a fresh private message that is not answering a question or importing an invite.
+        const offers = !pending && !forwardedMeetingText && !explicitAction;
+        if (facts.length || offers) input.userMemory = { facts, offers };
+      } catch (error) {
+        if (error instanceof JobLeaseLostError) throw error;
+        // The request still works without background facts if memory cannot be read.
+      }
+    }
+    // Research is offered only for a fresh direct message in a private Telegram chat.
+    if (account.research && !directPlan && privateChat && event.provider === 'telegram' && !pending && !forwardedMeetingText && !explicitAction) {
+      input.research = true;
+    }
+    // A phone call is offered only for a fresh private Telegram message, never for an utterance inside a call.
+    if (account.voiceCall && !directPlan && privateChat && event.provider === 'telegram' && event.channel !== 'voice' && !pending
+      && !forwardedMeetingText && !explicitAction) {
+      input.voiceCall = true;
+    }
+    // The emergency intent is offered for any fresh direct Telegram message, text or voice: it is a safety net, not an action.
+    if (account.emergency && !directPlan && event.provider === 'telegram' && event.provenance === 'direct') input.emergency = true;
+    const spokenMemory = async () => {
+      if (!heardText || content.kind !== 'audio' || directPlan || forwardedMeetingText || !privateChat || !account.userMemory) return null;
+      const reply = await account.userMemory.spoken(heardText, configuredLanguage ?? messageLanguage(heardText));
+      if (!reply) return null;
+      if (context) context.skipConversation = true;
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      return reply;
+    };
     const spokenOneOff = async () => {
       if (!heardText || content.kind !== 'audio' || directPlan || forwardedMeetingText || !this.#privateTelegram(event)) return null;
       const reminder = await account.remindOnce?.(heardText);
@@ -507,6 +623,8 @@ export class BrainAgent {
     try {
       plan = directPlan ?? await this.planner.plan(input);
     } catch (error) {
+      const remembered = await spokenMemory();
+      if (remembered) return remembered;
       const reminder = await spokenOneOff();
       if (reminder) return reminder;
       const options = await spokenCalendarOptions();
@@ -516,6 +634,8 @@ export class BrainAgent {
       if (claimed) await this.clarifications?.release?.(actionEvent);
       return fallback;
     }
+    const remembered = await spokenMemory();
+    if (remembered) return remembered;
     const reminder = await spokenOneOff();
     if (reminder) return reminder;
     if (this.#privateTelegram(event) && !forwardedMeetingText && !directPlan && content.kind === 'audio' && heardText) {
@@ -553,6 +673,48 @@ export class BrainAgent {
       if (taskReply) return taskReply;
     }
     if (plan.kind === 'clarify') return this.#clarify(actionEvent, plan.question, messages, pending);
+    if (plan.kind === 'memory-offer') {
+      // Nothing is stored here: the owner gets a button and decides.
+      if (!account.userMemory || !input.userMemory?.offers) return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      return account.userMemory.offer({ text: plan.fact, kind: plan.factKind }, account.language ?? messageLanguage(plan.fact));
+    }
+    if (plan.kind === 'emergency') {
+      if (!account.emergency || !input.emergency) return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+      if (context) context.skipConversation = true;
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      const authored = content.kind === 'text' ? content.text : heardText;
+      return account.emergency(plan.category, account.language ?? messageLanguage(authored ?? ''));
+    }
+    if (plan.kind === 'research') {
+      // Answer-only: validated against the author's own words, never an action, and never offered without the account hook.
+      const authored = content.kind === 'text' ? content.text : heardText;
+      const checked = account.research && input.research ? validateResearchPlan(plan, authored) : null;
+      if (!account.research || !checked) return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      if (context && checked.mode === 'brief') context.privateReply = true;
+      return account.research.run(checked, { language: account.language ?? messageLanguage(authored ?? ''), timezone: account.timezone, now: event.receivedAt });
+    }
+    if (plan.kind === 'voice-call') {
+      // Only a proposal: the voice agent checks the number and the goal against this message and asks for a button.
+      if (!account.voiceCall || !input.voiceCall) return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      const authored = content.kind === 'text' ? content.text : heardText;
+      return account.voiceCall.run(plan, { ...(content.kind === 'text' ? { authored: content.text } : {}), audio: content.kind === 'audio',
+        language: account.language ?? messageLanguage(authored ?? '') });
+    }
+    // Several new records quoted from the request being clarified (for example a pasted list and then “8 am to 10 am”) are a batch:
+    // each create is still checked against its own quoted day and clock, then previewed for one confirmation.
+    if (plan.kind === 'compound' && plan.steps.every(({ operation }) => operation.kind === 'create')
+      && !(input.compoundWrites && authoredText && supportsCompound(plan.steps, authoredText))) {
+      const earlier = input.earlierTurn?.content.kind === 'text' ? input.earlierTurn.content.text : '';
+      const grounded = plan.steps.every(({ quote, operation }) => {
+        const { entry } = operation as Extract<SingleWritePlan, { kind: 'create' }>;
+        return (Boolean(authoredText?.includes(quote)) || earlier.includes(quote)) && (entry.kind !== 'meeting'
+          || matchesExplicitDestinationDay(quote, entry.scheduledAt!, input.earlierTurn?.receivedAt ?? now, account.timezone));
+      });
+      if (grounded) plan = { kind: 'batch', entries: plan.steps.map(({ operation }) => (operation as Extract<SingleWritePlan, { kind: 'create' }>).entry) };
+    }
     if (plan.kind === 'compound') {
       if (!input.compoundWrites || !authoredText || !supportsCompound(plan.steps, authoredText)) {
         return this.#clarify(actionEvent, messages.compoundNeeded, messages, pending);
@@ -622,8 +784,17 @@ export class BrainAgent {
         }
         throw error;
       }
-      if (!entries.length) return asReply(messages.noRecords);
-      return asReply(entries.slice(0, 10).map((entry) => `• ${describe(entry, account.timezone, messages.locale)}`).join('\n'));
+      const copy = assistantCopy[account.language ?? 'en'];
+      // A schedule question without Google says so plainly and offers to connect, instead of reporting an empty Notion.
+      const googleMissing = Boolean(account.connections && !account.connections.google) && plan.query.query !== 'last-meeting';
+      const buttons = googleMissing && event.provider === 'telegram' ? [{ text: copy.connectButton, data: connectGoogleData }] : undefined;
+      if (!entries.length) {
+        const empty = googleMissing ? copy.agendaNoGoogle : plan.query.query === 'agenda' ? copy.agendaEmpty
+          : plan.query.query === 'overdue' ? copy.overdueEmpty : copy.lastMeetingEmpty;
+        return { text: empty, ...(buttons ? { buttons } : {}) };
+      }
+      const lines = entries.slice(0, 10).map((entry) => `• ${describe(entry, account.timezone, messages.locale)}`);
+      return { text: [...lines, ...(googleMissing ? ['', copy.agendaNotionOnly] : [])].join('\n'), ...(buttons ? { buttons } : {}) };
     }
 
     if (input.searchMemory && !account.workspace.findExact && (plan.kind === 'update' || plan.kind === 'edit' || plan.kind === 'cancel' || plan.kind === 'complete')
@@ -638,6 +809,8 @@ export class BrainAgent {
         currentText: content.kind === 'text' ? content.text : heardText,
         earlierText, earlierReceivedAt: input.earlierTurn?.receivedAt,
         conversation: input.conversation?.slice(-12), forwardedText: forwardedMeetingText,
+        // In a list, a short answer may give one row's time while the other rows keep the times written earlier.
+        allowDifferentCurrentClock: entries.length > 1,
       }));
       if (unsupported) return this.#clarify(actionEvent, messages.meetingTimeNeeded(unsupported.title), messages, pending);
     }
@@ -661,7 +834,8 @@ export class BrainAgent {
 
   async #acceptMutations(event: ChannelEvent, account: AgentAccount, mutations: Mutation[],
     operation: Parameters<typeof decideWrite>[0]['operation'], forceConfirmation = false,
-    noteWork?: NonNullable<ActionData['noteWork']>, calendarSchedule?: ActionData['calendarSchedule']): Promise<AgentReply> {
+    noteWork?: NonNullable<ActionData['noteWork']>, calendarSchedule?: ActionData['calendarSchedule'],
+    extras?: Pick<ActionData, 'reminders' | 'notices'>): Promise<AgentReply> {
     const decision = decideWrite({
       subscriptionActive: true, senderAuthorized: true, origin: event.provenance, intent: 'clear-user-command',
       validatedFieldsAndTarget: true, recordCount: mutations.length, operation,
@@ -673,6 +847,8 @@ export class BrainAgent {
       ...(account.language ? { replyLanguage: account.language } : {}),
       ...(noteWork ? { noteWork } : {}),
       ...(calendarSchedule ? { calendarSchedule } : {}),
+      ...(extras?.reminders ? { reminders: extras.reminders } : {}),
+      ...(extras?.notices?.length ? { notices: extras.notices } : {}),
       ...(account.workspace.findExact || account.onWorkflowApplied ? { requestReceivedAt: event.receivedAt } : {}),
       mutations,
       results: mutations.map(() => ({ stage: 'prepared' })),
@@ -680,24 +856,40 @@ export class BrainAgent {
     return this.#run(action, account);
   }
 
-  async #calendarSchedule(schedule: Extract<ReturnType<typeof parseCalendarScheduleImport>, { kind: 'ready' }>,
+  async #calendarSchedule(schedule: Extract<ScheduleImport, { kind: 'ready' }>,
     content: Extract<PlannerInput['content'], { kind: 'text' }>, event: ChannelEvent, account: AgentAccount): Promise<AgentReply> {
-    const copy = calendarScheduleCopy[account.language ?? 'en'];
-    if (!account.prepareCreate || !account.workspace.checkMeetingTime || !account.workspace.verifyCalendarScheduleCreate) {
-      return asReply(copy.connect);
-    }
+    const language = account.language ?? 'en';
+    const copy = assistantCopy[language];
+    const connect = { text: copy.schedule.connect,
+      ...(event.provider === 'telegram' ? { buttons: [{ text: copy.connectButton, data: connectGoogleData }] } : {}) };
+    const extras = {
+      ...(schedule.reminderMinutes && account.scheduleReminder ? { reminders: { minutesBefore: schedule.reminderMinutes, timezone: account.timezone } } : {}),
+      notices: schedule.weekdayMismatches.length ? [copy.schedule.weekday(schedule.weekdayMismatches)] : [],
+    };
+    if (!account.prepareCreate) return connect;
+    const overlap = calendarOverlapNotice(language, schedule.reschedulePending);
+    const google = Boolean(account.workspace.checkMeetingTime && account.workspace.verifyCalendarScheduleCreate);
     const mutations: Mutation[] = [];
-    const overlap = calendarOverlapNotice(account.language ?? 'en', schedule.reschedulePending);
     for (const { title, start, durationMinutes, overlaps } of schedule.entries) {
-      const prepared = await account.prepareCreate({ kind: 'meeting', title, scheduledAt: start,
-        body: overlaps ? overlap : null, durationMinutes, privateEvent: true, calendarSchedule: true },
+      const body = overlaps ? overlap : null;
+      const prepared = await account.prepareCreate(google
+        ? { kind: 'meeting', title, scheduledAt: start, body, durationMinutes, privateEvent: true, calendarSchedule: true }
+        : { kind: 'meeting', title, scheduledAt: start, body, durationMinutes },
       { content, receivedAt: event.receivedAt, single: false });
-      if ('question' in prepared) return asReply(prepared.question);
-      if (!prepared.destination?.startsWith('google:')) return asReply(copy.connect);
+      if ('question' in prepared) return this.#clarify(event, prepared.question, agentMessages(language));
+      if (google && !prepared.destination?.startsWith('google:')) return connect;
       mutations.push({ kind: 'create', input: prepared });
     }
+    if (!google) {
+      // Without Google the list can still go to a connected Notion: the same validated creates, one confirmation.
+      if (!account.connections?.notion || mutations.some((item) => item.kind === 'create' && item.input.destination?.startsWith('google:'))) {
+        return connect;
+      }
+      extras.notices.unshift(copy.schedule.notion);
+      return this.#acceptMutations(event, account, mutations, 'create', true, undefined, undefined, extras);
+    }
     return this.#acceptMutations(event, account, mutations, 'create', true, undefined,
-      { timezone: account.timezone, overlapAcknowledged: schedule.acknowledgedOverlap, reschedulePending: schedule.reschedulePending });
+      { timezone: account.timezone, overlapAcknowledged: schedule.acknowledgedOverlap, reschedulePending: schedule.reschedulePending }, extras);
   }
 
   async #calendarCancellation(text: string, event: ChannelEvent, account: AgentAccount,
@@ -1124,10 +1316,41 @@ export class BrainAgent {
     return [{ kind: 'change', before, changes: { scheduledAt: new Date(destination).toISOString() } }];
   }
 
+  /**
+   * Asks one question and remembers the request it belongs to. A short answer extends that request instead of replacing it,
+   * so the next plan sees the original message plus every answer. The same question is never sent twice: the second time it
+   * is explained differently with a cancel button, and after that the request is set aside instead of looping.
+   */
   async #clarify(event: ChannelEvent, question: string, messages: AgentMessages, pending?: PendingQuestion | null): Promise<AgentReply> {
     if (pending && !this.conversations) return asReply(messages.fullRequestNeeded);
-    await this.clarifications?.save(event, question);
-    return asReply(question);
+    const language = messages.locale.startsWith('ru') ? 'ru' : messages.locale.startsWith('kk') ? 'kk' : 'en';
+    const copy = assistantCopy[language];
+    const answer = event.input.kind === 'text' ? event.input.text.trim() : undefined;
+    // A long or multi-line message is a new full request; a short one answers the pending question.
+    const standalone = !pending || !answer || answer.length > 280 || answer.includes('\n');
+    const previous = pending ? questionKey(pending.asked ?? pending.question) : undefined;
+    const repeats = previous !== undefined && previous === questionKey(question) ? (pending!.repeats ?? 0) + 1 : 0;
+    if (repeats >= 2) {
+      await this.clarifications?.discard?.(event);
+      return asReply(copy.giveUp);
+    }
+    const context: ClarificationContext = { asked: question, repeats };
+    if (pending && !standalone) {
+      context.origin = pending.origin ?? { input: pending.input, receivedAt: pending.receivedAt };
+      context.answers = [...pending.answers ?? [], answer!].slice(-4);
+    }
+    const shown = repeats ? copy.repeat(question) : question;
+    await this.clarifications?.save(event, shown, context);
+    return repeats && event.provider === 'telegram'
+      ? { text: shown, buttons: [{ text: copy.cancelButton, data: cancelQuestionData }] } : asReply(shown);
+  }
+
+  async #cancelQuestion(event: ChannelEvent, account: AgentAccount): Promise<AgentReply> {
+    const copy = assistantCopy[account.language ?? event.languageHint ?? 'en'];
+    if (event.provenance !== 'direct' || !this.clarifications?.discard) return asReply(copy.nothingPending);
+    await account.checkLease?.();
+    await this.clarifications.discard(event);
+    return asReply(copy.cancelled);
   }
 
   async #content(input: Exclude<ChannelEvent['input'], { kind: 'decision' }>, load: VoiceLoader): Promise<PlannerInput['content']> {
@@ -1383,7 +1606,9 @@ export class BrainAgent {
         ? action.mutations.length === 1 ? messages.occurrenceCancelOne : messages.occurrenceCancelListed : '';
       const overlap = action.calendarSchedule?.overlapAcknowledged
         ? calendarOverlapNotice(account.language ?? 'en', action.calendarSchedule.reschedulePending) : '';
-      const text = [prompt, occurrenceScope, ...summary.map((line) => `• ${line}`), overlap].filter(Boolean).join('\n');
+      const scheduleCopy = assistantCopy[account.language ?? 'en'].schedule;
+      const text = [prompt, occurrenceScope, ...summary.map((line) => `• ${line}`), overlap, ...action.notices ?? [],
+        action.reminders ? scheduleCopy.reminders(action.reminders.minutesBefore) : ''].filter(Boolean).join('\n');
       if (text.length > 3500) return asReply(messages.approvalTooLong);
       return {
         text,
@@ -1484,8 +1709,34 @@ export class BrainAgent {
         buttons.push({ text: workCopy.check, data: `c:${action.id}` });
       }
     }
+    if (action.reminders) lines.push(...await this.#scheduleReminders(action, account));
     if (appliedWorkflow && action.requestReceivedAt) account.onWorkflowApplied?.(action.requestReceivedAt);
     return { text: lines.join('\n'), buttons };
+  }
+
+  /** Sets the requested reminder for each event verified as created. Retries return the reminders already set. */
+  async #scheduleReminders(action: JournalAction, account: AgentAccount): Promise<string[]> {
+    const { reminders } = action;
+    if (!reminders || !account.scheduleReminder) return [];
+    const language = account.language ?? action.replyLanguage ?? 'en';
+    const copy = assistantCopy[language].schedule;
+    const { locale } = agentMessages(language);
+    let scheduled = 0;
+    const missed: string[] = [];
+    for (const [index, mutation] of action.mutations.entries()) {
+      const result = action.results[index];
+      if (mutation.kind !== 'create' || result?.stage !== 'applied' || !result.after?.scheduledAt?.includes('T')) continue;
+      const { title, scheduledAt, durationMinutes } = mutation.input;
+      const start = Date.parse(result.after.scheduledAt);
+      const when = durationMinutes ? receiptRange(scheduledAt!, durationMinutes, reminders.timezone, locale)
+        : receiptWhen(scheduledAt, reminders.timezone, locale);
+      await account.checkLease?.();
+      const set = await account.scheduleReminder({ key: `${action.id}:${index}`, at: new Date(start - reminders.minutesBefore * 60_000),
+        message: copy.reminderText(title, when).slice(0, 240), language, timezone: reminders.timezone });
+      if (set) scheduled += 1;
+      else missed.push(copy.reminderMissed(title));
+    }
+    return [...scheduled ? [copy.reminderSet(scheduled, reminders.minutesBefore)] : [], ...missed];
   }
 
   async #noteWorkSourceCurrent(source: ActionData['noteWork'], account: AgentAccount): Promise<boolean> {

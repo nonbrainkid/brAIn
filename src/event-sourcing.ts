@@ -8,6 +8,7 @@ import type { ProviderListing } from './event-provider-listings.js';
 import { canonicalEventLeadUrl, eventLeadUrlKey, type EventBriefInput, type EventLead, type EventSourcingBrief, type EventSourcingStore } from './event-sourcing-store.js';
 import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
 import type { BotLanguage } from './telegram-profiles.js';
+import { mergeTwoGisPlaces, showTwoGisPlaces, type TwoGisSearch } from './twogis.js';
 
 type SearchInput = Pick<EventBriefInput, 'city' | 'role'>;
 type Options = {
@@ -18,6 +19,8 @@ type Options = {
   now?: Date;
   search?: (input: SearchInput, now: Date) => EventLead[] | Promise<EventLead[]>;
   listings?: (input: SearchInput) => Promise<ProviderListing[]>;
+  /** Optional 2GIS search; null/undefined or any failure leaves the verified list unchanged. */
+  twoGis?: TwoGisSearch | null;
 };
 
 const dayMs = 86_400_000;
@@ -25,15 +28,15 @@ const date = z.iso.date();
 const uuid = z.uuid();
 const time = '(?:[01]\\d|2[0-3]):[0-5]\\d';
 const briefForm = new RegExp(`^(\\d{4}-\\d{2}-\\d{2})\\s+(${time})-(${time})\\s+(\\d{4}-\\d{2}-\\d{2})\\s+(${time})\\s+([1-9]\\d{0,8})$`, 'u');
-const syntax = '/event-brief YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables [| photographer / videographer / av]';
+const syntax = '/event-brief YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables [| photographer / videographer / av / venue / catering / staff]';
 const edits = '/event-edit <ID> YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables';
-const searchSyntax = '/event-search videographer | Almaty\nphotographer · videographer · av';
+const searchSyntax = '/event-search videographer | Almaty\nphotographer · videographer · av · venue · catering · staff';
 
 const labels = {
   en: {
     help: 'Enter the coverage date and interval, reply deadline, budget in whole tenge, city, title, and deliverables. The reply deadline must be in the future and before the event.',
     list: 'Your event briefs', empty: 'You have no event briefs yet.',
-    roles: { photographer: 'Event photographer', videographer: 'Event videographer', av: 'Event AV equipment and crew' },
+    roles: { photographer: 'Event photographer', videographer: 'Event videographer', av: 'Event AV equipment and crew', venue: 'Event venue', catering: 'Event catering', staff: 'Event staff (waiters, hosts, MCs)' },
     coverage: 'Coverage', avCoverage: 'Service window', by: 'Reply needed by', budget: 'Budget ceiling', scope: 'Deliverables',
     saved: 'Event brief saved', updated: 'Event brief updated', missing: 'This event brief is unavailable.',
     stale: 'The brief changed or reached its limit. Open the current brief to review it.', full: 'The brief could not be saved. Review dates and existing briefs with /events.',
@@ -49,7 +52,7 @@ const labels = {
   ru: {
     help: 'Укажи дату и время работы, срок ответа, бюджет в целых тенге, город, название и что нужно получить. Срок ответа должен быть в будущем и до начала работ.',
     list: 'Твои брифы мероприятий', empty: 'У тебя пока нет брифов.',
-    roles: { photographer: 'Фотограф на мероприятие', videographer: 'Видеограф на мероприятие', av: 'Звук, свет и экраны для мероприятия' },
+    roles: { photographer: 'Фотограф на мероприятие', videographer: 'Видеограф на мероприятие', av: 'Звук, свет и экраны для мероприятия', venue: 'Площадка для мероприятия', catering: 'Кейтеринг на мероприятие', staff: 'Персонал на мероприятие (официанты, хостес, ведущие)' },
     coverage: 'Время съёмки', avCoverage: 'Время работы', by: 'Ответ нужен до', budget: 'Максимальный бюджет', scope: 'Что нужно получить',
     saved: 'Бриф сохранён', updated: 'Бриф обновлён', missing: 'Этот бриф недоступен.',
     stale: 'Бриф изменился или список заполнен. Открой актуальный бриф.', full: 'Бриф не сохранён. Проверь даты и существующие брифы через /events.',
@@ -65,7 +68,7 @@ const labels = {
   kk: {
     help: 'Жұмыс күнін және уақытын, жауап мерзімін, бүтін теңгемен бюджетті, қаланы, атауын және керек нәтижені жаз. Жауап мерзімі болашақта және жұмыс басталғанға дейін болуы керек.',
     list: 'Іс-шара брифтерің', empty: 'Әзірге брифтер жоқ.',
-    roles: { photographer: 'Іс-шара фотографы', videographer: 'Іс-шара видеографы', av: 'Іс-шараға дыбыс, жарық және экран жабдықтары' },
+    roles: { photographer: 'Іс-шара фотографы', videographer: 'Іс-шара видеографы', av: 'Іс-шараға дыбыс, жарық және экран жабдықтары', venue: 'Іс-шара алаңы', catering: 'Іс-шараға кейтеринг', staff: 'Іс-шара персоналы (даяшылар, хостес, жүргізушілер)' },
     coverage: 'Түсірілім уақыты', avCoverage: 'Жұмыс уақыты', by: 'Жауап қажет уақыт', budget: 'Ең жоғары бюджет', scope: 'Керек нәтиже',
     saved: 'Бриф сақталды', updated: 'Бриф жаңартылды', missing: 'Бұл бриф қолжетімсіз.',
     stale: 'Бриф өзгерген немесе тізім толған. Қазіргі брифті аш.', full: 'Бриф сақталмады. Күндерді және бар брифтерді /events арқылы тексер.',
@@ -98,6 +101,21 @@ const discoveryRoles: readonly [EventProviderRole, readonly RegExp[]][] = [
     /^(?:find(?: me)?|look for) (?:an? )?(?:event )?videographers?$/iu,
     /^(?:найди(?: мне)?|поищи) (?:видеографа|видеооператора|видеосъ[её]мку|(?:event )?videographer)(?: (?:на мероприятие|для мероприятия))?$/iu,
     /^(?:event )?(?:видеограф|videographer) (?:тап|тауып бер)$/iu,
+  ]],
+  ['venue', [
+    /^(?:find(?: me)?|look for) (?:an? )?(?:event )?(?:venues?|banquet halls?)$/iu,
+    /^(?:найди(?: мне)?|поищи) (?:площадку|зал|банкетный зал)(?: (?:на мероприятие|для мероприятия))?$/iu,
+    /^(?:іс-шараға )?(?:алаң|зал) (?:тап|тауып бер)$/iu,
+  ]],
+  ['catering', [
+    /^(?:find(?: me)?|look for) (?:an? )?(?:event )?catering(?: services?)?$/iu,
+    /^(?:найди(?: мне)?|поищи) кейтеринг(?: (?:на мероприятие|для мероприятия))?$/iu,
+    /^(?:іс-шараға )?кейтеринг (?:тап|тауып бер)$/iu,
+  ]],
+  ['staff', [
+    /^(?:find(?: me)?|look for) (?:an? )?(?:event )?(?:staff|waiters|hosts)$/iu,
+    /^(?:найди(?: мне)?|поищи) (?:официантов|хостес|ведущего|персонал)(?: (?:на мероприятие|для мероприятия))?$/iu,
+    /^(?:іс-шараға )?(?:персонал|даяшылар) (?:тап|тауып бер)$/iu,
   ]],
   ['photographer', [
     /^(?:find(?: me)?|look for) (?:an? )?(?:event )?photographers?$/iu,
@@ -224,20 +242,24 @@ export async function eventSourcingCommand(event: ChannelEvent, options: Options
     if (!command.args) return { text: searchSyntax };
     let leads: EventLead[];
     let listings: ProviderListing[] | null;
+    let places: Awaited<ReturnType<TwoGisSearch>> = [];
     try {
-      [leads, listings] = await Promise.all([search(command.args, now), options.listings?.(command.args).catch(() => null) ?? []]);
+      [leads, listings, places] = await Promise.all([search(command.args, now), options.listings?.(command.args).catch(() => null) ?? [],
+        options.twoGis?.(command.args, language).catch(() => []) ?? []]);
     } catch { return { text: copy.searchFailed }; }
     if (!await permitted()) return { text: agentMessages(language).inactive };
-    if (!listings && !leads.length) return { text: copy.searchFailed };
+    if (!listings && !leads.length && !places.length) return { text: copy.searchFailed };
     const heading = copy.roles[command.args.role];
     const entries = leads.slice(0, 3);
     const reviewed = new Set(entries.map((lead) => eventLeadUrlKey(lead.sourceUrl)));
     const published = (listings ?? []).filter((item) => !reviewed.has(eventLeadUrlKey(item.sourceUrl))).slice(0, 3);
-    const results = entries.length || !published.length ? [showLeads(entries, copy, now, false, published.length ? 2500 : 3900)] : [];
+    const twoGis = showTwoGisPlaces(mergeTwoGisPlaces(places, [...entries, ...published]), language);
+    const results = entries.length || !published.length ? [showLeads(entries, copy, now, false, Math.max(1200, (published.length ? 2500 : 3900) - twoGis.length))] : [];
     if (published.length) {
       results.push([copy.listings, ...published.map(({ name, sourceUrl }) => `• ${name}\n${sourceUrl}`),
         copy.useListing, ...(!entries.length ? [copy.availability] : [])].join('\n'));
     }
+    if (twoGis) results.push(twoGis);
     if (!listings) results.push(copy.searchFailed);
     return { text: `${heading} · ${command.args.city}\n${results.join('\n\n')}\n\n${syntax}` };
   }

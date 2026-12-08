@@ -1,0 +1,98 @@
+{
+	admin off
+	servers {
+		strict_sni_host on
+	}
+}
+
+# Content-Security-Policy per kind of response. API and webhook answers are never rendered: nothing may load or frame.
+# The public legal pages are static HTML with one same-origin stylesheet and no script, form or frame.
+(api_csp) {
+	header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+}
+(page_csp) {
+	header Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
+
+# Caddy gets and renews the HTTPS certificate for SITE_HOST by itself
+# (needs DNS A-record -> this server and open ports 80 and 443).
+{$SITE_HOST} {
+	encode zstd gzip
+
+	# OAuth redirects from Google and Notion go to the app.
+	@oauth {
+		method GET
+		path_regexp ^/oauth/(google|notion)/callback$
+	}
+	handle @oauth {
+		import api_csp
+		reverse_proxy http:3000
+	}
+
+	# WhatsApp Cloud API webhook (WHATSAPP_CLOUD_ENABLED, docs/WHATSAPP.md). The app answers 404 while the flag is off, so
+	# the route is safe to keep. Body limit: Meta sends up to 3 MB.
+	@whatsapp {
+		method GET POST
+		path /webhooks/whatsapp
+	}
+	handle @whatsapp {
+		import api_csp
+		request_body {
+			max_size 3MB
+		}
+		reverse_proxy http:3000
+	}
+
+	# Twilio voice webhooks (VOICE_*_ENABLED, docs/VOICE.md): exactly these paths, POST only. The app answers 404 for every
+	# flow whose flag is off and 403 for any request without a valid X-Twilio-Signature. Twilio signs the full public URL,
+	# so VOICE_WEBHOOK_BASE_URL must equal https://{$SITE_HOST} exactly.
+	@voice {
+		method POST
+		path /voice/status /voice/inbound /voice/live/answer /voice/live/pin /voice/live/turn /voice/live/wait /voice/third/answer /voice/third/turn /voice/screen/turn
+	}
+	handle @voice {
+		import api_csp
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy http:3000
+	}
+
+	# Public pages that Google verification requires (static files, DRAFT until reviewed).
+	handle /privacy {
+		import page_csp
+		rewrite * /privacy.html
+		root * /srv/legal
+		file_server
+	}
+	handle /terms {
+		import page_csp
+		rewrite * /terms.html
+		root * /srv/legal
+		file_server
+	}
+	handle /style.css {
+		import page_csp
+		root * /srv/legal
+		file_server
+	}
+	handle / {
+		import page_csp
+		rewrite * /index.html
+		root * /srv/legal
+		file_server
+	}
+
+	# Everything else is closed to the internet.
+	handle {
+		import api_csp
+		respond 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}

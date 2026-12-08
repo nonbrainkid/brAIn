@@ -34,7 +34,7 @@ const copy = {
     unpublished: 'Provider listing removed.',
     stale: 'This listing change is no longer current. Check /provider-listing.',
     expires: 'Visible until',
-    roles: { photographer: 'Photographer', videographer: 'Videographer', av: 'AV services' },
+    roles: { photographer: 'Photographer', videographer: 'Videographer', av: 'AV services', venue: 'Venue', catering: 'Catering', staff: 'Event staff' },
   },
   ru: {
     direct: 'Отправь команду напрямую в личном чате с ботом.',
@@ -52,7 +52,7 @@ const copy = {
     unpublished: 'Публикация профиля снята.',
     stale: 'Это изменение профиля уже неактуально. Проверь /provider-listing.',
     expires: 'Виден до',
-    roles: { photographer: 'Фотограф', videographer: 'Видеограф', av: 'Звук и оборудование' },
+    roles: { photographer: 'Фотограф', videographer: 'Видеограф', av: 'Звук и оборудование', venue: 'Площадка', catering: 'Кейтеринг', staff: 'Персонал' },
   },
   kk: {
     direct: 'Пәрменді ботпен жеке чатқа тікелей жібер.',
@@ -70,7 +70,7 @@ const copy = {
     unpublished: 'Профиль жариялаудан алынды.',
     stale: 'Профильдің бұл өзгерісі ескірді. /provider-listing арқылы тексер.',
     expires: 'Жарияланым мерзімі',
-    roles: { photographer: 'Фотограф', videographer: 'Видеограф', av: 'Дыбыс және бейне жабдығы' },
+    roles: { photographer: 'Фотограф', videographer: 'Видеограф', av: 'Дыбыс және бейне жабдығы', venue: 'Алаң', catering: 'Кейтеринг', staff: 'Персонал' },
   },
 };
 

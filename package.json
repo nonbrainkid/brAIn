@@ -17,6 +17,7 @@
     "sandbox:bind-telegram": "node --env-file-if-exists=.env dist/src/bind-telegram-sandbox.js",
     "check:telegram": "node --env-file-if-exists=.env dist/src/check-telegram.js",
     "access:manage": "node --env-file-if-exists=.env dist/src/manage-access.js",
+    "payments:refund": "node --env-file-if-exists=.env dist/src/refund-stars.js",
     "report:usage": "node --env-file-if-exists=.env dist/src/report-usage.js",
     "report:telegram-latency": "node --env-file-if-exists=.env dist/src/report-telegram-latency.js",
     "telegram:register": "node --env-file-if-exists=.env dist/src/register-telegram.js",

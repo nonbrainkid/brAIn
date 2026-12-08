@@ -3,14 +3,19 @@ import { databasePool, inboxKey, requireEnv } from './config.js';
 import { Inbox } from './inbox.js';
 import { PilotHeartbeat } from './pilot-health.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
+import { emergencyHelpEnabled, EmergencyState, EmergencyUpdates } from './emergency.js';
+import { configuredStarsUpdates } from './stars-config.js';
 import { pollTelegramBatch, TelegramPollError } from './telegram-updates.js';
-import { TelegramBotApiError, telegramBotId, telegramCursorAccount } from './telegram.js';
+import { TelegramBot, TelegramBotApiError, telegramBotId, telegramCursorAccount } from './telegram.js';
 
 const account = requireEnv('TELEGRAM_ACCOUNT_ID');
 const token = requireEnv('TELEGRAM_BOT_TOKEN');
 const cursorAccount = telegramCursorAccount(account, telegramBotId(token));
 const pool = databasePool();
 const inbox = new Inbox(pool, inboxKey());
+const starsUpdates = configuredStarsUpdates(pool, inboxKey(), account, token);
+const emergency = emergencyHelpEnabled()
+  ? new EmergencyUpdates(new TelegramBot(token), new EmergencyState({ pool, key: inboxKey(), accountId: account })) : undefined;
 const stopper = new AbortController();
 const stop = () => stopper.abort();
 process.once('SIGINT', stop);
@@ -40,7 +45,8 @@ try {
       let stage = 'provider request';
       const started = performance.now();
       try {
-        const offset = await pollTelegramBatch({ token, account, offset: stored, signal: stopper.signal,
+        const offset = await pollTelegramBatch({ token, account, offset: stored, signal: stopper.signal, emergency,
+          payments: starsUpdates ? { handle: async (update) => { stage = 'payment handling'; return starsUpdates.handle(update); } } : undefined,
           enqueue: async (event) => {
             stage = 'durable enqueue';
             await inbox.enqueue(event);

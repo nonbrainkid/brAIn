@@ -11,6 +11,24 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/tasks',
   'https://www.googleapis.com/auth/drive.file',
 ] as const;
+/**
+ * Incremental authorization: optional scopes are requested together with the core ones, but a grant that lacks them is
+ * still a working connection. Features that need one ask the person to reconnect with a clear reason.
+ */
+export const GOOGLE_FREEBUSY_SCOPE = 'https://www.googleapis.com/auth/calendar.freebusy';
+export const GOOGLE_OPTIONAL_SCOPES = [GOOGLE_FREEBUSY_SCOPE] as const;
+/**
+ * Gmail scopes are never part of the default request. They are added by incremental authorization
+ * (include_granted_scopes) only when the person first asks to send an email (/google-gmail).
+ *  - gmail.send: Sensitive. Sends, cannot read anything. Enough for this feature.
+ *  - userinfo.email: Non-sensitive. Only the person's own address, for the Reply-To header and the preview.
+ *  - gmail.readonly: Restricted (needs a CASA assessment). Requested only when GMAIL_READ_REPLIES_ENABLED=true.
+ */
+export const GOOGLE_GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+export const GOOGLE_EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.email';
+export const GOOGLE_GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+export const GOOGLE_GMAIL_SEND_SCOPES = [GOOGLE_GMAIL_SEND_SCOPE, GOOGLE_EMAIL_SCOPE] as const;
+const requestableExtraScopes: ReadonlySet<string> = new Set([GOOGLE_GMAIL_SEND_SCOPE, GOOGLE_EMAIL_SCOPE, GOOGLE_GMAIL_READONLY_SCOPE]);
 const statePattern = /^[A-Za-z0-9_-]{43}$/u;
 export const googleConfirmationPattern = /^[A-Za-z0-9_-]{16}$/u;
 const minutes = 60_000;
@@ -32,11 +50,14 @@ const credentialsSchema = z.object({
   token: bearerToken,
   refreshToken: bearerToken,
   expiresAt: z.number().int().positive(),
+  /** Scopes Google reported for this grant. Absent on connections made before optional scopes existed. */
+  scope: z.string().max(2048).optional(),
   reconnectRequired: z.literal(true).optional(),
 });
 const replaceBindingSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/u).optional();
+const extraScopesSchema = z.array(z.string().refine((scope) => requestableExtraScopes.has(scope))).max(4).optional();
 const handshakeSchema = z.object({ identity: identitySchema, state: z.string().regex(statePattern),
-  verifier: z.string().regex(statePattern), replaceBinding: replaceBindingSchema });
+  verifier: z.string().regex(statePattern), replaceBinding: replaceBindingSchema, extraScopes: extraScopesSchema });
 const completedSchema = z.object({
   identity: identitySchema,
   confirmationCode: z.string().regex(googleConfirmationPattern),
@@ -61,6 +82,8 @@ export interface GoogleConnectionCompletion {
   identity: GoogleConnectionIdentity;
   confirmationCode: string;
 }
+
+export interface GoogleConnectionStatus { reconnectRequired: boolean; connectedAt?: Date }
 
 export class GoogleOAuthError extends Error {
   constructor(readonly reason: 'invalid-state' | 'invalid-code' | 'inactive' | 'provider' | 'scope' | 'revoked') {
@@ -149,8 +172,10 @@ export class GoogleOnboarding {
     this.#sealingKey = derive(key, 'sealing');
   }
 
-  async begin(identity: GoogleConnectionIdentity, forceReconnect = false): Promise<GoogleConnectionStart> {
+  async begin(identity: GoogleConnectionIdentity, forceReconnect = false, extraScopes: readonly string[] = []): Promise<GoogleConnectionStart> {
     const verified = identitySchema.parse(identity);
+    const extras = extraScopesSchema.parse([...new Set(extraScopes)].sort()) ?? [];
+    const sameExtras = (candidate?: readonly string[]) => [...(candidate ?? [])].sort().join(' ') === extras.join(' ');
     const ownerKey = owner(this.#indexKey, verified);
     const start = (checked?: ConnectionCheck) => this.#transaction<GoogleConnectionStart | { kind: 'check'; binding: string }>(async (client) => {
       await lockOwner(client, ownerKey);
@@ -166,7 +191,7 @@ export class GoogleOnboarding {
           if (replaceBinding === current) return { kind: 'awaiting_confirmation', confirmationCode };
         } else {
           const handshake = handshakeSchema.parse(payload);
-          if (handshake.replaceBinding === current) {
+          if (handshake.replaceBinding === current && sameExtras(handshake.extraScopes)) {
             return pending.stage === 'exchanging' ? { kind: 'exchanging' } : this.#authorize(handshake);
           }
         }
@@ -179,7 +204,7 @@ export class GoogleOnboarding {
       const state = randomBytes(32).toString('base64url');
       const verifier = randomBytes(32).toString('base64url');
       const stateHash = this.#hash('state', state);
-      const payload = { identity: verified, state, verifier, replaceBinding: current };
+      const payload = { identity: verified, state, verifier, replaceBinding: current, ...(extras.length ? { extraScopes: extras } : {}) };
       await client.query(`
         INSERT INTO google_oauth_links (owner_key, state_hash, stage, sealed_payload, expires_at)
         VALUES ($1, $2, 'awaiting_oauth', $3, statement_timestamp() + interval '10 minutes')
@@ -282,6 +307,24 @@ export class GoogleOnboarding {
     });
   }
 
+  /**
+   * What the settings screen and the scheduler need to know without calling Google: whether a connection exists,
+   * whether its refresh token was already rejected, and when the person agreed (null for rows created before 050).
+   */
+  async status(identity: GoogleConnectionIdentity): Promise<GoogleConnectionStatus | null> {
+    const ownerKey = owner(this.#indexKey, identity);
+    const { rows: [row] } = await this.pool.query<ConnectionRow & { connected_at: Date | null }>(
+      'SELECT binding, sealed_credentials, connected_at FROM google_connections WHERE owner_key = $1', [ownerKey]);
+    if (!row) return null;
+    let reconnectRequired = false;
+    try {
+      reconnectRequired = credentialsSchema.parse(this.#open(['connection', ownerKey, row.binding], row.sealed_credentials)).reconnectRequired === true;
+    } catch {
+      // Unreadable credentials are reported as a normal connection. The scheduler's own error log names the cause.
+    }
+    return { reconnectRequired, ...(row.connected_at ? { connectedAt: row.connected_at } : {}) };
+  }
+
   async get(identity: GoogleConnectionIdentity, beforeDispatch?: () => Promise<void>): Promise<GoogleWorkspace | null> {
     const ownerKey = owner(this.#indexKey, identity);
     const binding = await this.#binding(this.pool, ownerKey);
@@ -289,6 +332,7 @@ export class GoogleOnboarding {
     return new GoogleApi({
       accessToken: (rejected) => this.#accessToken(ownerKey, binding, rejected), binding,
       request: this.request, journal: this.#journal(binding), beforeDispatch,
+      scopes: () => this.#grantedScopes(ownerKey, binding),
     });
   }
 
@@ -301,12 +345,13 @@ export class GoogleOnboarding {
     await this.pool.query('DELETE FROM google_creates WHERE expires_at <= statement_timestamp()');
   }
 
-  #authorize({ state, verifier, replaceBinding }: Pick<z.infer<typeof handshakeSchema>, 'state' | 'verifier' | 'replaceBinding'>):
+  #authorize({ state, verifier, replaceBinding, extraScopes }: Pick<z.infer<typeof handshakeSchema>, 'state' | 'verifier' | 'replaceBinding' | 'extraScopes'>):
     Extract<GoogleConnectionStart, { kind: 'authorize' }> {
     const url = new URL(authorizeUrl);
     url.search = new URLSearchParams({
       client_id: this.options.clientId, redirect_uri: this.options.redirectUri, response_type: 'code',
-      scope: GOOGLE_SCOPES.join(' '), state, access_type: 'offline', prompt: 'consent select_account',
+      scope: [...GOOGLE_SCOPES, ...GOOGLE_OPTIONAL_SCOPES, ...(extraScopes ?? [])].join(' '), include_granted_scopes: 'true', state, access_type: 'offline',
+      prompt: 'consent select_account',
       code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     }).toString();
     return { kind: 'authorize', url: url.toString(), ...(replaceBinding ? { replacing: true } : {}) };
@@ -340,13 +385,24 @@ export class GoogleOnboarding {
     }
   }
 
+  async #grantedScopes(ownerKey: string, binding: string): Promise<string[]> {
+    const { rows: [row] } = await this.pool.query<ConnectionRow>(
+      'SELECT sealed_credentials FROM google_connections WHERE owner_key = $1 AND binding = $2', [ownerKey, binding]);
+    if (!row) return [];
+    try {
+      const credentials = credentialsSchema.parse(this.#open(['connection', ownerKey, binding], row.sealed_credentials));
+      return credentials.reconnectRequired ? [] : credentials.scope?.split(/\s+/u).filter(Boolean) ?? [...GOOGLE_SCOPES];
+    } catch { return []; }
+  }
+
   #verifyScopes(scope?: string): void {
     const granted = new Set(scope?.split(/\s+/u) ?? []);
     if (!GOOGLE_SCOPES.every((requested) => granted.has(requested))) throw new GoogleOAuthError('scope');
   }
 
   #credentials(response: z.infer<typeof tokenResponse>, refreshToken: string): Credentials {
-    return { token: response.access_token, refreshToken, expiresAt: this.now() + response.expires_in * 1000 };
+    return { token: response.access_token, refreshToken, expiresAt: this.now() + response.expires_in * 1000,
+      ...(response.scope ? { scope: response.scope } : {}) };
   }
 
   async #accessToken(ownerKey: string, binding: string, rejected?: string): Promise<string | null> {
@@ -369,6 +425,7 @@ export class GoogleOnboarding {
         const token = await this.#exchange({ grant_type: 'refresh_token', refresh_token: current.refreshToken });
         if (token.scope !== undefined) this.#verifyScopes(token.scope);
         const replacement = this.#credentials(token, token.refresh_token ?? current.refreshToken);
+        if (!replacement.scope && current.scope) replacement.scope = current.scope;
         await client.query(`
           UPDATE google_connections SET sealed_credentials = $3, updated_at = statement_timestamp()
           WHERE owner_key = $1 AND binding = $2

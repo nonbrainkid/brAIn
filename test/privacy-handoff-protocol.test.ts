@@ -46,7 +46,7 @@ test('handoff requires a frozen source, an intended cluster, and an exact import
     for (const migration of ['002_actions.sql', '004_reminders.sql', '008_clarifications.sql', '010_privacy.sql', '012_subscriptions.sql',
       '018_second_brain.sql', '032_second_brain_forget.sql', '033_erasure_restore_keys.sql', '034_privacy_restore_hold.sql',
       '036_privacy_restore_handoff.sql', '036_privacy_restore_handoff.sql', '040_note_github_grants.sql', '041_group_meeting.sql',
-      '045_event_provider_listings.sql']) {
+      '045_event_provider_listings.sql', '048_telegram_stars.sql']) {
       await pool.query(await readFile(new URL('../../migrations/' + migration, import.meta.url), 'utf8'));
     }
     const cluster = await inHandoffTransaction(readSystemIdentifier);

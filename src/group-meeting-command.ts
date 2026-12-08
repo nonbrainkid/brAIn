@@ -7,9 +7,12 @@ import { groupGuestCountPromptHeader, type ChannelEvent } from './channels.js';
 import type { ClarificationStore } from './clarifications.js';
 import { GoogleApiError, type GoogleWorkspace } from './google-api.js';
 import type { GroupMeeting, GroupMeetingGuestView, GroupMeetingIdentity, GroupMeetingStore } from './group-meeting-store.js';
+import { colleagueSummary, commonSlots, lookupColleagues, extractColleagueEmails, maxColleagues, sharedFreeBusyLimiter,
+  type ColleagueLookup } from './colleague-availability.js';
 import { formatSlot, meetingAvailability } from './meeting-coordination.js';
 import { localClock, localMinute } from './reminders.js';
 import type { BotLanguage } from './telegram-profiles.js';
+import { hasSchedulingPreferences, type SchedulingPreferences } from './user-memory-rules.js';
 
 export type GroupHoldApproval = { slot: number; version: number };
 export type GroupHoldResult = { kind: 'booked'; proposal: GroupMeeting }
@@ -21,7 +24,11 @@ type Options = {
   isActive(): Promise<boolean>;
   settings(): Promise<{ timezone: string; language?: BotLanguage }>;
   guestLanguage?(): Promise<BotLanguage | undefined>;
-  google(): Promise<Pick<GoogleWorkspace, 'binding' | 'readPrimaryBusy'> | undefined>;
+  google(): Promise<Pick<GoogleWorkspace, 'binding' | 'readPrimaryBusy' | 'queryFreeBusy' | 'hasScope'> | undefined>;
+  /** Hard limits from the organizer's remembered preferences (day off, earliest or latest time). */
+  schedulingPreferences?(): Promise<SchedulingPreferences | null | undefined>;
+  /** Overrides the shared FreeBusy rate limit (tests). */
+  freeBusyLimiter?: { allow(subject: string): boolean };
   reserve(identity: GroupMeetingIdentity, proposal: GroupMeeting, approval: GroupHoldApproval | undefined,
     receivedAt: string): Promise<GroupHoldResult>;
   botUsername?: string;
@@ -37,6 +44,9 @@ const availabilityChoices = ['1', '2', '3', '1,2', '1,3', '2,3', '1,2,3'];
 
 const copy = {
   en: {
+    memoryFiltered: 'Times outside your remembered preferences (days off, working hours) were left out.',
+    allChecked: 'Everyone’s free time was checked in Google, so no links are needed. These times work for all of you; create the event with the usual request.',
+    tooManyColleagues: 'Give at most 5 e-mail addresses, and no more than the number of guests.',
     usage: 'Start with /meet-group 2 YYYY-MM-DD 09:00-12:00 30 Team meeting. Give the guest count (2–5), date, time window, minutes, and a title.',
     guestCount: 'How many guests should get links? Repeat the request with 2–5 guests, excluding yourself.',
     guestCountPrompt: 'How many guests should get links? Reply to this message with a number from 2 to 5, excluding yourself.',
@@ -78,6 +88,9 @@ const copy = {
     textVote: 'To answer by text, send',
   },
   ru: {
+    memoryFiltered: 'Время вне твоих сохранённых предпочтений (выходные, рабочие часы) я не предлагал.',
+    allChecked: 'Свободное время всех я проверил в Google, ссылки не нужны. Эти времена подходят всем; создай встречу обычным запросом.',
+    tooManyColleagues: 'Укажи не больше 5 адресов и не больше, чем гостей.',
     usage: 'Отправь /meet-group 2 ГГГГ-ММ-ДД 09:00-12:00 30 Встреча команды. Укажи число участников (2–5), дату, окно, длительность в минутах и название.',
     guestCount: 'Скольким гостям нужны ссылки? Повтори запрос и укажи от 2 до 5 гостей, без учёта себя.',
     guestCountPrompt: 'Скольким гостям нужны ссылки? Ответь на это сообщение числом от 2 до 5, без учёта себя.',
@@ -119,6 +132,9 @@ const copy = {
     textVote: 'Чтобы ответить текстом, отправь',
   },
   kk: {
+    memoryFiltered: 'Сақталған қалауларыңнан тыс уақыттар (демалыс, жұмыс сағаттары) ұсынылмады.',
+    allChecked: 'Барлығының бос уақытын Google-да тексердім, сілтеме қажет емес. Бұл уақыттар бәріне қолайлы; кездесуді әдеттегі сұраумен жаса.',
+    tooManyColleagues: '5 мекенжайдан артық емес және қонақ санынан көп емес етіп көрсет.',
     usage: '/meet-group 2 ЖЖЖЖ-АА-КК 09:00-12:00 30 Топ кездесуі пәрменін жібер. Қонақ санын (2–5), күнді, уақыт аралығын, ұзақтығын минутпен және атауын көрсет.',
     guestCount: 'Сілтеме неше қонаққа керек? Өзіңді қоспай, 2–5 қонақ санын айтып, сұрауды қайтала.',
     guestCountPrompt: 'Сілтеме неше қонаққа керек? Өзіңді қоспай, осы хабарламаға 2 мен 5 аралығындағы санмен жауап бер.',
@@ -353,7 +369,10 @@ export async function groupMeetingCommand(event: ChannelEvent, options: Options)
     const retry = (text: string) => ({ text: continuing ? `${text}\n${localCopy.guestCountRetry}` : text });
     const windowCommand = args && groupWindow.exec(args);
     if (!windowCommand) return invalid;
-    const window = meetingAvailability(windowCommand[2]!, 'meet', timezone, now);
+    const guests = Number(windowCommand[1]);
+    const extracted = extractColleagueEmails(windowCommand[2]!);
+    if (extracted.tooMany || extracted.emails.length > Math.min(guests, maxColleagues)) return { text: localCopy.tooManyColleagues };
+    const window = meetingAvailability(extracted.text, 'meet', timezone, now);
     if (!window) return invalid;
     const google = await options.google();
     if (!google?.readPrimaryBusy) return retry(localCopy.calendar);
@@ -364,15 +383,32 @@ export async function groupMeetingCommand(event: ChannelEvent, options: Options)
       if (error instanceof GoogleApiError) return retry(localCopy.readFailed);
       throw error;
     }
+    // Colleagues whose Google address was given are checked through FreeBusy; the others keep the link/vote flow.
+    const limiterKey = `${event.accountId}:${event.senderId}`;
+    const limiter = options.freeBusyLimiter ?? sharedFreeBusyLimiter;
+    const lookup: ColleagueLookup = await lookupColleagues(google, extracted.emails, window.checkedWindow,
+      { allow: () => limiter.allow(limiterKey) });
+    const checked = lookup.kind === 'ok' ? lookup.checked : [];
+    const seats = guests - checked.length;
+    const preferences = await options.schedulingPreferences?.();
     await checkLease();
     if (!await isActive()) return { text: agentMessages(prompt?.language ?? language).inactive };
     const checkedAt = options.now ?? new Date();
-    const slots = window.slots(busy, checkedAt);
-    if (!slots.length) return { text: localCopy.noSlots };
+    const unconstrained = commonSlots(window, busy, lookup, checkedAt);
+    const slots = hasSchedulingPreferences(preferences) ? commonSlots(window, busy, lookup, checkedAt, preferences) : unconstrained;
+    const filtered = slots.length !== unconstrained.length || slots.some((slot, index) => slot.start !== unconstrained[index]?.start);
+    const notes = [extracted.emails.length ? colleagueSummary(prompt?.language ?? language, lookup, seats) : '',
+      filtered ? localCopy.memoryFiltered : ''].filter(Boolean);
+    const withNotes = (reply: AgentReply): AgentReply => notes.length ? { ...reply, text: `${reply.text}\n\n${notes.join('\n')}` } : reply;
+    if (!slots.length) return withNotes({ text: localCopy.noSlots });
+    if (seats === 0) {
+      return withNotes({ text: [window.title, ...slots.map((slot, index) => `${index + 1}. ${formatSlot(slot, timezone)}`), '', localCopy.allChecked].join('\n') });
+    }
     const expiresAt = new Date(Math.min(checkedAt.getTime() + 7 * dayMs, Date.parse(slots[0]!.start)));
     const proposal = await store.prepare(identity, sourceEventId, { title: window.title, timezone, slots, expiresAt,
-      size: Number(windowCommand[1]), calendarBinding: google.binding }, event.receivedAt);
-    return proposal ? ownerReply(proposal, localCopy, botUsername) : { text: localCopy.ownerMissing };
+      size: seats, calendarBinding: google.binding, ...(checked.length ? { colleagues: checked.map(({ email }) => email) } : {}) },
+    event.receivedAt);
+    return proposal ? withNotes(ownerReply(proposal, localCopy, botUsername)) : { text: localCopy.ownerMissing };
   }
 
   const [id, slot, version, extra] = command.args.split(/\s+/u);

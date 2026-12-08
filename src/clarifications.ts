@@ -10,12 +10,24 @@ export interface PendingQuestion {
   sameRequest: boolean;
   forwardedMeetingText?: string;
   calendarCancellationTitle?: string;
+  /** The request that started this clarification, kept while the author answers follow-up questions. */
+  origin?: { input: Exclude<ChannelEvent['input'], { kind: 'decision' }>; receivedAt: string };
+  /** Short typed answers the author already gave about the origin request, oldest first. */
+  answers?: string[];
+  /** The unreworded question, so the same question is never asked twice in a row. */
+  asked?: string;
+  /** How many times in a row that question has already been reworded. */
+  repeats?: number;
 }
+
+export type ClarificationContext = Pick<PendingQuestion, 'calendarCancellationTitle' | 'origin' | 'answers' | 'asked' | 'repeats'>;
 
 export interface Clarifications {
   claim(event: ChannelEvent): Promise<PendingQuestion | null>;
-  save(event: ChannelEvent, question: string, context?: Pick<PendingQuestion, 'calendarCancellationTitle'>): Promise<void>;
+  save(event: ChannelEvent, question: string, context?: ClarificationContext): Promise<void>;
   release?(event: ChannelEvent): Promise<void>;
+  /** Drops the pending question for this chat after the author cancels it. */
+  discard?(event: ChannelEvent): Promise<void>;
 }
 
 export interface GroupGuestCountPrompt {
@@ -102,7 +114,7 @@ export class ClarificationStore implements Clarifications {
     return { ...content, sameRequest: row.request_key === request };
   }
 
-  async save(event: ChannelEvent, question: string, context?: Pick<PendingQuestion, 'calendarCancellationTitle'>): Promise<void> {
+  async save(event: ChannelEvent, question: string, context?: ClarificationContext): Promise<void> {
     if (event.input.kind === 'decision') return;
     const [owner, request] = this.keys(event);
     const payload = this.seal(owner, request, { input: event.input, receivedAt: event.receivedAt, question,
@@ -215,5 +227,11 @@ export class ClarificationStore implements Clarifications {
   async release(event: ChannelEvent): Promise<void> {
     const [owner, request] = this.keys(event);
     await this.pool.query('UPDATE pending_clarifications SET reply_key = NULL WHERE owner_key = $1 AND reply_key = $2', [owner, request]);
+  }
+
+  async discard(event: ChannelEvent): Promise<void> {
+    const [owner] = this.keys(event);
+    // Note-work and guest-count prompts use separate reply-bound owner keys and stay untouched.
+    await this.pool.query('DELETE FROM pending_clarifications WHERE owner_key = $1', [owner]);
   }
 }

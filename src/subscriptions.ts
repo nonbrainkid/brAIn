@@ -21,7 +21,8 @@ export class SubscriptionAccess {
 
   async isActive(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<boolean> {
     const { rows } = await db.query<{ active: boolean }>(`
-      SELECT active FROM subscription_access WHERE subject_key = $1 AND provider = $2 AND account_id = $3
+      SELECT active AND (expires_at IS NULL OR expires_at > statement_timestamp()) AS active
+      FROM subscription_access WHERE subject_key = $1 AND provider = $2 AND account_id = $3
     `, [this.subject(identity), identity.provider, identity.accountId]);
     return rows[0]?.active ?? this.bootstrap(identity);
   }
@@ -50,7 +51,8 @@ export class SubscriptionAccess {
       INSERT INTO subscription_access (subject_key, provider, account_id, active, sealed_sender)
       VALUES ($1, $2, $3, $4, $5)
       ON CONFLICT (subject_key) DO UPDATE SET active = EXCLUDED.active, sealed_sender = EXCLUDED.sealed_sender,
-        updated_at = statement_timestamp()
+        -- An owner decision replaces any paid period: active means permanent until the owner says otherwise.
+        expires_at = NULL, renewal_offered_for = NULL, updated_at = statement_timestamp()
     `, [subject, identity.provider, identity.accountId, active, sealedSender]);
   }
 
@@ -63,21 +65,105 @@ export class SubscriptionAccess {
   }
 
   async activeSenders(provider: Provider, accountId: string, bootstrapSenders: Iterable<string>): Promise<string[]> {
+    const now = Date.now();
     const assigned = new Map([...bootstrapSenders]
       .map((senderId) => [this.subject({ provider, accountId, senderId }), senderId]));
-    const { rows } = await this.pool.query<{ subject_key: string; active: boolean; sealed_sender: Buffer | null }>(`
-      SELECT subject_key, active, sealed_sender FROM subscription_access
+    const { rows } = await this.pool.query<{ subject_key: string; active: boolean; expires_at: Date | null; sealed_sender: Buffer | null }>(`
+      SELECT subject_key, active, expires_at, sealed_sender FROM subscription_access
       WHERE provider = $1 AND account_id = $2
     `, [provider, accountId]);
     for (const row of rows) {
-      if (!row.active) assigned.delete(row.subject_key);
-      if (row.active && row.sealed_sender) {
+      const lapsed = row.expires_at !== null && row.expires_at.getTime() <= now;
+      if (!row.active || lapsed) assigned.delete(row.subject_key);
+      if (row.active && !lapsed && row.sealed_sender) {
         const senderId = this.unseal(row.subject_key, row.sealed_sender);
         if (this.subject({ provider, accountId, senderId }) !== row.subject_key) throw new Error('Invalid subscription destination');
         assigned.set(row.subject_key, senderId);
       }
     }
     return [...assigned.values()];
+  }
+
+  /**
+   * Adds a paid period inside the caller's transaction. A new period starts when the current one ends,
+   * so renewing early never loses days. Access that never lapses (invite, owner grant, env list) is left
+   * alone and reported with a null end.
+   */
+  async grantPaid(identity: EntitlementIdentity, db: Pick<Pool, 'query'>, days: number, now: Date):
+  Promise<{ start: Date; end: Date | null }> {
+    const subject = this.subject(identity);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [subject]);
+    const { rows: [row] } = await db.query<{ active: boolean; expires_at: Date | null }>(`
+      SELECT active, expires_at FROM subscription_access
+      WHERE subject_key = $1 AND provider = $2 AND account_id = $3 FOR UPDATE
+    `, [subject, identity.provider, identity.accountId]);
+    if ((row?.active && row.expires_at === null) || (!row && this.bootstrap(identity))) return { start: now, end: null };
+    const current = row?.active && row.expires_at && row.expires_at.getTime() > now.getTime() ? row.expires_at : now;
+    const end = new Date(current.getTime() + days * 86_400_000);
+    await db.query(`
+      INSERT INTO subscription_access (subject_key, provider, account_id, active, sealed_sender, expires_at)
+      VALUES ($1, $2, $3, true, $4, $5)
+      ON CONFLICT (subject_key) DO UPDATE SET active = true, sealed_sender = EXCLUDED.sealed_sender,
+        expires_at = EXCLUDED.expires_at, updated_at = statement_timestamp()
+    `, [subject, identity.provider, identity.accountId, this.seal(subject, identity.senderId), end]);
+    return { start: current, end };
+  }
+
+  /** Takes a refunded period back. Access that never lapses is not touched. Returns the new end, if any. */
+  async revokePaid(identity: EntitlementIdentity, db: Pick<Pool, 'query'>, days: number, now: Date): Promise<Date | null> {
+    const subject = this.subject(identity);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [subject]);
+    const { rows: [row] } = await db.query<{ active: boolean; expires_at: Date | null }>(`
+      SELECT active, expires_at FROM subscription_access
+      WHERE subject_key = $1 AND provider = $2 AND account_id = $3 FOR UPDATE
+    `, [subject, identity.provider, identity.accountId]);
+    if (!row?.active || row.expires_at === null) return null;
+    const end = new Date(row.expires_at.getTime() - days * 86_400_000);
+    await db.query(`
+      UPDATE subscription_access SET expires_at = $2, active = $3, updated_at = statement_timestamp()
+      WHERE subject_key = $1
+    `, [subject, end, end.getTime() > now.getTime()]);
+    return end;
+  }
+
+  /** Paid access ending within the window whose renewal offer has not been sent for this end date. */
+  async renewalCandidates(provider: Provider, accountId: string, now: Date, windowDays: number):
+  Promise<Array<{ senderId: string; expiresAt: Date }>> {
+    const { rows } = await this.pool.query<{ subject_key: string; expires_at: Date; sealed_sender: Buffer }>(`
+      SELECT subject_key, expires_at, sealed_sender FROM subscription_access
+      WHERE provider = $1 AND account_id = $2 AND active AND sealed_sender IS NOT NULL
+        AND expires_at > $3 AND expires_at <= $3::timestamptz + $4 * interval '1 day'
+        AND renewal_offered_for IS DISTINCT FROM expires_at
+    `, [provider, accountId, now, windowDays]);
+    return rows.map((row) => {
+      const senderId = this.unseal(row.subject_key, row.sealed_sender);
+      if (this.subject({ provider, accountId, senderId }) !== row.subject_key) throw new Error('Invalid subscription destination');
+      return { senderId, expiresAt: row.expires_at };
+    });
+  }
+
+  /** Marks the offer as sent; false means another process already did or the end date changed. */
+  async claimRenewalOffer(identity: EntitlementIdentity, expiresAt: Date): Promise<boolean> {
+    const result = await this.pool.query(`
+      UPDATE subscription_access SET renewal_offered_for = expires_at
+      WHERE subject_key = $1 AND provider = $2 AND account_id = $3 AND active AND expires_at = $4
+        AND renewal_offered_for IS DISTINCT FROM expires_at
+    `, [this.subject(identity), identity.provider, identity.accountId, expiresAt]);
+    return result.rowCount === 1;
+  }
+
+  async releaseRenewalOffer(identity: EntitlementIdentity): Promise<void> {
+    await this.pool.query('UPDATE subscription_access SET renewal_offered_for = NULL WHERE subject_key = $1',
+      [this.subject(identity)]);
+  }
+
+  /** When paid access ends, or null for access that does not lapse or is not active. */
+  async paidUntil(identity: EntitlementIdentity): Promise<Date | null> {
+    const { rows: [row] } = await this.pool.query<{ expires_at: Date | null }>(`
+      SELECT expires_at FROM subscription_access
+      WHERE subject_key = $1 AND provider = $2 AND account_id = $3 AND active AND expires_at > statement_timestamp()
+    `, [this.subject(identity), identity.provider, identity.accountId]);
+    return row?.expires_at ?? null;
   }
 
   private seal(subject: string, senderId: string): Buffer {

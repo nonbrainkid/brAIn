@@ -9,7 +9,7 @@ const almatyNames = new Set(['almaty', 'alma-ata', 'alma ata', 'алматы', '
 const astanaNames = new Set(['astana', 'астана', 'nur-sultan', 'nur sultan', 'нур-султан', 'нур султан', 'нұр-сұлтан', 'нұр сұлтан']);
 const shymkentNames = new Set(['shymkent', 'chimkent', 'шымкент', 'чимкент']);
 const field = (limit: number) => z.string().trim().min(1).max(limit).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value));
-export const eventProviderRoleSchema = z.enum(['photographer', 'videographer', 'av']);
+export const eventProviderRoleSchema = z.enum(['photographer', 'videographer', 'av', 'venue', 'catering', 'staff']);
 export type EventProviderRole = z.infer<typeof eventProviderRoleSchema>;
 
 const portfolioObservation = z.object({

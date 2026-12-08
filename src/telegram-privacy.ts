@@ -1,6 +1,7 @@
 import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
+import { deleteChannelIdentities } from './channel-accounts.js';
 import type { ChannelEvent } from './channels.js';
 import { deleteEventBookings } from './event-booking-store.js';
 import { deleteEventProviderListings } from './event-provider-listings.js';
@@ -9,8 +10,10 @@ import { deleteEventSuppliers } from './event-supplier-store.js';
 import { deleteGoogleConnectionByOwnerKey, googleConnectionOwnerKey } from './google-oauth.js';
 import { deleteGroupMeetings } from './group-meeting-store.js';
 import { deleteMeetingCoordination } from './meeting-coordination-store.js';
+import { deleteNegotiations } from './negotiation-store.js';
 import { deleteNotionConnectionByOwnerKey, notionConnectionOwnerKey, type NotionConnectionIdentity } from './notion-oauth.js';
 import { deleteSecondBrainData } from './second-brain.js';
+import { deleteVoiceData } from './voice-session-store.js';
 
 const erasureCommand = /^\/delete-my-data(?:@[\w_]+)?$/u;
 const confirmationCode = /^erase:[A-Za-z0-9_-]{22}$/;
@@ -72,6 +75,8 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
   await deleteGoogleConnectionByOwnerKey(client, verified.googleOwner);
   await deleteSecondBrainData(client, subjectKey);
   await client.query('DELETE FROM second_brain_github_grants WHERE subject_key = $1', [subjectKey]);
+  // Per-owner daily counters of embedding texts (migration 054): not content, but keyed by the same subject.
+  await client.query('DELETE FROM second_brain_embedding_budget WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM telegram_profiles WHERE owner_key = $1', [verified.profileOwner]);
   await client.query(`
     DELETE FROM ingress_inbox WHERE provider = 'telegram' AND identity_key = $1
@@ -84,15 +89,46 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
   await client.query('DELETE FROM model_request_limits WHERE owner_key = $1', [verified.usageOwner]);
   await client.query('DELETE FROM reminder_deliveries WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM one_off_reminders WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM reminder_call_attempts WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM reminder_call_settings WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM user_memory_prompts WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM user_memories WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM research_prompts WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM research_usage WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM research_settings WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM emergency_sessions WHERE subject_key = $1', [subjectKey]);
+  await deleteVoiceData(client, subjectKey);
+  await client.query('DELETE FROM calendar_rsvp_watches WHERE subject_key = $1', [subjectKey]);
   await deleteMeetingCoordination(client, subjectKey);
   await deleteGroupMeetings(client, subjectKey);
   await deleteEventSourcing(client, subjectKey);
+  await client.query('DELETE FROM supplier_email_requests WHERE owner_subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM supplier_email_inbound WHERE owner_subject_key = $1', [subjectKey]);
+  await deleteNegotiations(client, subjectKey);
   await deleteEventSuppliers(client, subjectKey);
   await deleteEventBookings(client, subjectKey);
   await deleteEventProviderListings(client, subjectKey);
   await client.query('DELETE FROM pilot_invitations WHERE target_subject_key = $1', [subjectKey]);
   await client.query('UPDATE subscription_access SET sealed_sender = NULL WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM telegram_erasure_confirmations WHERE subject_key = $1', [subjectKey]);
+  // WhatsApp identities owned by or linked to this account, their queued messages and link codes (migration 057).
+  await deleteChannelIdentities(client, subjectKey, excludeInboxId);
+}
+
+/**
+ * Erases one WhatsApp-only (synthetic) account exactly like /delete-my-data erases an account: every per-user store, its
+ * queued messages and link codes, and the receipt that lets an offline restore replay the erasure. Also used by the
+ * retention of guest identities (channel-accounts.ts).
+ */
+export async function eraseSyntheticAccount(client: Pick<PoolClient, 'query'>, key: Buffer, own: NotionConnectionIdentity,
+  excludeInboxId?: string): Promise<void> {
+  const subject = privacySubject(key, 'telegram', own.accountId, own.senderId);
+  const keys = restoreKeys(key, own, identityHash(derive(key, 'brAIn inbox identity v1'), ['telegram', own.accountId, own.senderId]));
+  await purgeTelegramSubject(client, subject, keys, excludeInboxId);
+  await client.query(`
+    INSERT INTO telegram_erased_subjects (subject_key, restore_keys) VALUES ($1, $2::jsonb)
+    ON CONFLICT (subject_key) DO UPDATE SET erased_at = statement_timestamp(), restore_keys = EXCLUDED.restore_keys
+  `, [subject, keys]);
 }
 
 export class TelegramPrivacy {
@@ -121,22 +157,31 @@ export class TelegramPrivacy {
     return { text: 'Delete brAIn settings, history, notes and saved Google, Notion and GitHub access for this Telegram account? Confirm within 10 minutes.', data };
   }
 
-  async erase(event: ChannelEvent, callbackData: string, excludeInboxId: string): Promise<boolean> {
+  /**
+   * `queued` names the inbox message being processed when it differs from the canonical event: a WhatsApp Cloud API
+   * message that runs as its WhatsApp-only account. Linked WhatsApp identities are erased with the account, including
+   * the data of their own WhatsApp-only account from before the link.
+   */
+  async erase(event: ChannelEvent, callbackData: string, excludeInboxId: string,
+    queued?: { provider: ChannelEvent['provider']; accountId: string; eventId: string; senderId: string }): Promise<boolean> {
     const identity = ownerIdentity(event);
     if (!identity || event.input.kind !== 'decision' || event.input.data !== callbackData || !confirmationCode.test(callbackData)
         || !/^[1-9]\d{0,18}$/.test(excludeInboxId) || BigInt(excludeInboxId) > (2n ** 63n - 1n)) return false;
 
     const principal = [event.provider, identity.accountId, identity.senderId];
-    const queueIdentity = identityHash(derive(this.#key, 'brAIn inbox identity v1'), principal);
+    const inboxIdentityKey = derive(this.#key, 'brAIn inbox identity v1');
+    const queueIdentity = identityHash(inboxIdentityKey, principal);
+    const source = queued ?? { provider: 'telegram' as const, accountId: event.accountId, eventId: event.eventId, senderId: identity.senderId };
+    const sourceIdentity = queued ? identityHash(inboxIdentityKey, [queued.provider, queued.accountId, queued.senderId]) : queueIdentity;
     const subject = this.#subject(identity);
     return this.#transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [subject]);
-      await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [queueIdentity.readBigInt64BE().toString()]);
+      await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [sourceIdentity.readBigInt64BE().toString()]);
       const processing = await client.query(`
-        SELECT id FROM ingress_inbox WHERE id = $1 AND provider = 'telegram' AND account_id = $2
+        SELECT id FROM ingress_inbox WHERE id = $1 AND provider = $5 AND account_id = $2
           AND event_id = $3 AND identity_key = $4 AND sealed_event IS NOT NULL AND lease_until > statement_timestamp()
         FOR UPDATE
-      `, [excludeInboxId, event.accountId, event.eventId, queueIdentity]);
+      `, [excludeInboxId, source.accountId, source.eventId, sourceIdentity, source.provider]);
       if (processing.rowCount !== 1) return false;
 
       const consumed = await client.query(`
@@ -146,6 +191,11 @@ export class TelegramPrivacy {
       `, [subject, this.#confirmation(event, callbackData)]);
       if (consumed.rowCount !== 1) return false;
 
+      const linked = await client.query<{ own_sender_id: string }>(
+        'SELECT own_sender_id FROM channel_identities WHERE linked_subject_key = $1', [subject]);
+      for (const { own_sender_id: ownSender } of linked.rows) {
+        await eraseSyntheticAccount(client, this.#key, { accountId: identity.accountId, senderId: ownSender }, excludeInboxId);
+      }
       const keys = restoreKeys(this.#key, identity, queueIdentity);
       await purgeTelegramSubject(client, subject, keys, excludeInboxId);
       await client.query(`

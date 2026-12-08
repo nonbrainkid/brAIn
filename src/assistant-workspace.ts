@@ -633,8 +633,21 @@ export class AssistantWorkspace implements Workspace {
 
   private async googleQuery(google: GoogleWorkspace, query: Query): Promise<Entry[]> {
     if (query.query === 'agenda') {
-      const events = await googleCall(() => google.listEvents({ timeMin: query.start, timeMax: query.end, limit: 40 }));
-      return events.map((event) => eventEntry(google.binding, event));
+      // “What do I have today?” covers both Calendar and the open Google Tasks due in that range.
+      // Tasks are a supplement: a Tasks failure must not hide the Calendar answer.
+      const from = localDate(query.start, this.timezone);
+      const through = localDate(new Date(Date.parse(query.end) - 1).toISOString(), this.timezone);
+      const [events, groups] = await Promise.all([
+        googleCall(() => google.listEvents({ timeMin: query.start, timeMax: query.end, limit: 40 })),
+        typeof google.listTaskLists === 'function' && typeof google.listTasks === 'function'
+          ? listGoogleTaskGroups(google, { limit: maxTasksPerListForLookup }).catch((error: unknown) => {
+            if (error instanceof GoogleApiError) return [];
+            throw error;
+          }) : [],
+      ]);
+      const due = groups.flatMap(({ tasks }) => tasks.filter((task) => task.status === 'needsAction' && task.due
+        && task.due >= from && task.due <= through).map((task) => taskEntry(google.binding, task)));
+      return [...events.map((event) => eventEntry(google.binding, event)), ...due];
     }
     if (query.query === 'overdue') {
       const groups = await googleCall(() => listGoogleTaskGroups(google, { limit: maxTasksPerListForLookup }));

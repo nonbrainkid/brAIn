@@ -7,6 +7,8 @@ import { GoogleApiError, type GoogleEvent, type GoogleInvitedMeetingChange, type
   type GoogleMeetingInvitationTarget, type GoogleWorkspace } from './google-api.js';
 import type { MeetingCoordinationIdentity, MeetingCoordinationStore, MeetingGuestStatus, MeetingProposal } from './meeting-coordination-store.js';
 import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
+import type { RsvpStore } from './rsvp-tracking.js';
+import { allowsLocalSlot, hasSchedulingPreferences, type SchedulingPreferences } from './user-memory-rules.js';
 
 type Slot = { start: string; end: string };
 type Calendar = Pick<GoogleWorkspace, 'binding' | 'readPrimaryBusy' | 'createEvent' | 'findEventByOperation' | 'meetingInvitations'
@@ -20,6 +22,10 @@ type Options = {
   settings: () => Promise<{ timezone: string; language?: 'en' | 'ru' | 'kk' }>;
   guestLanguage?: () => Promise<'en' | 'ru' | 'kk' | undefined>;
   google: () => Promise<Calendar | undefined>;
+  /** Hard limits from the organizer's remembered preferences (day off, earliest or latest time). */
+  schedulingPreferences?: () => Promise<SchedulingPreferences | null | undefined>;
+  /** Starts tracking Google's answer to the invitation once Calendar has recorded it. */
+  rsvp?: Pick<RsvpStore, 'watch'>;
   botUsername?: string;
   now?: Date;
 };
@@ -39,6 +45,7 @@ const strings = {
     free: 'Free times on your primary Google Calendar', checkedWindow: 'Checked window',
     google: 'Connect your Google Calendar with /google to check availability.', unavailable: 'Google Calendar availability could not be verified. Try again or check /google.',
     noSlots: 'There are no available slots of that length in this window. Try a wider window or another date.',
+    memoryFiltered: 'I left out times that conflict with the preferences you asked me to remember (see /memory).',
     proposal: 'Proposed times from your primary Google Calendar', share: 'Share this with one participant', expires: 'Link expires',
     waiting: 'Waiting for a participant to choose a slot or pass.', picked: 'The participant chose', passed: 'The participant passed on these options.',
     missing: 'This proposal is unavailable. Open a current proposal from your chat.', cancelled: 'Proposal cancelled.', expired: 'Proposal expired.',
@@ -77,6 +84,7 @@ const strings = {
     free: 'Свободное время в основном Google Calendar', checkedWindow: 'Проверенный интервал',
     google: 'Подключи Google Calendar командой /google.', unavailable: 'Не удалось проверить доступность в Google Calendar. Попробуй ещё раз или проверь /google.',
     noSlots: 'В этом окне нет свободных интервалов такой длины. Укажи другое время или дату.',
+    memoryFiltered: 'Учёл твои предпочтения из памяти и убрал неподходящее время (см. /memory).',
     proposal: 'Варианты по основному Google Calendar', share: 'Поделись с одним участником', expires: 'Ссылка действует до',
     waiting: 'Жду, пока участник выберет время или откажется.', picked: 'Участник выбрал', passed: 'Участнику не подошёл ни один вариант.',
     missing: 'Это предложение недоступно. Открой актуальные варианты в чате.', cancelled: 'Предложение отменено.', expired: 'Срок предложения истёк.',
@@ -114,6 +122,7 @@ const strings = {
     free: 'Негізгі Google Calendar күнтізбесіндегі бос уақыт', checkedWindow: 'Тексерілген аралық',
     google: 'Google Calendar-ды /google арқылы қос.', unavailable: 'Google Calendar бос уақытты растамады. Қайталап көр немесе /google пәрменін тексер.',
     noSlots: 'Бұл аралықта осындай ұзақтықтағы бос уақыт жоқ. Басқа уақыт не күн таңда.',
+    memoryFiltered: 'Есте сақталған қалауларыңды ескеріп, сәйкес келмейтін уақытты алып тастадым (/memory).',
     proposal: 'Негізгі Google Calendar бойынша ұсыныстар', share: 'Бір қатысушымен бөліс', expires: 'Сілтеменің мерзімі',
     waiting: 'Қатысушы уақытты таңдайды немесе бас тартады.', picked: 'Қатысушы таңдады', passed: 'Қатысушыға ешбір нұсқа сәйкес келмеді.',
     missing: 'Бұл ұсыныс қолжетімсіз. Чаттан белсенді ұсынысты аш.', cancelled: 'Ұсыныс тоқтатылды.', expired: 'Ұсыныстың мерзімі аяқталды.',
@@ -262,11 +271,13 @@ function overlaps(start: number, end: number, busy: ReturnType<typeof intervals>
   return busy.some((item) => start < item.end && end > item.start);
 }
 
-function availableSlots(window: NonNullable<ReturnType<typeof parseWindow>>, busy: ReturnType<typeof intervals>, now: Date): Slot[] {
+function availableSlots(window: NonNullable<ReturnType<typeof parseWindow>>, busy: ReturnType<typeof intervals>, now: Date,
+  preferences?: SchedulingPreferences): Slot[] {
   const slots: Slot[] = [];
   let next = window.fromLocal;
   for (let offset = window.fromLocal; offset + window.duration <= window.toLocal && slots.length < 3; offset += 15 * minute) {
     if (offset < next) continue;
+    if (preferences && !allowsLocalSlot(preferences, offset, window.duration / minute)) continue;
     const localStart = new Date(offset).toISOString().slice(0, 16);
     const localEnd = new Date(offset + window.duration).toISOString().slice(0, 16);
     const start = unambiguousLocalMinute(window.clock, localStart);
@@ -284,7 +295,8 @@ export function meetingAvailability(args: string, kind: 'meet' | 'free', timezon
   return {
     title: window.title,
     checkedWindow: { start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString() },
-    slots: (busy: Slot[], checkedAt: Date) => availableSlots(window, intervals(busy), checkedAt),
+    slots: (busy: Slot[], checkedAt: Date, preferences?: SchedulingPreferences) => availableSlots(window, intervals(busy), checkedAt,
+      hasSchedulingPreferences(preferences) ? preferences : undefined),
   };
 }
 
@@ -413,6 +425,10 @@ async function inviteMeeting(proposal: MeetingProposal, approvalVersion: number 
   if (!invitation) return { text: copy.addressMissing };
   const details = `${invitation.email}\n${proposal.title}\n${formatSlot(slot, proposal.timezone)}`;
   const verified = { text: `${copy.inviteVerified} ${details}\n${booking.url || booking.id}` };
+  const track = () => options.rsvp?.watch(identity, { kind: 'single', meetingId: id, eventId: booking.id, binding: proposal.calendarBinding,
+    title: proposal.title, timezone: proposal.timezone, start: (currentSlot(proposal) ?? slot).start, end: (currentSlot(proposal) ?? slot).end,
+    emails: [invitation.email] }).catch(() => undefined);
+  if (attempt?.stage === 'verified') await track();
   if (attempt?.stage === 'verified') return proposal.meetingChange?.current ? organizerReply(proposal, copy) : verified;
   if (attempt?.stage !== 'dispatching' && (proposal.expiresAt <= now || Date.parse(slot.start) <= now.getTime())) return stale;
   const google = await options.google();
@@ -461,7 +477,9 @@ async function inviteMeeting(proposal: MeetingProposal, approvalVersion: number 
   catch (error) { if (error instanceof GoogleApiError) found = null; else throw error; }
   if (found?.id !== booking.id || !verifiedHold(found, proposal, slot)) return pending;
   await options.checkLease();
-  return await options.store.finishInvitation(identity, id, attempt.approvalVersion) ? verified : pending;
+  if (!await options.store.finishInvitation(identity, id, attempt.approvalVersion)) return pending;
+  await track();
+  return verified;
 }
 
 export function newMeetingSlot(value: string, proposal: { timezone: string }, slot: Slot, now: Date): Slot | null {
@@ -648,13 +666,20 @@ export async function meetingCoordinationCommand(event: ChannelEvent, options: O
   await options.checkLease();
   if (!await options.isActive()) return { text: agentMessages(language).inactive };
   const checkedAt = options.now ?? new Date();
-  const slots = window.slots(busy, checkedAt);
+  const unconstrained = window.slots(busy, checkedAt);
   if (command.kind === 'free') {
+    const slots = unconstrained;
     const range = `${copy.checkedWindow} · ${formatSlot(checkedWindow, timezone)}`;
     return { text: slots.length ? `${copy.free}\n${range}\n${formatOptions({ slots, timezone })}` : `${range}\n${copy.noSlots}` };
   }
-  if (!slots.length) return { text: copy.noSlots };
+  // Slots offered to a guest respect the organizer's remembered day off and working hours.
+  const preferences = await options.schedulingPreferences?.();
+  const slots = hasSchedulingPreferences(preferences) ? window.slots(busy, checkedAt, preferences) : unconstrained;
+  const filtered = slots.length !== unconstrained.length || slots.some((slot, index) => slot.start !== unconstrained[index]?.start);
+  if (!slots.length) return { text: filtered ? `${copy.noSlots}\n${copy.memoryFiltered}` : copy.noSlots };
   const expiresAt = new Date(Math.min(checkedAt.getTime() + 7 * dayMs, Date.parse(slots[0]!.start)));
   const proposal = await store.prepare(identity, event.eventId, { title: window.title, timezone, slots, expiresAt, calendarBinding: google.binding }, event.receivedAt);
-  return proposal ? organizerReply(proposal, copy, options.botUsername) : { text: copy.missing };
+  if (!proposal) return { text: copy.missing };
+  const reply = organizerReply(proposal, copy, options.botUsername);
+  return filtered ? { ...reply, text: `${reply.text}\n\n${copy.memoryFiltered}` } : reply;
 }

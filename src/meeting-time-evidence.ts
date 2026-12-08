@@ -13,9 +13,14 @@ export interface MeetingTimeEvidenceInput {
   earlierReceivedAt?: string;
   conversation?: readonly { role: 'user' | 'assistant'; text: string; receivedAt: string }[];
   forwardedText?: string;
+  /**
+   * A previewed multi-entry plan may take one entry's clock from the current answer and the
+   * others from the earlier request being clarified. The earlier quote must still match exactly.
+   */
+  allowDifferentCurrentClock?: boolean;
 }
 
-type Clock = { hour: number; minute: number };
+type Clock = { hour: number; minute: number; range?: true };
 type Candidate = { start: number; length: number } & (Clock | { relativeMinutes: number });
 
 const numbers = new Map<string, number>();
@@ -44,6 +49,12 @@ const QUALIFIER = '(?:a\\.?m\\.?|p\\.?m\\.?|in the morning|in the afternoon|in t
 const KAZAKH_CASE = '-?(?:да|де|та|те|ға|ге|қа|ке)';
 const EDGE = '[\\p{L}\\p{N}:_-]';
 const pattern = (body: string) => new RegExp(`(?<!${EDGE})${body}(?!${EDGE})`, 'giu');
+// A label colon after a clock ("08:00-10:00: Exam") ends the expression; a colon before digits is a seconds field.
+const labelPattern = (body: string) => new RegExp(`(?<!${EDGE})${body}(?![\\p{L}\\p{N}_-]|:\\p{N})`, 'giu');
+const RANGE_DASH = '\\s*[-‐‑–—]\\s*';
+const CLOCK_RANGE = `([0-2]?\\d):([0-5]\\d)${RANGE_DASH}(?:[0-2]?\\d):(?:[0-5]\\d)`;
+const edgeAfter = (source: string, index: number) => /[\p{L}\p{N}_-]/u.test(source[index] ?? '')
+  || (source[index] === ':' && /\p{N}/u.test(source[index + 1] ?? ''));
 const number = (value: string | undefined) => value === undefined ? undefined : numbers.get(value.toLowerCase().replaceAll('-', ' ').replace(/\s+/g, ' ').trim());
 const ENGLISH_MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
 const RUSSIAN_MONTH = '(?:январ|феврал|апрел|июн|июл|сентябр|октябр|ноябр|декабр)(?:ь|я|е|ю|ем|ём)|март(?:а|е|у|ом)?|ма(?:й|я|е|ю|ем)|август(?:а|е|у|ом)?';
@@ -109,7 +120,12 @@ function candidates(text: string, allowShort: boolean, allowRelative: boolean): 
     return h === undefined || m === undefined ? undefined : qualify(h, m, qualifier);
   };
 
-  collect(pattern(`([0-2]?\\d):([0-5]\\d)(?:${KAZAKH_CASE})?(?:\\s*(${QUALIFIER}))?`), match => clock(match[1], match[2], match[3]));
+  // An explicit HH:mm–HH:mm interval authorizes only its start clock. Its end is never a separate start.
+  collect(labelPattern(CLOCK_RANGE), match => {
+    const start = clock(match[1], match[2]);
+    return start && { ...start, range: true as const };
+  });
+  collect(labelPattern(`([0-2]?\\d):([0-5]\\d)(?:${KAZAKH_CASE})?(?:\\s*(${QUALIFIER}))?`), match => clock(match[1], match[2], match[3]));
   collect(pattern(`(?:at|в|к|сағат(?:та|қа)?)(?:\\s+|(?=\\d))(${HOUR})(?::([0-5]\\d)|\\s+(${MINUTE}))?(?:${KAZAKH_CASE})?(?:\\s*(${QUALIFIER}))?`), match => clock(match[1], match[2] ?? match[3], match[4]));
   collect(pattern(`(${HOUR})(?::([0-5]\\d)|\\s+(${MINUTE}))?\\s*(${QUALIFIER})`), match => clock(match[1], match[2] ?? match[3], match[4]));
   collect(pattern(`(${QUALIFIER})\\s+(?:(?:at|в|сағат)\\s+)?(${HOUR})(?::([0-5]\\d)|\\s+(${MINUTE}))?(?:${KAZAKH_CASE})?`), match => clock(match[2], match[3] ?? match[4], match[1]));
@@ -159,8 +175,12 @@ function sameTimeReference(text: string): boolean {
   return pattern('(?:at (?:that|the same) time|same (?:time|hour)|в то же время|на то же время|в тот же час|на тот же час|сол уақытта|сол сағатта|бұрынғы уақытта|дәл сол кезде)').test(text);
 }
 
+/** A short reply that points back at the request being clarified: «там написано», “see above”. */
+export const rereadReply = /^(?:(?:ну|так|да|но|ведь|блин|эм|ээ|well|but|it'?s|oh)[\s,]+)*(?:(?:там|тут|выше|в (?:сообщении|списке|тексте))(?: же| всё| все)? (?:написано|указано|есть|всё есть|все есть|сказано)|в сообщении|(?:я )?(?:же |уже )?(?:написал[аи]?|указал[аи]?)(?: (?:выше|там|время))?|см(?:отри)?\.? выше|читай выше|the times? (?:is|are) (?:in (?:my|the) message|above|there|listed)|(?:it|that)(?:'s| is) (?:written|listed|in the message|above|there)|(?:see|read|check|look) above|i (?:already )?(?:wrote|said|gave|listed) (?:it|them|the times?)(?: above)?|as (?:written|listed)(?: above)?|жоғарыда (?:жазылған|көрсетілген|бар)|хабарламада (?:бар|жазылған))[.!)\s]*$/iu;
+
 function linkedAnswer(text: string | undefined): boolean {
   if (!text || text.length > 160) return false;
+  if (rereadReply.test(text.trim())) return true;
   if (pattern('(?:add|create|schedule|book|organize|meeting|call|appointment)').test(text) || /(?:добав|созда|запланир|назнач|организ|встреч|звон|кездесу|қоңырау|жоспарла|тағайында)/iu.test(text)) return false;
   return sameTimeReference(text) || candidates(text, true, true).length > 0 || /(?:\d{4}-\d{2}-\d{2}|\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|yes|correct)\b|завтра|сегодня|послезавтра|понедельник|вторник|сред[ау]|четверг|пятниц[ау]|суббот[ау]|воскресенье|да[.!\s]*$|ертең|бүгін|дүйсенбі|сейсенбі|сәрсенбі|бейсенбі|жұма|сенбі|жексенбі|иә)/iu.test(text);
 }
@@ -230,7 +250,7 @@ export function hasSupportedMeetingTime(input: MeetingTimeEvidenceInput): boolea
   const clocks = candidates(evidence.quote, allowShort, evidence.source !== 'forwarded');
   const sourceClocks = candidates(source, allowShort, evidence.source !== 'forwarded');
   const dates = calendarSpans(source);
-  if (evidence.source === 'earlier' || evidence.source === 'user-history') {
+  if ((evidence.source === 'earlier' && !input.allowDifferentCurrentClock) || evidence.source === 'user-history') {
     const explicitCurrent = candidates(input.currentText ?? '', false, false);
     if (explicitCurrent.length && !explicitCurrent.some(candidate => 'hour' in candidate && candidate.hour === local.hour && candidate.minute === local.minute)) return false;
   }
@@ -249,7 +269,10 @@ export function hasSupportedMeetingTime(input: MeetingTimeEvidenceInput): boolea
         : !('hour' in candidate) || other.hour !== candidate.hour || other.minute !== candidate.minute)) continue;
       const suffix = new RegExp(`^${KAZAKH_CASE}(?!${EDGE})`, 'iu').exec(source.slice(end));
       const ownedSuffix = suffix && containing.some(other => other.start <= start && other.start + other.length >= end + suffix[0].length);
-      if (/[\p{L}\p{N}:_-]/u.test(source[start - 1] ?? '') || (/[\p{L}\p{N}:_-]/u.test(source[end] ?? '') && !ownedSuffix)) continue;
+      // A quoted range start ("08:00" of "08:00-10:00") ends where its source interval ends.
+      const interval = containing.find(other => 'range' in other && other.range && other.start === start && other.start + other.length >= end);
+      const boundary = interval ? interval.start + interval.length : end;
+      if (/[\p{L}\p{N}:_-]/u.test(source[start - 1] ?? '') || (edgeAfter(source, boundary) && !ownedSuffix)) continue;
       if (evidence.source !== 'forwarded' && isDataSpan(source, start, end)) continue;
       if ('relativeMinutes' in candidate) {
         const received = reference === undefined ? Number.NaN : Date.parse(reference);

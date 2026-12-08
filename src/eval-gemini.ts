@@ -30,7 +30,10 @@ const fixtureSchema = z.strictObject({
   questionAnyOf: z.array(z.string().trim().min(1).max(50)).min(1).max(8).optional(),
   exact: z.array(z.enum(['title', 'body'])).min(1).max(2).optional(),
   scenario: z.enum(['quoted-data', 'schedule']).optional(),
+  /** A pending clarification: the earlier request and the question the bot asked. `text` is the author's answer. */
+  earlier: z.strictObject({ text: z.string().trim().min(1).max(1000), question: z.string().trim().min(1).max(220) }).optional(),
 });
+const earlierReceivedAt = new Date(Date.parse(now) - 60_000).toISOString();
 export type EvalFixture = Omit<z.infer<typeof fixtureSchema>, 'expected'> & { expected: Plan };
 type ProposedEntry = Extract<Plan, { kind: 'create' }>['entry'];
 type ExactField = NonNullable<EvalFixture['exact']>[number];
@@ -298,6 +301,10 @@ export function planDifferences(actual: Plan, fixture: EvalFixture): string[] {
         ];
       });
     }
+    case 'memory-offer': return actual.kind === 'memory-offer' && actual.factKind === expected.factKind ? [] : ['memory-offer'];
+    case 'research': return actual.kind === 'research' && actual.mode === expected.mode ? [] : ['research'];
+    case 'emergency': return actual.kind === 'emergency' && actual.category === expected.category ? [] : ['emergency'];
+    case 'voice-call': return actual.kind === 'voice-call' && actual.mode === expected.mode ? [] : ['voice-call'];
   }
 }
 
@@ -363,6 +370,8 @@ async function evaluate(fixtures: EvalFixture[], offset: number, limit: number, 
       const exactMutation = (['update', 'edit', 'cancel', 'complete'] as const)
         .some((kind) => explicitMutationTitle(fixture.text, kind) !== null);
       const proposed = await planner.plan({ content, now, timezone,
+        ...(fixture.earlier ? { earlierTurn: { content: { kind: 'text', text: fixture.earlier.text }, question: fixture.earlier.question,
+          receivedAt: earlierReceivedAt } } : {}),
         ...(fixture.scenario === 'schedule' ? { compoundWrites: true, exactLookup: true, noteCapture: true,
           ...(!exactMutation ? { searchMemory: async () => [] } : {}) } : {}), reportUsage: async (usage) => {
         usageReports += 1;

@@ -14,6 +14,22 @@ export interface ChannelEvent {
   // Factual context for an explicit direct Telegram reply.
   forwardedMeetingText?: string;
   forwardedQuoteText?: string;
+  // A contact the sender shared with Telegram's request_contact button. userId is the contact's own Telegram ID.
+  sharedContact?: { phoneNumber: string; userId?: string };
+  // The message that carried a pressed inline button, so a reply can edit it in place.
+  callbackMessageId?: number;
+  // Set only by the worker when a WhatsApp Cloud API message runs as its canonical (linked or WhatsApp-only) account:
+  // provider/accountId/senderId are then the canonical Telegram-shaped owner and replies go back to WhatsApp.
+  // 'voice' is set only by the voice webhook (VOICE_LIVE_ENABLED) for an utterance of the owner's own phone call: the
+  // worker answers it through the same replyFor, but the reply is spoken (voiceSession) instead of sent to Telegram.
+  channel?: 'whatsapp' | 'voice';
+  voiceSession?: { id: string; seq: number };
+  // WhatsApp Cloud API sender: phone number (wa_id) and business-scoped user ID (BSUID); either can be absent.
+  whatsapp?: { phone?: string; userId?: string };
+  // A location the WhatsApp sender shared. Answered only for emergency help and never stored.
+  sharedLocation?: { latitude: number; longitude: number };
+  // A WhatsApp message type brAIn does not read (image, video, document, sticker, contact card).
+  unsupportedMessage?: true;
   noteWorkPromptMessageId?: number;
   groupGuestCountPromptMessageId?: number;
   input:

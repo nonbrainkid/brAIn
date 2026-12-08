@@ -9,6 +9,7 @@ const identitySchema = z.object({ accountId: z.string().min(1).max(128), senderI
 const tokenPattern = /^[A-Za-z0-9_-]{32}$/u;
 const slotIndex = z.int().min(0).max(2);
 const slotSchema = z.object({ start: timestamp, end: timestamp }).refine(({ start, end }) => Date.parse(start) < Date.parse(end));
+const emailSchema = z.email().max(254);
 const createSchema = z.object({
   title: z.string().trim().min(1).max(180),
   timezone: z.string().min(1).max(100).refine((timezone) => {
@@ -18,15 +19,16 @@ const createSchema = z.object({
   calendarBinding: z.string().min(1).max(128),
   slots: z.array(slotSchema).min(1).max(3)
     .refine((slots) => new Set(slots.map(({ start }) => Date.parse(start))).size === slots.length),
-  size: z.int().min(2).max(5),
+  size: z.int().min(1).max(5),
+  /** Google addresses the organizer gave and FreeBusy confirmed: invited with the guests, never given a link. */
+  colleagues: z.array(emailSchema).max(5).optional(),
 });
-const pollSchema = createSchema.extend({ tokens: z.array(z.string().regex(tokenPattern)).min(2).max(5) })
+const pollSchema = createSchema.extend({ tokens: z.array(z.string().regex(tokenPattern)).min(1).max(5) })
   .refine(({ tokens, size }) => tokens.length === size && new Set(tokens).size === size);
 const voteSchema = z.array(slotIndex).max(3).refine((indices) => new Set(indices).size === indices.length);
 const bookingSchema = z.object({ id: z.string().min(1).max(1024), url: z.url({ protocol: /^https$/u }).max(2048).optional() });
 const dateId = z.uuid();
 const versionSchema = z.int().positive().max(2_147_483_647);
-const emailSchema = z.email().max(254);
 const inviteConsentSchema = z.object({ email: emailSchema.nullable(), changedAt: timestamp });
 const invitationEtag = z.string().min(1).max(1024).regex(/^[\x21-\x7e]+$/u)
   .refine((value) => value !== '*' && !value.includes(','));
@@ -602,10 +604,15 @@ export class GroupMeetingStore {
   }
 
   #invitationSnapshot(row: InvitationRow): GroupInvitationSnapshot {
-    const recipients = row.consents.flatMap(({ subject, seat, value }) => {
+    const consented = row.consents.flatMap(({ subject, seat, value }) => {
       const email = this.#readConsent(row.id, subject, seat, Buffer.from(value, 'hex'))?.email;
       return email ? [email] : [];
     });
+    const seen = new Set(consented.map(calendarInviteAddressKey));
+    const recipients = [...consented, ...(this.#readPoll(row).colleagues ?? []).filter((email) => {
+      const key = calendarInviteAddressKey(email);
+      return !seen.has(key) && seen.add(key);
+    })].slice(0, 5);
     const invitation = this.#readInvitation(row);
     if (!invitation) return { proposal: this.#ownerView(row), recipients };
     const { id, etag, approvalVersion, stage, recipients: approved } = invitation;

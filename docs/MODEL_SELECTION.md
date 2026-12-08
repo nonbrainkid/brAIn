@@ -14,6 +14,18 @@ An earlier Telegram acceptance captured 10,542 input tokens and 396 output token
 
 The repository has offline parity tests and live runners for the DeepSeek and Qwen text adapters. The notes, audio and Workspace comparison for those providers remains open. An earlier fixture folder named `gemini38` used `gemini-3.8-flash-lite-tts` to generate audio. Its filename provides no score for the `gemini-3.8-flash` planner. Grok 4.7 has no brAIn run or configured benchmark adapter.
 
+### Lite against non-lite Flash, 8 December 2026
+
+A small live check used the telegram text suite, including five new transcript cases (`en-29`, `en-30`, `ru-27` to `ru-29`): “8 am to 10 am” answering a pending time question, a pasted timetable under “Add it to my schedule”, «что у меня седня», «какие таски на седня» and «там написано». Each model got the same windows (offsets 0 and 89) with a 4-second delay.
+
+| Model | Correct / valid responses | Provider errors | Mean input / output tokens per call | Planner p50 | Cost per 1,000 calls at these tokens |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Gemini 3.5 Flash-Lite | 21 / 22 (95%) | 5 × HTTP 503 in 27 calls | 2,227 / 88 | 3.7–5.9 s | $0.89 |
+| Gemini 3.5 Flash | 6 / 7 (86%) | HTTP 429 quota after 9 calls | 2,223 / 562 (thinking) | 2.7 s | price not listed on Google’s page |
+| Gemini 3.8 Flash | no valid response | 6 × 503, then 429, in 8 calls | — | — | about $3.80 if it used 3.5 Flash’s token mix |
+
+Flash-Lite answered all four measured transcript cases. The pasted-timetable case returned 503 on both lite models and has no model score, because brAIn now parses that message without the model. The non-lite models showed no accuracy gain on this sample and hit free-tier quota first, so the default stays `gemini-3.5-flash-lite` with `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite`. Re-run the full corpus on a paid tier before switching to a Flash model through `GEMINI_MODEL`.
+
 ## Current published prices
 
 Prices checked 18 November 2026 in USD per million tokens at standard uncached text rates. The rates below are published prices for the indicated model, tier and region.

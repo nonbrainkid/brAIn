@@ -215,12 +215,27 @@ test('leaves writes, mixed requests, ambiguous dates, and untrusted messages to 
   assert.equal(await googleTaskListCommand(textEvent('покажи задачи', { chatId: 'group' }), workspace), null);
 });
 
-test('prompts unlinked users only when they specifically request Google Tasks', async () => {
-  assert.equal(await googleTaskListCommand(textEvent('какие таски есть?')), null);
+test('a task list request without Google says so plainly and offers the connection button', async () => {
+  // Transcript: «какие таски на седня» and «гугл таски чо есть» were answered with “В Notion нет подходящих записей”.
   for (const query of ['/tasks', '/tasks@sample_bot', '/tasks\n', 'покажи задачи из Google Tasks', 'show my tasks in Google Tasks',
-    'Google Tasks-та қандай тапсырмаларым бар?']) {
-    assert.match((await googleTaskListCommand(textEvent(query)))?.text ?? '', /\/google/u, query);
+    'Google Tasks-та қандай тапсырмаларым бар?', 'какие таски есть?', 'какие таски на седня', 'гугл таски чо есть',
+    'Гугл таски', 'google tasks', 'what is on my task list?']) {
+    const reply = await googleTaskListCommand(textEvent(query));
+    assert.match(reply?.text ?? '', /\/google/u, query);
+    assert.doesNotMatch(reply?.text ?? '', /Notion/u, query);
+    assert.deepEqual(reply?.buttons?.map(({ data }) => data), ['g:connect'], query);
   }
+  assert.equal((await googleTaskListCommand(textEvent('какие таски есть?', { provider: 'whatsapp' })))?.buttons, undefined);
+});
+
+test('everyday spelling reaches the same Google Tasks reads', async () => {
+  const workspace = scopedWorkspace(async () => [{ ...task, due: '2026-11-19', etag: '"today"' }]);
+  for (const query of ['какие таски на седня', 'какие таски на сёдня?', 'гугл таски чо есть', 'таски чё есть', 'Google tasks, what do I have?']) {
+    const reply = await googleTaskListCommand(textEvent(query), workspace);
+    assert.match(reply?.text ?? '', /Draft the pitch/u, query);
+  }
+  // Slang does not turn a combined command into a read.
+  assert.equal(await googleTaskListCommand(textEvent('гугл таски чо есть и перенеси питч'), workspace), null);
 });
 
 test('keeps task replies bounded and handles provider failure without falling back to Calendar', async () => {

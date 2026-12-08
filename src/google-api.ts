@@ -4,6 +4,14 @@ import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js'
 import { simpleSeriesRule, splitSeriesRule } from './google-series-rule.js';
 
 const calendar = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+const gmailSendUrl = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
+const gmailThreadUrl = 'https://gmail.googleapis.com/gmail/v1/users/me/threads';
+const userInfoUrl = 'https://openidconnect.googleapis.com/v1/userinfo';
+const gmailSendScope = 'https://www.googleapis.com/auth/gmail.send';
+const gmailEmailScope = 'https://www.googleapis.com/auth/userinfo.email';
+const gmailReadScope = 'https://www.googleapis.com/auth/gmail.readonly';
+const freeBusyUrl = 'https://www.googleapis.com/calendar/v3/freeBusy';
+const freeBusyScope = 'https://www.googleapis.com/auth/calendar.freebusy';
 const tasks = 'https://tasks.googleapis.com/tasks/v1';
 const drive = 'https://www.googleapis.com/drive/v3/files';
 const driveUpload = 'https://www.googleapis.com/upload/drive/v3/files';
@@ -70,6 +78,30 @@ const rawInvitationEvent = rawEvent.extend({
   anyoneCanAddSelf: z.boolean().optional(), privateCopy: z.boolean().optional(), gadget: z.unknown().optional(),
   eventLabelId: z.string().optional(), focusTimeProperties: z.unknown().optional(),
   outOfOfficeProperties: z.unknown().optional(), workingLocationProperties: z.unknown().optional(),
+});
+const rawGmailSent = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), threadId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u) });
+const rawUserInfo = z.object({ email: z.email().max(254), email_verified: z.boolean().optional() });
+type RawGmailPart = { mimeType?: string; body?: { data?: string }; parts?: RawGmailPart[]; headers?: Array<{ name: string; value: string }> };
+const rawGmailPart: z.ZodType<RawGmailPart> = z.lazy(() => z.object({
+  mimeType: z.string().optional(), body: z.object({ data: z.string().optional() }).optional(),
+  parts: z.array(rawGmailPart).optional(), headers: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
+}));
+const rawGmailThread = z.object({ messages: z.array(z.object({
+  id: z.string(), labelIds: z.array(z.string()).optional(), internalDate: z.string().optional(), payload: rawGmailPart.optional(),
+})).max(100).optional() });
+const rawFreeBusy = z.object({
+  calendars: z.record(z.string(), z.object({
+    busy: z.array(z.object({ start: timestamp, end: timestamp })).max(500).optional(),
+    errors: z.array(z.object({ domain: z.string().optional(), reason: z.string().max(100).optional() })).max(10).optional(),
+  })),
+});
+const rawRsvpEvent = z.object({
+  id: z.string(), status: z.string().optional(), start: eventEndpoint.optional(), end: eventEndpoint.optional(),
+  attendees: z.array(z.object({
+    email: invitationEmail, self: z.boolean().optional(), organizer: z.boolean().optional(), resource: z.boolean().optional(),
+    displayName: z.string().max(100).optional(),
+    responseStatus: z.enum(['needsAction', 'declined', 'tentative', 'accepted']).optional(),
+  })).max(100).optional(),
 });
 const rawOccurrenceCancellationEvent = rawEvent.extend({
   attendees: z.array(invitationAttendee.pick({ self: true, resource: true, asyncOperation: true, additionalGuests: true })).optional(),
@@ -288,6 +320,14 @@ interface GoogleEventProofOptions { requirePrivateUninvited?: true; requireRemin
 export interface GoogleTaskInput { title: string; notes?: string | null; due?: string | null }
 export interface GoogleNoteInput { title: string; body: string }
 export interface GoogleBusyInterval { start: string; end: string }
+/** One person's answer to FreeBusy. An error (notFound, no sharing, other domain) means "unknown", never "free". */
+export type GoogleFreeBusyEntry = { kind: 'busy'; busy: GoogleBusyInterval[] } | { kind: 'unknown'; reason: string };
+export type GoogleRsvpStatus = 'accepted' | 'declined' | 'tentative' | 'needsAction';
+export type GoogleEventRsvp =
+  | { state: 'gone' | 'cancelled' }
+  | { state: 'active'; start: string; end: string; attendees: Array<{ email: string; status: GoogleRsvpStatus; name?: string }> };
+export interface GmailSendReceipt { id: string; threadId: string }
+export interface GmailThreadMessage { id: string; from: string; subject: string; messageId: string; text: string; receivedAt: string }
 export interface GoogleBusyExclusion { id: string; etag: string }
 type GoogleBusyExclusions = GoogleBusyExclusion | readonly GoogleBusyExclusion[];
 
@@ -324,6 +364,18 @@ export interface GoogleWorkspace {
   readonly binding: string;
   listEvents(options: EventListing): Promise<GoogleEvent[]>;
   readPrimaryBusy?(timeMin: string, timeMax: string, excluded?: GoogleBusyExclusions): Promise<GoogleBusyInterval[]>;
+  /** Whether this connection was granted the given optional scope (incremental authorization). */
+  hasScope?(scope: string): Promise<boolean>;
+  /** users.messages.send. Needs gmail.send; throws GoogleApiError(403, 'scope') without it. `raw` is the base64url message. */
+  sendGmail?(raw: string, threadId?: string): Promise<GmailSendReceipt>;
+  /** The person's own Google address (userinfo, scope userinfo.email) or null when that scope was not granted. */
+  readAccountEmail?(): Promise<string | null>;
+  /** Latest messages of one thread that the person did not send. Needs gmail.readonly (restricted). */
+  readGmailThread?(threadId: string): Promise<GmailThreadMessage[]>;
+  /** freebusy.query for up to five other people. Keys are the lower-cased requested addresses. */
+  queryFreeBusy?(emails: readonly string[], timeMin: string, timeMax: string): Promise<Map<string, GoogleFreeBusyEntry>>;
+  /** events.get reduced to what answer tracking needs: attendee response statuses and the event window. */
+  readEventRsvp?(id: string): Promise<GoogleEventRsvp>;
   createEvent(input: GoogleEventInput, operationId?: string): Promise<GoogleEvent>;
   getEvent(id: string): Promise<GoogleEvent | null>;
   findEventByOperation(operationId: string, options?: GoogleEventProofOptions): Promise<GoogleEvent | null>;
@@ -372,7 +424,7 @@ export async function listGoogleTaskGroups(workspace: Pick<GoogleWorkspace, 'lis
 
 export class GoogleApiError extends Error {
   constructor(readonly status: number,
-    readonly reason: 'provider' | 'invalid' | 'unlinked' | 'stale' | 'read-only' | 'uncertain' | 'busy' = 'provider') {
+    readonly reason: 'provider' | 'invalid' | 'unlinked' | 'stale' | 'read-only' | 'uncertain' | 'busy' | 'scope' = 'provider') {
     super(`Google workspace ${reason}`);
     this.name = 'GoogleApiError';
   }
@@ -384,6 +436,8 @@ interface GoogleApiOptions {
   journal?: GoogleWriteJournal;
   request?: typeof fetch;
   beforeDispatch?(): Promise<void>;
+  /** Scopes recorded for the connection; absent means the caller cannot tell and optional scopes count as missing. */
+  scopes?(): Promise<readonly string[]>;
 }
 
 export interface GoogleWriteJournal {
@@ -761,6 +815,86 @@ export class GoogleApi implements GoogleWorkspace {
       pageTokens.add(pageToken);
     }
     throw new GoogleApiError(502, 'uncertain');
+  }
+
+  async hasScope(scope: string): Promise<boolean> {
+    return (await this.options.scopes?.())?.includes(scope) ?? false;
+  }
+
+  async sendGmail(raw: string, threadId?: string): Promise<GmailSendReceipt> {
+    validated(z.string().min(20).max(1_000_000).regex(/^[A-Za-z0-9_-]+$/u), raw);
+    if (threadId !== undefined) validated(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), threadId);
+    if (!await this.hasScope(gmailSendScope)) throw new GoogleApiError(403, 'scope');
+    return this.#json(gmailSendUrl, rawGmailSent, this.#write('POST', { raw, ...(threadId ? { threadId } : {}) }));
+  }
+
+  async readAccountEmail(): Promise<string | null> {
+    if (!await this.hasScope(gmailEmailScope)) return null;
+    try {
+      return (await this.#json(userInfoUrl, rawUserInfo)).email.toLowerCase();
+    } catch (error) {
+      if (error instanceof GoogleApiError) return null;
+      throw error;
+    }
+  }
+
+  async readGmailThread(threadId: string): Promise<GmailThreadMessage[]> {
+    validated(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), threadId);
+    if (!await this.hasScope(gmailReadScope)) throw new GoogleApiError(403, 'scope');
+    const thread = await this.#json(withQuery(`${gmailThreadUrl}/${encodeURIComponent(threadId)}`, { format: 'full' }), rawGmailThread);
+    const decode = (data: string) => Buffer.from(data, 'base64url').toString('utf8');
+    const plain = (part: RawGmailPart | undefined): string => {
+      if (!part) return '';
+      if (part.mimeType === 'text/plain' && part.body?.data) return decode(part.body.data);
+      for (const child of part.parts ?? []) {
+        const found = plain(child);
+        if (found) return found;
+      }
+      return '';
+    };
+    return (thread.messages ?? []).filter((message) => !message.labelIds?.includes('SENT')).slice(-5).map((message) => {
+      const header = (name: string) => message.payload?.headers?.find((entry) => entry.name.toLowerCase() === name)?.value ?? '';
+      const received = Number(message.internalDate);
+      return { id: message.id, from: header('from').slice(0, 320), subject: header('subject').slice(0, 300),
+        messageId: header('message-id').slice(0, 300), text: plain(message.payload).slice(0, 20_000),
+        receivedAt: new Date(Number.isFinite(received) ? received : 0).toISOString() };
+    });
+  }
+
+  async queryFreeBusy(emails: readonly string[], timeMin: string, timeMax: string): Promise<Map<string, GoogleFreeBusyEntry>> {
+    const from = Date.parse(validated(timestamp, timeMin));
+    const until = Date.parse(validated(timestamp, timeMax));
+    if (!Number.isFinite(from) || !Number.isFinite(until) || from >= until || until - from > 14 * 86_400_000) invalid();
+    const addresses = [...new Set(emails.map((email) => validated(invitationEmail, email).toLowerCase()))];
+    if (!addresses.length || addresses.length > 5) invalid();
+    if (!await this.hasScope(freeBusyScope)) throw new GoogleApiError(403, 'scope');
+    const answer = await this.#json(freeBusyUrl, rawFreeBusy, this.#write('POST', {
+      timeMin: new Date(from).toISOString(), timeMax: new Date(until).toISOString(), timeZone: 'UTC',
+      items: addresses.map((id) => ({ id })), groupExpansionMax: 1, calendarExpansionMax: 5,
+    }));
+    const byAddress = new Map(Object.entries(answer.calendars).map(([id, value]) => [id.toLowerCase(), value]));
+    return new Map(addresses.map((address): [string, GoogleFreeBusyEntry] => {
+      const entry = byAddress.get(address);
+      if (!entry) return [address, { kind: 'unknown', reason: 'missing' }];
+      if (entry.errors?.length) return [address, { kind: 'unknown', reason: entry.errors[0]?.reason ?? 'error' }];
+      const busy = (entry.busy ?? []).filter(({ start, end }) => Date.parse(start) < Date.parse(end))
+        .map(({ start, end }) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() }));
+      return [address, { kind: 'busy', busy }];
+    }));
+  }
+
+  async readEventRsvp(id: string): Promise<GoogleEventRsvp> {
+    const event = await this.#readCalendarEvent(id, rawRsvpEvent);
+    if (!event) return { state: 'gone' };
+    if (event.status === 'cancelled') return { state: 'cancelled' };
+    const start = event.start?.dateTime;
+    const end = event.end?.dateTime;
+    if (!start || !end) return { state: 'gone' };
+    // Attendee data is Google's text about other people: keep only what a status line needs.
+    const attendees = (event.attendees ?? []).filter((person) => !person.self && !person.organizer && !person.resource)
+      .map((person) => ({ email: person.email.toLowerCase(), status: person.responseStatus ?? 'needsAction' as const,
+        ...(person.displayName ? { name: person.displayName } : {}) }));
+    return { state: 'active', start, end, attendees };
   }
 
   async createEvent(input: GoogleEventInput, operationId?: string): Promise<GoogleEvent> {

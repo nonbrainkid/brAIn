@@ -115,6 +115,7 @@ export class PilotEnrollmentStore {
         JOIN subscription_access access ON access.subject_key = invite.target_subject_key
           AND access.provider = 'telegram' AND access.account_id = invite.account_id
         WHERE invite.account_id = $1 AND invite.target_subject_key = $2 AND access.active
+          AND (access.expires_at IS NULL OR access.expires_at > statement_timestamp())
           AND invite.redeemed_at > statement_timestamp() - ${retention}
           AND date_trunc('second', invite.redeemed_at) <= $3::timestamptz
           AND $3 <= statement_timestamp()

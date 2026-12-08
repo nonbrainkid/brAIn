@@ -5,7 +5,7 @@ import type { Conversations } from './conversation-memory.js';
 import { taskEntry } from './assistant-workspace.js';
 import type { TaskListContext } from './google-task-context.js';
 import { GoogleApiError, listGoogleTaskGroups, maxTasksPerListForLookup, type GoogleWorkspace } from './google-api.js';
-import { GoogleOAuthError, type GoogleConnectionIdentity, type GoogleOnboarding } from './google-oauth.js';
+import { GOOGLE_GMAIL_READONLY_SCOPE, GOOGLE_GMAIL_SEND_SCOPES, GoogleOAuthError, type GoogleConnectionIdentity, type GoogleOnboarding } from './google-oauth.js';
 import { taskGroupDay } from './recent-task-group.js';
 import { expandedTaskMatches, isSafeUnquotedTaskReference, matchingTaskContexts, TaskQueryUnavailableError,
   taskPurposeReference, type ExpandTaskQuery } from './task-reference.js';
@@ -17,6 +17,8 @@ interface GoogleConnectionCommandOptions {
   onboarding?: Pick<GoogleOnboarding, 'begin' | 'confirm' | 'disconnect'>;
   isActive(identity: GoogleConnectionIdentity): boolean | Promise<boolean>;
   checkLease(): Promise<void>;
+  /** Feature flags for the optional Gmail permissions. Both off (or absent): /google-gmail is not a command. */
+  gmail?: { sendEnabled: boolean; readRepliesEnabled: boolean };
 }
 
 // Full-message matches keep combined requests and write commands in the planning path.
@@ -28,6 +30,8 @@ const plainTaskRequests = {
     exact(`(?:покажи(?:те)?|перечисли|выведи) (?:(?:мне|мои|мне мои) )?${russianTasks}(?:,? пожалуйста)?`),
     exact(`какие (?:у меня )?(?:есть )?${russianTasks}(?: у меня)?(?: есть)?`),
     exact(`(?:а )?(?:мои )?${russianTasks}`),
+    exact(`(?:а )?(?:мои )?${russianTasks},? (?:что|какие)(?: у меня)?(?: (?:есть|там|висят|остались))?`),
+    exact(`(?:а )?что (?:у меня )?(?:есть |там )?(?:по|в|из) (?:задачам|таскам|задачах|тасках)`),
     /^список (?:моих |открытых )?(?:задач|тасков)$/u,
     /^(?:это (?:расписание|календарь)[,.;—-] )?я (?:про|спрашиваю про|имел[аи]? в виду) (?:задачи|таски)$/u,
   ],
@@ -35,6 +39,8 @@ const plainTaskRequests = {
     exact(`(?:please )?(?:show(?: me)?|list|display) (?:my |the )?${englishTasks}(?: please)?`),
     exact(`what ${englishTasks} (?:do i have|are open)`),
     exact(`(?:(?:what (?:are|about)|i (?:mean|meant)) )?(?:my |the )?${englishTasks}`),
+    exact(`what(?:'s| is) (?:in|on) (?:my |the )?(?:task list|${englishTasks})`),
+    exact(`(?:my |the )?${englishTasks},? what do i have`),
     /^task list$/u,
   ],
   kk: [
@@ -50,7 +56,8 @@ const russianSearch = '(?:найди(?:те)?|найти|поищи|покажи
 const russianTask = '(?:задач[ау]|задачку|таску?|задани[ея])';
 const taskListCopy = {
   ru: {
-    connect: 'Подключи Google через /google, чтобы открыть список задач.',
+    connect: 'Google Tasks пока не подключён, поэтому я не вижу ваши задачи. Подключите Google кнопкой ниже или командой /google — и спросите ещё раз.',
+    connectButton: 'Подключить Google',
     empty: 'В Google Tasks нет открытых задач.',
     heading: 'Google Tasks · открытые задачи',
     searchHeading: 'Google Tasks · найденные задачи',
@@ -62,7 +69,8 @@ const taskListCopy = {
     unavailable: 'Google Tasks пока недоступен. Проверь подключение через /google и попробуй снова.',
   },
   en: {
-    connect: 'Connect Google with /google to see your tasks.',
+    connect: 'Google Tasks isn’t connected yet, so I can’t see your tasks. Connect Google with the button below or /google, then ask again.',
+    connectButton: 'Connect Google',
     empty: 'There are no open tasks in Google Tasks.',
     heading: 'Google Tasks · open tasks',
     searchHeading: 'Google Tasks · matching tasks',
@@ -74,7 +82,8 @@ const taskListCopy = {
     unavailable: 'Google Tasks is unavailable. Check the connection with /google and try again.',
   },
   kk: {
-    connect: 'Тапсырмалар тізімін көру үшін /google арқылы Google-ды қос.',
+    connect: 'Google Tasks әлі қосылмаған, сондықтан тапсырмаларыңыз көрінбейді. Google-ды төмендегі түймемен немесе /google арқылы қосып, қайта сұраңыз.',
+    connectButton: 'Google-ды қосу',
     empty: 'Google Tasks ішінде ашық тапсырма жоқ.',
     heading: 'Google Tasks · ашық тапсырмалар',
     searchHeading: 'Google Tasks · табылған тапсырмалар',
@@ -123,12 +132,22 @@ const otherView = /^(?:calendar|schedule|meetings?|events?|notes?|расписа
 type TaskListRequest = { language: TaskReplyLanguage; explicitGoogle: boolean; query?: string; list?: string; period?: string;
   refinement?: 'visible' | 'topic'; includeCompleted?: true };
 
+// Everyday spelling: «седня», «чо есть», «завтро». Only whole words change, so titles and names stay intact.
+const casualWords: Array<[RegExp, string]> = [
+  [/(?<!\p{L})(?:седня|сёдня|сення|седни|сёдни|сегодн)(?!\p{L})/gu, 'сегодня'],
+  [/(?<!\p{L})(?:завтро|завтря)(?!\p{L})/gu, 'завтра'],
+  [/(?<!\p{L})(?:чо|чё|че|шо|що)(?!\p{L})/gu, 'что'],
+  [/(?<!\p{L})(?:тасочки|таскы)(?!\p{L})/gu, 'таски'],
+];
+const googleLead = /^(?:google|гугл)[ -](?=tasks?(?!\p{L})|таск|задач)/u;
+
 function taskListRequest(text: string): TaskListRequest | null {
   const trimmed = text.trim();
   if (/^\/tasks(?:@[\w_]+)?$/u.test(trimmed)) return { language: 'ru', explicitGoogle: true };
   if (trimmed.length > 200 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(trimmed)) return null;
-  const normalized = trimmed.normalize('NFKC').replace(/\s+/gu, ' ').replace(/[?!.,]+$/u, '').toLowerCase();
-  const request = normalized.replace(sourcePrefix, '').replace(sourceSuffix, '');
+  const normalized = casualWords.reduce((value, [pattern, word]) => value.replace(pattern, word),
+    trimmed.normalize('NFKC').replace(/\s+/gu, ' ').replace(/[?!.,]+$/u, '').toLowerCase());
+  const request = normalized.replace(sourcePrefix, '').replace(googleLead, '').replace(sourceSuffix, '');
   const explicitGoogle = request !== normalized;
   const topic = topicQuestion.exec(request)?.[1];
   if (topic && isSafeUnquotedTaskReference(topic, 'search')) return { language: 'ru', explicitGoogle, query: topic };
@@ -206,7 +225,8 @@ export async function googleTaskListCommand(event: ChannelEvent, workspace?: Goo
   const due = request.period ? taskDueWindow(request.period, event.receivedAt, await timezone()) : null;
   if (request.period && !due) return null;
   const copy = taskListCopy[request.language];
-  if (!workspace) return request.explicitGoogle ? { text: copy.connect } : null;
+  // Tasks live in Google Tasks. Without it, say so plainly and offer the connection instead of searching another store.
+  if (!workspace) return { text: copy.connect, ...(event.provider === 'telegram' ? { buttons: [{ text: copy.connectButton, data: 'g:connect' }] } : {}) };
   try {
     const thorough = { limit: maxTasksPerListForLookup, requireComplete: true };
     const groups = await listGoogleTaskGroups(workspace, request.query || request.list || due ? thorough : { limit: 21 });
@@ -275,8 +295,15 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
   const reconnect = /^\/google-reconnect(?:@[\w_]+)?$/u.test(text);
   const disconnect = /^\/google-disconnect(?:@[\w_]+)?$/u.test(text);
   const callback = event.input.kind === 'decision' && /^gc:/u.test(event.input.data) ? event.input.data.slice(3) : undefined;
-  if (!command && !reconnect && !disconnect && callback === undefined) return null;
-  if (event.provenance !== 'direct' || event.chatId !== event.senderId || (callback !== undefined && event.provider !== 'telegram')) {
+  const gmailCommand = /^\/google-gmail(-read)?(?:@[\w_]+)?$/u.exec(text);
+  const gmailRead = gmailCommand?.[1] !== undefined;
+  const gmailAllowed = gmailRead ? options.gmail?.readRepliesEnabled === true : options.gmail?.sendEnabled === true;
+  if (gmailCommand && !gmailAllowed) return null;
+  // The “Connect Google” button under a reply starts the same flow as /google.
+  const connectButton = event.input.kind === 'decision' && event.input.data === 'g:connect';
+  if (!command && !reconnect && !disconnect && callback === undefined && !gmailCommand && !connectButton) return null;
+  if (event.provenance !== 'direct' || event.chatId !== event.senderId
+    || ((callback !== undefined || connectButton) && event.provider !== 'telegram')) {
     return { text: 'Подключение Google доступно в личном чате с ботом.' };
   }
   if (!options.onboarding) return { text: 'Подключение Google пока недоступно. Администратору нужно настроить Google OAuth.' };
@@ -299,7 +326,9 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
       return { text: 'Этот код уже использован или истёк. Отправь /google, чтобы проверить подключение или получить ссылку.' };
     }
   }
-  const result = await options.onboarding.begin(identity, reconnect);
+  // Incremental authorization: the Gmail permission is asked for only here, never in the default connection.
+  const extras = !gmailCommand ? [] : gmailRead ? [GOOGLE_GMAIL_READONLY_SCOPE] : [...GOOGLE_GMAIL_SEND_SCOPES];
+  const result = await options.onboarding.begin(identity, reconnect || gmailCommand !== null, extras);
   switch (result.kind) {
     case 'connected':
       return { text: 'Google подключён в этом чате. Чтобы сменить аккаунт или заново выдать доступ, отправь /google-reconnect.' };
@@ -308,6 +337,13 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
     case 'authorize': {
       const redirect = new URL(result.url).searchParams.get('redirect_uri');
       const local = redirect && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(redirect).hostname);
+      if (gmailCommand) return { text: [
+        gmailRead
+          ? 'Чтобы читать ответы исполнителей в Gmail, нужно ограниченное разрешение Google «просмотр почты» (оно требует отдельной проверки приложения). brAIn будет читать только ветку письма, которое ты сам отправил через него, и только по твоей команде.'
+          : 'Чтобы отправлять письма исполнителям из твоего Gmail, нужны два разрешения: «отправлять письма от твоего имени» (читать почту brAIn не сможет) и «видеть твой адрес почты» (чтобы ответы приходили тебе). Каждое письмо уйдёт только после твоего нажатия «Отправить».',
+        'Открой ссылку, выбери тот же аккаунт Google, отметь разрешение и подтверди подключение в этом чате. Остальные разрешения останутся прежними.',
+        result.url,
+      ].join('\n\n') };
       return { text: [
         ...(result.replacing ? ['Новое подключение Google заменит сохранённый доступ после подтверждения.'] : []),
         'brAIn сможет читать задачи и основной календарь, менять твои задачи и поддерживаемые личные события, создавать и менять свои копии заметок в Google Docs.',

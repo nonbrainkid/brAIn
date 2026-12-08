@@ -1,14 +1,27 @@
-import { databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces } from './config.js';
+import { isChannelAccountSender } from './channel-accounts.js';
+import { databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces, voiceAgentSettings,
+  whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { defaultGeminiModel } from './gemini.js';
 import { Inbox } from './inbox.js';
 import { configuredGoogleOnboarding, type GoogleConnectionIdentity } from './google-oauth.js';
 import { googleConfirmationReply } from './google-commands.js';
 import { configuredNotionOnboarding } from './notion-oauth.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
+import { emergencyHelpEnabled, EmergencyState, EmergencyUpdates } from './emergency.js';
+import { configuredStarsUpdates } from './stars-config.js';
 import { SubscriptionAccess } from './subscriptions.js';
 import { notionConfirmationReply } from './telegram-notion-commands.js';
 import { TelegramBot, telegramBotId } from './telegram.js';
+import { privacySubject } from './telegram-privacy.js';
+import { TelegramProfiles } from './telegram-profiles.js';
+import { VoiceSessionStore } from './voice-session-store.js';
+import { GeminiCallBrain } from './voice-third-party.js';
 import { makeHttp } from './webhook.js';
 
+// Fails fast when WHATSAPP_CLOUD_ENABLED=true but a credential is missing; off registers no WhatsApp route.
+const whatsappCloud = whatsappCloudSettings();
+// Fails fast when a VOICE_* flag is on but Twilio or VOICE_WEBHOOK_BASE_URL is missing; every flag off registers no /voice route.
+const voiceAgent = voiceAgentSettings();
 const pool = databasePool();
 const key = inboxKey();
 const inbox = new Inbox(pool, key);
@@ -35,16 +48,28 @@ const googleAccess = async (identity: GoogleConnectionIdentity): Promise<boolean
     || (identity.accountId === process.env.WHATSAPP_AGENT_ID?.trim() && identity.senderId === process.env.WHATSAPP_CREATOR_ID?.trim());
   return matchesPilot && whatsappAccess.isActive({ ...identity, provider: 'whatsapp' });
 };
+const profiles = new TelegramProfiles(pool, key);
+const voiceModelKey = process.env.GEMINI_API_KEY?.trim();
+// Third-party calls: an isolated model that sees only the call's mandate and transcript. Without a key a fixed script runs.
+const voiceBrain = voiceAgent.enabled && voiceAgent.flows.thirdParty && voiceModelKey
+  ? new GeminiCallBrain(voiceModelKey, process.env.VOICE_CALL_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || defaultGeminiModel)
+  : undefined;
+const emergency = secret && token && emergencyHelpEnabled()
+  ? new EmergencyUpdates(telegram!, new EmergencyState({ pool, key, accountId })) : undefined;
 const app = makeHttp({
   accountId,
   secret,
   botId: secret && token ? telegramBotId(token) : undefined,
   enqueue: (event) => inbox.enqueue(event),
+  emergency,
+  payments: secret && token ? configuredStarsUpdates(pool, key, accountId, token) : undefined,
   notion: onboarding ? {
     complete: (state, code) => onboarding.complete({ state, code }, async (identity) =>
       identity.accountId === accountId && !manuallyLinked.has(identity.senderId)
       && await subscriptions.isActive({ ...identity, provider: 'telegram' })),
     notify: async ({ identity, confirmationCode }) => {
+      // A WhatsApp-only account has no Telegram chat: it sends the fallback command from WhatsApp.
+      if (isChannelAccountSender(identity.senderId)) return;
       const reply = notionConfirmationReply(confirmationCode);
       await telegram!.sendText(identity.senderId, reply.text, reply.buttons);
     },
@@ -54,9 +79,24 @@ const app = makeHttp({
     complete: (state, code) => google.complete({ state, code }, googleAccess),
     cancel: (state) => google.cancel(state),
     notify: async ({ identity, confirmationCode }) => {
+      if (isChannelAccountSender(identity.senderId)) return;
       const reply = googleConfirmationReply(confirmationCode);
       await telegram!.sendText(identity.senderId, reply.text, reply.buttons);
     },
+  } : undefined,
+  whatsappCloud: whatsappCloud.enabled ? {
+    accountId: whatsappCloudAccountId(whatsappCloud.phoneNumberId), phoneNumberId: whatsappCloud.phoneNumberId,
+    appSecret: whatsappCloud.appSecret, verifyToken: whatsappCloud.verifyToken,
+  } : undefined,
+  voice: voiceAgent.enabled ? {
+    settings: voiceAgent, store: new VoiceSessionStore(pool, key), telegramAccount: accountId,
+    enqueue: (event) => inbox.enqueue(event),
+    subjectFor: (senderId) => privacySubject(key, 'telegram', accountId, senderId),
+    ownerFor: async (senderId) => {
+      const profile = await profiles.get({ accountId, senderId });
+      return { accountId, senderId, language: profile.language ?? 'ru', timezone: profile.timezone ?? 'Asia/Almaty' };
+    },
+    ...(voiceBrain ? { brain: voiceBrain } : {}),
   } : undefined,
 });
 

@@ -35,7 +35,7 @@ if (nativeUrl) {
     try {
       await admin.query(`CREATE SCHEMA ${schema}`);
       for (const file of ['001_inbox.sql', '012_subscriptions.sql', '013_reply_latency.sql', '019_one_off_reminders.sql',
-        '020_one_off_reminder_delivery.sql', '021_pilot_heartbeats.sql', '021_pilot_heartbeats.sql']) {
+        '020_one_off_reminder_delivery.sql', '021_pilot_heartbeats.sql', '021_pilot_heartbeats.sql', '048_telegram_stars.sql']) {
         await db.query(await readFile(new URL(`../../migrations/${file}`, import.meta.url), 'utf8'));
       }
 

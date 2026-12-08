@@ -86,7 +86,7 @@ test('Kazakh forwarded and query replies localize deterministic text without ren
   assert.equal((await bot.receive({ ...event, provenance: 'forwarded' })).text,
     'Кездесуді қосу үшін қайта жіберілген хабарламаға «Осы кездесуді күнтізбеме қос» деп жауап беріңіз.');
   assert.equal(bot.inputs.length, 0);
-  assert.equal((await bot.receive()).text, 'Notion жүйесінде сәйкес жазба табылмады.');
+  assert.equal((await bot.receive()).text, 'Мерзімі өткен тапсырма жоқ.');
   bot.seed(meeting);
   assert.equal((await bot.receive()).text, `• ${meeting.title} · ${formattedTime('kk-KZ')}`);
 });

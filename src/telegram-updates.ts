@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
+import { telegramAllowedUpdates } from './config.js';
 import { parseTelegramUpdate, TelegramBotApiError, telegramBotId } from './telegram.js';
 
 const telegramResult = z.object({
@@ -24,6 +25,11 @@ export async function pollTelegramBatch(options: {
   offset?: number;
   signal?: AbortSignal;
   enqueue(event: ChannelEvent): Promise<void>;
+  /** Consumes payment updates (pre_checkout_query, successful_payment) before they reach the inbox. */
+  payments?: { handle(update: unknown): Promise<boolean> };
+  /** Answers emergency messages and shared locations itself (EMERGENCY_HELP_ENABLED). Never throws; false continues to the inbox. */
+  emergency?: { handle(update: unknown): Promise<boolean> };
+  allowedUpdates?: readonly string[];
   request?: typeof fetch;
 }): Promise<number | undefined> {
   const botId = telegramBotId(options.token);
@@ -38,7 +44,7 @@ export async function pollTelegramBatch(options: {
     response = await (options.request ?? fetch)(`https://api.telegram.org/bot${token}/getUpdates`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ offset: options.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }),
+      body: JSON.stringify({ offset: options.offset, timeout: 25, allowed_updates: options.allowedUpdates ?? telegramAllowedUpdates() }),
       redirect: 'error', signal,
     });
   } catch {
@@ -66,8 +72,11 @@ export async function pollTelegramBatch(options: {
 
   let next: number | undefined;
   for (const update of parsed.data.result.sort((left, right) => left.update_id - right.update_id)) {
-    const event = parseTelegramUpdate(update, options.account, botId);
-    if (event) await options.enqueue(event);
+    // A payment failure leaves the cursor in place, so Telegram delivers the update again.
+    if (!(await options.emergency?.handle(update)) && !(await options.payments?.handle(update))) {
+      const event = parseTelegramUpdate(update, options.account, botId);
+      if (event) await options.enqueue(event);
+    }
     next = update.update_id + 1;
   }
   return next;

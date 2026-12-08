@@ -17,6 +17,13 @@ const en = {
   /** Reply to any other message from someone without access. */
   guestAccess: (code: string) => 'brAIn is in a closed pilot right now, and you don’t have access yet. '
     + `To join, message the founder, Daniyal, on Telegram at @code_enjoyer and send this code: ${code}`,
+  /** Same two replies when self-serve payment is on; the pay button is attached by the caller. */
+  guestWelcomePaid: (code: string, price: number) => 'Hello! I’m brAIn, an assistant in Telegram. Write or talk to me the way you would to a friend, '
+    + 'in Kazakh, Russian or English, and I’ll remember it all, set tasks, block time in Google and remind you when it’s time.\n\n'
+    + `brAIn is in a pilot right now. You can join in one tap: 30 days of access is ${price} ⭐, paid right here in Telegram. `
+    + `Or message the founder, Daniyal, at @code_enjoyer and send this code: ${code}`,
+  guestAccessPaid: (code: string, price: number) => 'brAIn is in a pilot right now, and you don’t have access yet. '
+    + `Tap the button to get 30 days for ${price} ⭐, or message the founder, Daniyal, at @code_enjoyer and send this code: ${code}`,
   inputUnavailable: 'I couldn’t process that request right now. Try again in a moment.',
   notificationUnsupported: 'Notification preferences are available in Telegram.',
   notificationSaved: 'Notification preference saved.',
@@ -25,8 +32,8 @@ const en = {
     : preference.time === null ? 'Turn off the morning briefing?' : `Send the morning briefing daily at ${preference.time} (${timezone})?`,
   welcome: (timezone: string) => `Your Notion workspace is configured. Send a text or voice note, such as “Add a call with Asan Friday at 15:00.” Times use ${timezone}.`,
   ambiguousContactQuery: 'Several contacts match. What is the exact contact name in Notion?',
-  noRecords: 'No matching records in Notion.',
-  instructionNeeded: 'I need an exact instruction before changing Notion.',
+  noRecords: 'I couldn’t find anything that matches. Tell me a word from the title or the date, and I’ll look again.',
+  instructionNeeded: 'I need an exact instruction before changing anything: tell me which record and what should be different.',
   fullRequestNeeded: 'I still need a complete request. Please send the record name and any new date or time together.',
   pastMeeting: 'That meeting time is in the past. What date and time should I use?',
   meetingTimeNeeded: (title: string) => `What exact time should I use for “${title}”?`,
@@ -56,7 +63,7 @@ const en = {
   splitUndoing: 'Google Calendar recovery is in progress. Use Check restore to continue.',
   splitCheckButton: 'Check Calendar', splitRestoreButton: 'Restore series', splitUndoCheckButton: 'Check restore',
   seriesUndoUnverified: 'Undo result is unverified. Check the series in Google Calendar before trying again.',
-  compoundNeeded: 'Send each change with the exact record title and the new date or details. I have made no changes.',
+  compoundNeeded: 'I see several changes here but couldn’t safely match each one. Which one should I do first? Nothing has changed yet.',
   replacementNeeded: 'To replace a task, give its current title and the new title together.',
   taskGroupNeeded: 'Name the tasks you want to change and give the new date if you are moving them.',
   noPeople: 'The connected Notion workspace has no People database. Ask the owner to connect the brAIn template.',
@@ -146,6 +153,12 @@ const ru: AgentMessages = {
     + `Сейчас brAIn работает в закрытом пилоте. Чтобы попасть, напишите основателю, Даниялу, в Telegram @code_enjoyer и пришлите код: ${code}`,
   guestAccess: (code: string) => 'Сейчас brAIn работает в закрытом пилоте, и у вас пока нет доступа. '
     + `Чтобы попасть, напишите основателю, Даниялу, в Telegram @code_enjoyer и пришлите код: ${code}`,
+  guestWelcomePaid: (code: string, price: number) => 'Здравствуйте! Я brAIn — ассистент в Telegram. Пишите или наговаривайте мне, как другу, '
+    + 'на казахском, русском или английском, а я всё запомню, поставлю задачи, выделю время в Google и напомню, когда нужно.\n\n'
+    + `Сейчас brAIn работает в пилоте. Войти можно в одно касание: 30 дней доступа стоят ${price} ⭐, оплата прямо в Telegram. `
+    + `Или напишите основателю, Даниялу, @code_enjoyer и пришлите код: ${code}`,
+  guestAccessPaid: (code: string, price: number) => 'Сейчас brAIn работает в пилоте, и у вас пока нет доступа. '
+    + `Нажмите кнопку, чтобы получить 30 дней за ${price} ⭐, или напишите основателю, Даниялу, @code_enjoyer и пришлите код: ${code}`,
   inputUnavailable: 'Сейчас не удалось обработать запрос. Попробуйте ещё раз чуть позже.',
   notificationUnsupported: 'Настройки уведомлений доступны в Telegram.',
   notificationSaved: 'Настройка уведомлений сохранена.',
@@ -154,8 +167,8 @@ const ru: AgentMessages = {
     : preference.time === null ? 'Отключить утреннюю сводку?' : `Присылать утреннюю сводку ежедневно в ${preference.time} (${timezone})?`,
   welcome: (timezone) => `Рабочее пространство Notion подключено. Отправьте текст или голосовое сообщение. Например, «Добавь звонок с Асаном в пятницу в 15:00». Часовой пояс — ${timezone}.`,
   ambiguousContactQuery: 'Нашлось несколько контактов. Как точно указан нужный контакт в Notion?',
-  noRecords: 'В Notion нет подходящих записей.',
-  instructionNeeded: 'Уточните, что именно нужно изменить в Notion.',
+  noRecords: 'Ничего подходящего не нашёл. Подскажите слово из названия или дату — поищу ещё раз.',
+  instructionNeeded: 'Не понял, что именно изменить. Напишите, какую запись и что в ней поменять.',
   fullRequestNeeded: 'Отправьте запрос целиком, указав название записи и новую дату или время, если их нужно изменить.',
   pastMeeting: 'Указанное время встречи уже прошло. На какую дату и время её назначить?',
   meetingTimeNeeded: (title) => `На какое точное время назначить «${title}»?`,
@@ -185,7 +198,7 @@ const ru: AgentMessages = {
   splitUndoing: 'Восстанавливаю серию. Нажмите «Проверить восстановление».',
   splitCheckButton: 'Проверить календарь', splitRestoreButton: 'Восстановить серию', splitUndoCheckButton: 'Проверить восстановление',
   seriesUndoUnverified: 'Отмена не подтверждена. Проверьте серию в Google Calendar, прежде чем повторять.',
-  compoundNeeded: 'Укажите для каждого изменения точное название записи и новые данные. Я пока ничего не менял.',
+  compoundNeeded: 'Вижу несколько изменений, но не смог надёжно сопоставить каждое. С какого начать? Пока ничего не менял.',
   replacementNeeded: 'Чтобы заменить задачу, напишите её текущее и новое название в одном сообщении.',
   taskGroupNeeded: 'Назовите задачи. Если их нужно перенести, добавьте новую дату.',
   noPeople: 'В подключённом пространстве Notion нет базы контактов. Попросите владельца подключить шаблон brAIn.',
@@ -275,6 +288,12 @@ const kk: AgentMessages = {
     + `Қазір brAIn жабық пилот режимінде жұмыс істейді. Қосылу үшін негізін қалаушы Даниялға Telegram-да @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
   guestAccess: (code: string) => 'Қазір brAIn жабық пилот режимінде жұмыс істейді, ал сізде әзірге қолжетімділік жоқ. '
     + `Қосылу үшін негізін қалаушы Даниялға Telegram-да @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
+  guestWelcomePaid: (code: string, price: number) => 'Сәлеметсіз бе! Мен — brAIn, Telegram-дағы көмекші. Маған досыңызға жазғандай қазақша, орысша '
+    + 'немесе ағылшынша жазыңыз не дауыспен айтыңыз: мен бәрін есте сақтаймын, тапсырма қойып, Google-да уақыт бөлемін және керек кезде еске саламын.\n\n'
+    + `Қазір brAIn пилот режимінде жұмыс істейді. Бір түртумен қосылуға болады: 30 күн қолжетімділік ${price} ⭐ тұрады, төлем Telegram ішінде өтеді. `
+    + `Немесе негізін қалаушы Даниялға @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
+  guestAccessPaid: (code: string, price: number) => 'Қазір brAIn пилот режимінде жұмыс істейді, ал сізде әзірге қолжетімділік жоқ. '
+    + `30 күнді ${price} ⭐ төлеп алу үшін батырманы басыңыз немесе негізін қалаушы Даниялға @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
   inputUnavailable: 'Сұрауды қазір өңдей алмадым. Сәл кейінірек қайта көріңіз.',
   notificationUnsupported: 'Хабарландыру баптаулары Telegram-да қолжетімді.',
   notificationSaved: 'Хабарландыру баптауы сақталды.',
@@ -283,8 +302,8 @@ const kk: AgentMessages = {
     : preference.time === null ? 'Таңғы шолуды өшірейін бе?' : `Таңғы шолуды күн сайын ${preference.time}-де (${timezone}) жіберейін бе?`,
   welcome: (timezone) => `Notion жұмыс кеңістігі қосылды. Мәтін немесе дауыстық хабарлама жіберіңіз. Мысалы, «Жұма күні 15:00-де Асанмен қоңырауды қос». Уақыт белдеуі — ${timezone}.`,
   ambiguousContactQuery: 'Бірнеше контакт табылды. Қажетті контакт Notion жүйесінде қалай жазылған?',
-  noRecords: 'Notion жүйесінде сәйкес жазба табылмады.',
-  instructionNeeded: 'Notion жүйесінде нені өзгерту керек екенін нақтылаңыз.',
+  noRecords: 'Сәйкес ештеңе таппадым. Атауынан бір сөз немесе күнін жазыңыз — қайта іздеймін.',
+  instructionNeeded: 'Нені өзгерту керегін түсінбедім. Қай жазбаны және не өзгерту керегін жазыңыз.',
   fullRequestNeeded: 'Сұрауды толық жіберіңіз. Жазбаның атауын және өзгерту қажет болса, жаңа күнін немесе уақытын бірге көрсетіңіз.',
   pastMeeting: 'Кездесудің көрсетілген уақыты өтіп кеткен. Оны қай күнге және қай уақытқа қояйын?',
   meetingTimeNeeded: (title) => `«${title}» кездесуін нақты қай уақытқа қояйын?`,
@@ -314,7 +333,7 @@ const kk: AgentMessages = {
   splitUndoing: 'Серияны қалпына келтіру жалғасып жатыр. «Қалпына келтіруді тексеру» түймесін бас.',
   splitCheckButton: 'Күнтізбені тексеру', splitRestoreButton: 'Серияны қалпына келтіру', splitUndoCheckButton: 'Қалпына келтіруді тексеру',
   seriesUndoUnverified: 'Кері қайтару расталмады. Қайта әрекет етпес бұрын серияны Google Calendar ішінде тексер.',
-  compoundNeeded: 'Әр өзгеріс үшін жазбаның нақты атауы мен жаңа деректерін жаз. Өзгерістер әлі енгізілген жоқ.',
+  compoundNeeded: 'Бірнеше өзгеріс бар, бірақ әрқайсысын сенімді сәйкестендіре алмадым. Қайсысынан бастайын? Әзірге ештеңе өзгерткен жоқпын.',
   replacementNeeded: 'Ауыстыру үшін тапсырманың қазіргі және жаңа атауын бірге жаз.',
   taskGroupNeeded: 'Тапсырмаларды ата. Орындарын ауыстырсаң, жаңа күнін де жаз.',
   noPeople: 'Қосылған Notion жұмыс кеңістігінде контактілер базасы жоқ. Иесінен brAIn үлгісін қосуды сұраңыз.',
@@ -397,7 +416,8 @@ export function agentMessages(language: PlannerInput['replyLanguage'] = 'en'): A
 }
 
 /** What someone without brAIn access sees. Russian unless Telegram reports another supported language. */
-export function guestReply(language: PlannerInput['replyLanguage'], code: string, start: boolean): string {
+export function guestReply(language: PlannerInput['replyLanguage'], code: string, start: boolean, starsPrice?: number): string {
   const words = messages[language ?? 'ru'];
+  if (starsPrice !== undefined) return start ? words.guestWelcomePaid(code, starsPrice) : words.guestAccessPaid(code, starsPrice);
   return start ? words.guestWelcome(code) : words.guestAccess(code);
 }

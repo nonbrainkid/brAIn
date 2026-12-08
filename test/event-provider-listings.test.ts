@@ -28,7 +28,7 @@ async function withStore(run: (store: EventProviderListings, pool: pg.Pool) => P
   try {
     await db.query(`CREATE SCHEMA ${schema}`);
     await pool.query('CREATE TABLE telegram_erased_subjects (subject_key text PRIMARY KEY, erased_at timestamptz NOT NULL)');
-    for (const filename of ['012_subscriptions', '045_event_provider_listings', '045_event_provider_listings']) {
+    for (const filename of ['012_subscriptions', '045_event_provider_listings', '045_event_provider_listings', '048_telegram_stars']) {
       const migration = await readFile(new URL(`../../migrations/${filename}.sql`, import.meta.url), 'utf8');
       await pool.query(migration);
     }

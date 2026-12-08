@@ -1380,3 +1380,47 @@ test('an exact Google task title does not let the planner choose between alterna
   assert.equal(workspace.updates, 0);
   assert.equal(run.journal.size, 0);
 });
+
+test('the planner gets remembered facts and a suggested fact only offers a button', async () => {
+  const run = fixture({ kind: 'memory-offer', fact: 'я не работаю по воскресеньям', factKind: 'routine' });
+  const facts = [{ text: 'I prefer meetings after 11', kind: 'preference' as const, savedAt: '2026-12-01T10:00:00.000Z' }];
+  const offered: unknown[] = [];
+  const userMemory = {
+    facts: async () => facts,
+    offer: async (fact: unknown, language: string) => {
+      offered.push([fact, language]);
+      return { text: 'Запомнить на будущее?', buttons: [{ text: 'Запомнить', data: 'um:s:ru:fixture' }] };
+    },
+    spoken: async () => null,
+  };
+  const privateText = (id: string, text: string) => ({ ...event(id, { kind: 'text', text }), chatId: 'user-1' });
+  const reply = await run.send(privateText('offer-1', 'По воскресеньям я не работаю'), { userMemory });
+  assert.equal(reply.text, 'Запомнить на будущее?');
+  assert.deepEqual(offered, [[{ text: 'я не работаю по воскресеньям', kind: 'routine' }, 'ru']]);
+  assert.deepEqual(run.plannerInputs[0]?.userMemory, { facts, offers: true });
+  assert.equal(run.journal.size, 0);
+  assert.equal(run.workspace.creates, 0);
+
+  // Outside a private chat the planner gets no memory and a suggestion is not offered.
+  const shared = await run.send(event('offer-2', { kind: 'text', text: 'По воскресеньям я не работаю' }), { userMemory });
+  assert.equal(run.plannerInputs[1]?.userMemory, undefined);
+  assert.equal(offered.length, 1);
+  assert.equal(shared.buttons, undefined);
+});
+
+test('a spoken memory request is handled after the voice note is transcribed', async () => {
+  const run = fixture({ kind: 'clarify', question: 'What should I add?' });
+  const heard: string[] = [];
+  const reply = await run.send({ ...event('voice-memory', { kind: 'voice', fileId: 'voice-file', durationSeconds: 3 }), chatId: 'user-1' }, {
+    userMemory: {
+      facts: async () => [],
+      offer: async () => assert.fail('No suggestion for a spoken request'),
+      spoken: async (transcript) => {
+        heard.push(transcript);
+        return { text: 'Запомнил: вы веган.' };
+      },
+    },
+  });
+  assert.equal(reply.text, 'Запомнил: вы веган.');
+  assert.deepEqual(heard, ['Add a call with Asan Friday at 15:00 and a task to book the room']);
+});

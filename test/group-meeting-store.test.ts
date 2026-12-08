@@ -73,7 +73,7 @@ if (nativeUrl) {
       assert.equal(links.length, 3);
       assert.ok(links.every(({ token_hash }) => token_hash.length === 32
         && !poll.tokens.some((token) => token_hash.equals(Buffer.from(token)))));
-      await assert.rejects(store.prepare(organizer, 'small', { ...options, size: 1 }, at));
+      await assert.rejects(store.prepare(organizer, 'small', { ...options, size: 0 }, at));
       await assert.rejects(store.prepare(organizer, 'duplicates', { ...options, slots: [options.slots[0]!, options.slots[0]!] }, at));
     });
   });

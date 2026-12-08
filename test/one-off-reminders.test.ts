@@ -140,6 +140,7 @@ async function withReminderSchema(nativeUrl: string, run: (pool: pg.Pool) => Pro
     await pool.query('CREATE TABLE telegram_erased_subjects (subject_key text PRIMARY KEY, erased_at timestamptz NOT NULL)');
     await pool.query(await readFile(new URL('../../migrations/019_one_off_reminders.sql', import.meta.url), 'utf8'));
     await pool.query(await readFile(new URL('../../migrations/046_one_off_reminder_acknowledgements.sql', import.meta.url), 'utf8'));
+    await pool.query(await readFile(new URL('../../migrations/049_reminder_calls.sql', import.meta.url), 'utf8'));
     await run(pool);
   } finally {
     await pool.end();
