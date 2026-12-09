@@ -11,6 +11,7 @@ import type { GoogleWorkspace } from './google-api.js';
 import { GeminiPlannerError } from './gemini.js';
 import { JobLeaseLostError } from './job-lease.js';
 import { extractTaskDueDay } from './task-due-date.js';
+import { linkedLine, safeReplyUrl } from './reply-links.js';
 import type { TelegramButton } from './telegram.js';
 
 type Store = Pick<SecondBrain, 'style' | 'setStyle' | 'recall' | 'get'>;
@@ -200,12 +201,12 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
     const note = await store.get(subject, syncCommand[1]);
     if (!note || note.status !== 'open') return { text: 'Заметка не найдена. Список можно открыть через /notes.' };
     if (note.url && note.documentBinding !== google.binding) {
-      return { text: `Эта заметка уже связана с документом предыдущего подключения.\n${note.url}` };
+      return linkedLine('Эта заметка уже связана с документом предыдущего подключения.\n', 'Открыть документ', '', note.url);
     }
     await checkLease();
     try {
       const mirrored = await mirrorNote(vault, google, note);
-      return { text: `Копия в Google Docs · ${mirrored.title}\n${mirrored.url}` };
+      return linkedLine('Копия в Google Docs · ', mirrored.title, '', mirrored.url);
     } catch (error) {
       if (error instanceof JobLeaseLostError) throw error;
       if (error instanceof NotionWorkspaceError && error.code === 'conflict') {
@@ -262,10 +263,15 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
   const action = !command.original && page === pages
     ? `\n\n/note-original ${note.id}\n/note-correct ${note.id} <обновлённый текст>\n/note-rewrite ${note.id} polished`
       + (event.provider === 'telegram' ? `\n/note-forget ${note.id}` : '') : '';
-  const document = command.original ? '' : currentNoteDocumentUrl(note) ?? (note.url ? `Обновить копию в Docs · /note-sync ${note.id}` : '');
+  // A current Google Docs copy is a tappable label; the raw document URL is never printed.
+  const documentUrl = command.original ? undefined : safeReplyUrl(currentNoteDocumentUrl(note));
+  const document = command.original ? '' : documentUrl ? 'Копия в Google Docs'
+    : note.url && !currentNoteDocumentUrl(note) ? `Обновить копию в Docs · /note-sync ${note.id}` : '';
   const originalLabel = note.transcript ? ' · расшифровка' : ' · исходник';
+  const head = `${note.title}${command.original ? originalLabel : tagsLine(note)}${pages > 1 ? ` · ${page}/${pages}` : ''}\n\n${content}${document ? '\n\n' : ''}`;
   return {
-    text: `${note.title}${command.original ? originalLabel : tagsLine(note)}${pages > 1 ? ` · ${page}/${pages}` : ''}\n\n${content}${document ? `\n\n${document}` : ''}${next}${action}`,
+    text: `${head}${document}${next}${action}`,
+    ...(documentUrl ? { links: [{ offset: head.length, length: document.length, url: documentUrl }] } : {}),
     ...(!command.original && event.provider === 'telegram'
       ? { buttons: [
         { text: note.transcript ? 'Расшифровка' : 'Исходник', data: `n:o:${note.id}` },
@@ -327,7 +333,7 @@ async function rewriteNote(argument: string, options: NoteCommandOptions): Promi
   await checkLease();
   try {
     const mirrored = await mirrorNote(vault, google, note);
-    return { text: `${summary}\n${mirrored.url}` };
+    return linkedLine(`${summary}\n`, 'Открыть копию в Google Docs', '', mirrored.url);
   } catch (error) {
     if (error instanceof JobLeaseLostError) throw error;
     if (error instanceof NotionWorkspaceError && error.code === 'conflict') {

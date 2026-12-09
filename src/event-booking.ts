@@ -14,6 +14,7 @@ import { deliverSupplierMessage } from './event-supplier.js';
 import type { EventSupplierStore, SupplierAttempt, SupplierContact } from './event-supplier-store.js';
 import type { GoogleWorkspace } from './google-api.js';
 import { localClock, localMinute } from './reminders.js';
+import { safeReplyUrl } from './reply-links.js';
 import type { TelegramButton } from './telegram.js';
 import type { BotLanguage } from './telegram-profiles.js';
 
@@ -161,7 +162,17 @@ function guestView(booking: EventBooking): AgentReply {
     { text: 'Decline booking', data: `ba:${booking.id}:decline` }] };
 }
 
-async function calendarStatus(booking: EventBooking, owner: EventSourcingIdentity, options: Options): Promise<string> {
+type CalendarStatus = { text: string; link?: { start: number; end: number; url: string } };
+
+/** A status line whose event reference is a tappable label (the raw Calendar URL is never printed). */
+function calendarLine(prefix: string, calendar: EventBooking['calendar']): CalendarStatus {
+  const url = safeReplyUrl(calendar?.url);
+  if (!url) return { text: `${prefix}${calendar?.id}` };
+  const label = 'Open event';
+  return { text: `${prefix}${label}`, link: { start: prefix.length, end: prefix.length + label.length, url } };
+}
+
+async function calendarStatus(booking: EventBooking, owner: EventSourcingIdentity, options: Options): Promise<CalendarStatus> {
   const checkAccess = async () => {
     await options.checkLease();
     if (!await options.isActive(owner)) throw new Error('Organizer access expired');
@@ -169,15 +180,15 @@ async function calendarStatus(booking: EventBooking, owner: EventSourcingIdentit
   try {
     const result = await syncBookingCalendar(booking, owner, { store: options.store, google: () => options.google(owner), checkAccess, now: options.now });
     switch (result.state) {
-      case 'verified': return `Google Calendar verified · ${result.booking.calendar?.url ?? result.booking.calendar?.id}`;
-      case 'conflict': return 'Google Calendar has a conflicting event. The supplier’s booking is confirmed.';
-      case 'reconnect': return 'Reconnect the original Google Calendar to verify the event.';
-      case 'issue': return 'Review the booking issue before scheduling.';
-      case 'unavailable': return 'Google Calendar is unavailable. Open booking status to check again.';
-      case 'pending': return 'Calendar verification is pending.';
+      case 'verified': return calendarLine('Google Calendar verified · ', result.booking.calendar);
+      case 'conflict': return { text: 'Google Calendar has a conflicting event. The supplier’s booking is confirmed.' };
+      case 'reconnect': return { text: 'Reconnect the original Google Calendar to verify the event.' };
+      case 'issue': return { text: 'Review the booking issue before scheduling.' };
+      case 'unavailable': return { text: 'Google Calendar is unavailable. Open booking status to check again.' };
+      case 'pending': return { text: 'Calendar verification is pending.' };
     }
   } catch {
-    return 'Calendar verification is pending. Open booking status to check again.';
+    return { text: 'Calendar verification is pending. Open booking status to check again.' };
   }
 }
 
@@ -225,7 +236,7 @@ async function ownerStatus(booking: EventBooking, identity: EventSourcingIdentit
   const staleCancellation = booking.cancellation?.state === 'unapplied' && booking.cancellation.failure === 'stale';
   const changedCalendar = staleMove || staleCancellation;
   const schedule = changedCalendar
-    ? `Calendar event changed since verification · ${booking.calendar?.url ?? booking.calendar?.id}`
+    ? calendarLine('Calendar event changed since verification · ', booking.calendar)
     : await calendarStatus(booking, identity, options);
   const receipt = await options.ownerReceiptStatus?.(identity, booking.id);
   const delivery = receipt === 'uncertain' ? ['Telegram delivery of the booking update could not be verified.']
@@ -238,14 +249,17 @@ async function ownerStatus(booking: EventBooking, identity: EventSourcingIdentit
   const cancellation = booking.cancellation?.state === 'unapplied'
     ? ['The latest cancellation proposal is closed.', `/event-cancel-status ${booking.id}`] : [];
   const canChange = booking.calendarState === 'verified' && !booking.complete && Date.parse(slot.start) > (options.now ?? new Date()).getTime();
-  return { text: [`Supplier booking confirmed.${previous}`, schedule, ...move, ...cancellation, '', ...time, booking.termsText, '',
+  const heading = `Supplier booking confirmed.${previous}`;
+  const link = schedule.link ? [{ offset: heading.length + 1 + schedule.link.start, length: schedule.link.end - schedule.link.start, url: schedule.link.url }] : [];
+  return { text: [heading, schedule.text, ...move, ...cancellation, '', ...time, booking.termsText, '',
     `Organizer preparation · ${booking.ready ? 'ready' : 'pending'}`, `Supplier delivery · ${booking.delivered ? 'recorded' : 'pending'}`,
     `Organizer receipt · ${booking.complete ? 'complete' : 'pending'}`, ...delivery,
     ...issues, `/event-ready ${booking.id}`,
     ...(!booking.complete && !openBookingIssueCount(booking) ? [`/event-complete ${booking.id}`] : []),
     `/event-delivery ${booking.id}`, ...(!booking.complete ? [`/event-issue ${booking.id} <details>`] : []),
     ...(booking.calendarState === 'verified' ? [`/event-run ${booking.id}`] : []),
-    ...(canChange ? [`/event-move ${booking.id} YYYY-MM-DD HH:MM`, `/event-cancel ${booking.id}`] : []), `/event-booking ${booking.id}`].join('\n') };
+    ...(canChange ? [`/event-move ${booking.id} YYYY-MM-DD HH:MM`, `/event-cancel ${booking.id}`] : []), `/event-booking ${booking.id}`].join('\n'),
+    ...(link.length ? { links: link } : {}) };
 }
 
 async function dispatchOffer(booking: EventBooking, identity: EventSourcingIdentity, options: Options): Promise<AgentReply> {

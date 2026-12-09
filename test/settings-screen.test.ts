@@ -64,7 +64,7 @@ function world(initial: Partial<{
     checkLease: async () => { log.push('lease'); },
   };
   const notionHandlers = {
-    accountId: 'bot', onboarding: { begin: async () => ({ kind: 'authorize' as const, url: 'https://notion.example/authorize' }), confirm: async () => {} },
+    accountId: 'bot', onboarding: { begin: async () => ({ kind: 'authorize' as const, url: 'https://api.notion.com/v1/oauth/authorize?client_id=fixture' }), confirm: async () => {} },
     manuallyLinked: () => state.managed, manualSources: () => [], isActive: async () => true, checkLease: async () => {}, connected: async () => undefined,
   };
   const callOptions = { subject: subjectOf(who), store: callStore, available: state.callsAvailable,
@@ -426,9 +426,15 @@ test('connect buttons reuse /google, /connect, the memory list and the Stars inv
   const screen = await w.run(textEvent('/settings'));
   const google = await w.run(press(w.buttonFor(screen, /Подключить Google/u).data));
   assert.equal(google.edit, undefined, 'the authorization link goes out as its own message');
-  assert.match(google.text, /https:\/\/accounts\.google\.com\//u);
+  assert.doesNotMatch(google.text, /https?:/u);
+  assert.equal(google.links?.length, 1);
+  assert.match(google.links![0]!.url, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/u);
+  assert.equal(google.text.slice(google.links![0]!.offset, google.links![0]!.offset + google.links![0]!.length), 'Подключить Google');
   const notion = await w.run(press(w.buttonFor(screen, /Подключить Notion/u).data));
-  assert.match(notion.text, /https:\/\/notion\.example\/authorize/u);
+  assert.doesNotMatch(notion.text, /https?:/u);
+  assert.equal(notion.links?.length, 1);
+  assert.equal(notion.links![0]!.url, 'https://api.notion.com/v1/oauth/authorize?client_id=fixture');
+  assert.equal(notion.text.slice(notion.links![0]!.offset, notion.links![0]!.offset + notion.links![0]!.length), 'Connect Notion');
   assert.equal((await w.run(press(w.buttonFor(screen, /Показать, что вы помните/u).data))).text, 'Вот что я помню…');
   assert.equal(await settingsCommand(press(w.buttonFor(screen, /Продлить доступ/u).data), w.options), 'invoice-sent');
   assert.deepEqual(w.log.filter((entry) => /^(?:memory|buy):/u.test(entry)), ['memory:um:p:ru', 'buy:pay:buy']);

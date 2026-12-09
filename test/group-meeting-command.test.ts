@@ -190,7 +190,7 @@ test('owner booking requires unanimous approval at the current vote version', as
 test('only owner status reconciles a pending booking and neither booked nor pending guest views reveal Calendar details', async () => {
   const visible = { title, timezone: timeZone, slots, selectedSlot: 1 };
   let guestState: 'booking' | 'booked' = 'booking';
-  const booking = { id: 'private-event-id', url: 'https://calendar.example.com/private' };
+  const booking = { id: 'private-event-id', url: 'https://calendar.google.com/calendar/event?eid=private' };
   const pending = proposal({ replied: 3, availableBySlot: [2, 3, 1], version: 5, state: 'booking', selectedSlot: 1 });
   let reconciles = 0;
   const settings = fixture({
@@ -210,7 +210,10 @@ test('only owner status reconciles a pending booking and neither booked nor pend
   assert.match((await groupMeetingCommand(callback(`mgb:${meetingId}:2:4`, organizer.senderId), settings))?.text ?? '', /awaiting verification/u);
   assert.equal(reconciles, 0);
   const verified = await groupMeetingCommand(message(`/meet-group-status ${meetingId}`), settings);
-  assert.ok(verified?.text.includes(booking.url));
+  assert.ok(!verified?.text.includes(booking.url));
+  assert.equal(verified?.links?.length, 1);
+  assert.equal(verified?.links?.[0]?.url, booking.url);
+  assert.equal(verified?.text.slice(verified.links[0]!.offset, verified.links[0]!.offset + verified.links[0]!.length), title);
   const receipt = await groupMeetingCommand(guestLink, settings);
   assert.match(receipt?.text ?? '', /Ұйымдастырушы осы уақытты брондады.*10:00/su);
   for (const secret of [booking.id, booking.url, meetingId, ...tokens]) assert.ok(!receipt?.text.includes(secret));

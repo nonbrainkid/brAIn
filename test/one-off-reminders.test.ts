@@ -486,7 +486,8 @@ if (nativeUrl) {
         return reads.length === 1 ? { status: 'retry' } : { status: 'ready', url };
       };
       const active = async () => true;
-      const send = async (message: string) => { sends.push(message); };
+      const sentLinks: unknown[] = [];
+      const send = async (message: string, _buttons: unknown, links?: unknown) => { sends.push(message); sentLinks.push(links); };
       const getDelivery = async () => (await pool.query('SELECT state, attempts, next_attempt_at FROM one_off_reminders')).rows[0];
       await store.dispatch(subject, active, send, () => at(59), readTask);
       assert.deepEqual(reads, []);
@@ -502,7 +503,8 @@ if (nativeUrl) {
       await restarted.dispatch(subject, active, send, () => at(91), readTask);
       assert.ok(reads.length >= 2);
       for (const source of reads) assert.deepEqual(source, task);
-      assert.deepEqual(sends, [`Reminder: Second list report · due 2026-11-22\n${url}`]);
+      assert.deepEqual(sends, ['Reminder: Second list report · due 2026-11-22\nOpen task']);
+      assert.deepEqual(sentLinks, [[{ offset: 'Reminder: Second list report · due 2026-11-22\n'.length, length: 'Open task'.length, url }]]);
       assert.deepEqual(await getDelivery(), { state: 'sent', attempts: 1, next_attempt_at: at(60) });
       assert.equal((await store.findForEvent(subject, request))?.message, content.message);
     });
@@ -563,6 +565,48 @@ if (nativeUrl) {
       assert.equal(new Set(seen).size, 2);
       assert.deepEqual((await pool.query('SELECT DISTINCT state, attempts FROM one_off_reminders')).rows,
         [{ state: 'sent', attempts: 1 }]);
+    });
+  });
+
+  test('native task reminders show a tappable label in every language, never a raw URL, and keep the seen button', async () => {
+    await withReminderSchema(nativeUrl, async (pool) => {
+      await migrateDelivery(pool);
+      await migrateTaskLinks(pool);
+      const store = new OneOffReminders(pool, key);
+      const subject = privacySubject(key, 'telegram', 'qa-bot', '121');
+      const task = { binding: 'account-fixture', listId: 'list-fixture', taskId: 'task-fixture', dueDay: '2026-11-22' };
+      const url = 'https://tasks.google.com/task/task-fixture?sa=6';
+      const cases = [
+        { language: 'ru' as const, text: 'Напоминаю: Сдать отчёт 🚀', label: 'Открыть задачу', message: 'Сдать отчёт 🚀' },
+        { language: 'kk' as const, text: 'Еске саламын: Есепті тапсыру', label: 'Тапсырманы ашу', message: 'Есепті тапсыру' },
+        { language: 'en' as const, text: 'Reminder: Submit report', label: 'Open task', message: 'Submit report' },
+      ];
+      let index = 0;
+      for (const { language, text, label, message } of cases) {
+        for (const taskUrl of [url, 'https://example.test/task', undefined]) {
+          index += 1;
+          const when = new Date(now.getTime() + index * 60_000);
+          await store.schedule(subject, event('/remind-task 1 01:01 Report', String(index)), when, { language, timezone: 'Asia/Almaty', task, message }, now);
+          const sent: { message: string; buttons: { text: string; data: string }[]; links?: { offset: number; length: number; url: string }[] }[] = [];
+          await store.dispatch(subject, async () => true, async (body, buttons, links) => { sent.push({ message: body, buttons, links }); },
+            () => when, async () => ({ status: 'ready', ...(taskUrl ? { url: taskUrl } : {}) }));
+          assert.equal(sent.length, 1);
+          const [{ message: body, buttons, links }] = sent as [typeof sent[number]];
+          assert.doesNotMatch(body, /https?:|tasks\.google/u);
+          assert.equal(buttons.length, 1);
+          assert.match(buttons[0]!.data, /^ra:/u);
+          if (taskUrl === url) {
+            assert.equal(body, `${text}\n${label}`);
+            assert.equal(links?.length, 1);
+            assert.equal(links![0]!.url, url);
+            assert.equal(body.slice(links![0]!.offset, links![0]!.offset + links![0]!.length), label);
+            assert.equal(links![0]!.offset, text.length + 1);
+          } else {
+            assert.equal(body, text);
+            assert.equal(links, undefined);
+          }
+        }
+      }
     });
   });
 

@@ -140,7 +140,9 @@ test('copy verifies exact saved bodies and tags, then traverses the selected dir
   const f = fixture();
   const sent = await noteNotionCommand(message(request), f.options);
   assert.match(sent!.text, /заметки 2\/2 · связи 2\/2/u);
-  assert.match(sent!.text, /https:\/\/app.notion.com\/p\/page-2/u);
+  assert.doesNotMatch(sent!.text, /https?:/u);
+  assert.deepEqual(sent!.links!.map((link) => [sent!.text.slice(link.offset, link.offset + link.length), link.url]),
+    [[firstNote.title, 'https://app.notion.com/p/page-1'], [secondNote.title, 'https://app.notion.com/p/page-2']]);
   assert.deepEqual(f.writes, [firstNote, secondNote].map(({ title, body, tags }) => ({ title, body, tags })));
   assert.deepEqual(f.requests.filter((method) => method === 'create' || method === 'appendLink'), ['create', 'create', 'appendLink', 'appendLink']);
   assert.deepEqual([...f.remoteLinks], ['page-1:page-2', 'page-2:page-1']);

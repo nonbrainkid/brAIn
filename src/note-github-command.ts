@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
 import { GitHubNotesError, type GitHubNotesClient, type GitHubNotesDestination, type GitHubNotesHead } from './note-github-api.js';
 import { githubNotePath, GitHubNoteFileLimitError, type GitHubNoteFiles } from './note-github-files.js';
+import { linkedLine, type ReplyLink } from './reply-links.js';
 import { maxExportNotes, noteExportVersion, type NoteExportSnapshot, type SecondBrain } from './second-brain.js';
 
 interface Options {
@@ -14,7 +15,7 @@ interface Options {
   createClient(beforeDispatch: () => Promise<void>): Pick<GitHubNotesClient, 'read' | 'commit'>;
 }
 
-type Reply = { text: string };
+type Reply = { text: string; links?: ReplyLink[] };
 
 const githubCommand = /^\/(note-github(?:-connect|-disconnect)?)(?:@\w+)?(?=\s|$)/iu;
 const selectedIds = z.array(z.uuid()).min(1).max(maxExportNotes);
@@ -33,7 +34,7 @@ function receipt(destination: GitHubNotesDestination, head: GitHubNotesHead, cou
   if (!/^[a-f0-9]{40}$/u.test(head.oid)) return { text: verifyLater };
   const url = `https://github.com/${encodeURIComponent(destination.owner)}/${encodeURIComponent(destination.repo)}/commit/${head.oid}`;
   const status = already ? 'Заметки уже на этой ветке GitHub' : 'Подтверждено в GitHub';
-  return { text: `${status} · заметок ${count}\n${url}` };
+  return linkedLine(`${status} · заметок ${count}\n`, 'Открыть коммит', '', url, 'github-commit');
 }
 
 function providerIssue(error: unknown): Reply {

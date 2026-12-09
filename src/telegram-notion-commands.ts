@@ -1,8 +1,9 @@
 import type { ChannelEvent } from './channels.js';
 import { NotionOAuthError, type NotionConnectionIdentity, type NotionOnboarding } from './notion-oauth.js';
+import { safeReplyUrl, type ReplyLink } from './reply-links.js';
 import type { TelegramButton } from './telegram.js';
 
-interface NotionReply { text: string; buttons?: TelegramButton[] }
+interface NotionReply { text: string; buttons?: TelegramButton[]; links?: ReplyLink[] }
 interface NotionCommandOptions {
   accountId: string;
   onboarding?: Pick<NotionOnboarding, 'begin' | 'confirm'>;
@@ -54,11 +55,17 @@ export async function telegramNotionCommand(event: ChannelEvent, options: Notion
     case 'exchanging': return { text: 'Notion authorization is still being processed. Wait for the confirmation button, then send /connect again if needed.' };
     case 'awaiting_confirmation': return result.confirmationCode ? notionConfirmationReply(result.confirmationCode)
       : { text: 'Notion authorization is ready. Send the /connect command from the authorization page before it expires. To restart setup, send /disconnect, then /connect.' };
-    case 'authorize': return { text: [
-      'Choose the brAIn template. brAIn reads the connected Meetings, Tasks, Notes and People databases and changes supported records when you ask.',
-      'Send /disconnect to unlink this chat. To revoke the Notion grant, remove the integration from Notion settings.',
-      'Return here after authorizing and tap “Подтвердить Notion”. The authorization page also shows a fallback command.',
-      result.url,
-    ].join('\n\n') };
+    case 'authorize': {
+      const sentences = [
+        'Choose the brAIn template. brAIn reads the connected Meetings, Tasks, Notes and People databases and changes supported records when you ask.',
+        'Send /disconnect to unlink this chat. To revoke the Notion grant, remove the integration from Notion settings.',
+        'Return here after authorizing and tap “Подтвердить Notion”. The authorization page also shows a fallback command.',
+    ].join('\n\n');
+      // The authorize link is a short tappable label that may only point at Notion's authorize endpoint.
+      const label = 'Connect Notion';
+      const url = safeReplyUrl(result.url, 'notion-oauth');
+      return url ? { text: `${sentences}\n\n${label}`, links: [{ offset: sentences.length + 2, length: label.length, url, policy: 'notion-oauth' }] }
+        : { text: sentences };
+    }
   }
 }

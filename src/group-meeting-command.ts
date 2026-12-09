@@ -11,6 +11,7 @@ import { colleagueSummary, commonSlots, lookupColleagues, extractColleagueEmails
   type ColleagueLookup } from './colleague-availability.js';
 import { formatSlot, meetingAvailability } from './meeting-coordination.js';
 import { localClock, localMinute } from './reminders.js';
+import { joinReplyLines, titleLinkLine } from './reply-links.js';
 import type { BotLanguage } from './telegram-profiles.js';
 import { hasSchedulingPreferences, type SchedulingPreferences } from './user-memory-rules.js';
 
@@ -241,8 +242,10 @@ function ownerReply(proposal: GroupMeeting, messages: Copy, username?: string): 
     if (!selected || !proposal.booking) return { text: messages.ownerMissing };
     const label = proposal.calendarChange?.attempt?.stage === 'dispatching' ? messages.changePending
       : current ? messages.guestMove : messages.booked;
-    return { text: [`${label} · ${title}`, formatSlot(selected, timezone), proposal.booking.url || proposal.booking.id,
-      `/meet-group-invite ${id}`, `/meet-group-change ${id}`, statusCommand(id)].join('\n') };
+    // The Calendar event is the tappable title; its raw URL is never printed.
+    const heading = titleLinkLine(`${label} · `, title, '', proposal.booking.url);
+    return joinReplyLines([heading, formatSlot(selected, timezone), ...(typeof heading === 'string' ? [proposal.booking.id] : []),
+      `/meet-group-invite ${id}`, `/meet-group-change ${id}`, statusCommand(id)]);
   }
   const candidates = slots.map((_slot, index) => index).filter((index) => unanimous(proposal, index));
   const lines = [title, `${messages.responses} · ${proposal.replied}/${proposal.size}`,

@@ -155,7 +155,10 @@ test('one expected-head commit carries the selected set and an independently rea
   const f = fixture();
   const reply = await noteGitHubCommand(event(publish), f.options);
   assert.match(reply!.text, /Подтверждено в GitHub · заметок 2/u);
-  assert.ok(reply!.text.endsWith(`https://github.com/${target}/commit/${savedSha}`));
+  assert.ok(reply!.text.endsWith('Открыть коммит'));
+  assert.doesNotMatch(reply!.text, /https?:/u);
+  assert.deepEqual(reply!.links, [{ offset: reply!.text.length - 'Открыть коммит'.length, length: 'Открыть коммит'.length,
+    url: `https://github.com/${target}/commit/${savedSha}`, policy: 'github-commit' }]);
   assert.deepEqual(f.writes, [[{ oid: headSha, branchId }, files]]);
   assert.deepEqual(f.reads, [[...files.keys()], [...files.keys()]]);
   const replay = await noteGitHubCommand(event(publish), f.options);

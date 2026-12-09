@@ -409,6 +409,11 @@ test('organizer reviews and resolves one exact report while a newer supplier iss
   const status = await eventBookingCommand(message(statusCommand), options);
   assert.ok(status?.text.includes(`/event-issues ${bookingId}`));
   assert.ok(!status?.text.includes(`/event-complete ${bookingId}`));
+  assert.doesNotMatch(status?.text ?? '', /https?:/u);
+  {
+    assert.deepEqual(status!.links!.map((link) => link.url), ['https://calendar.google.com/calendar/event?eid=fixture']);
+    assert.equal(status!.text.slice(status!.links![0]!.offset, status!.links![0]!.offset + status!.links![0]!.length), 'Open event');
+  }
   assert.ok((await eventBookingCommand(message(supplierViewCommand, supplier), options))?.text.includes(`/supplier-issues ${bookingId}`));
   const oldCommand = await eventBookingCommand(message(`/event-resolve ${bookingId}`), options);
   assert.match(oldCommand?.text ?? '', /Open booking issues · 1/u);

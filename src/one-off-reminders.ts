@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
 import { stripCallOptIn } from './call-rules.js';
 import { googleTaskWebLink } from './google-api.js';
+import { safeReplyUrl, type ReplyLink } from './reply-links.js';
 import { localClock, localMinute, rateLimitDelay, unambiguousLocalMinute } from './reminders.js';
 import type { BotLanguage } from './telegram-profiles.js';
 
@@ -92,7 +93,7 @@ const copy = {
     failed: 'Could not send', unknown: 'Delivery uncertain',
     source_changed: 'Skipped because the task changed or is unavailable in Google Tasks',
     recovery: 'Check this chat if delivery is uncertain. Use /remind to schedule a new alert.',
-    seen: 'Seen', acknowledged: 'Marked as read.', acknowledgementUnavailable: 'This reminder acknowledgement is unavailable.',
+    openTask: 'Open task', seen: 'Seen', acknowledged: 'Marked as read.', acknowledgementUnavailable: 'This reminder acknowledgement is unavailable.',
     acknowledgedByYou: 'Acknowledged by you',
   },
   ru: {
@@ -107,7 +108,7 @@ const copy = {
     failed: 'Не удалось отправить', unknown: 'Доставку не удалось подтвердить',
     source_changed: 'Пропущено · задача изменилась или недоступна в Google Tasks',
     recovery: 'Если доставка не подтверждена, проверьте этот чат и при необходимости поставьте напоминание заново.',
-    seen: 'Прочитано', acknowledged: 'Отметил как прочитанное.',
+    openTask: 'Открыть задачу', seen: 'Прочитано', acknowledged: 'Отметил как прочитанное.',
     acknowledgementUnavailable: 'Это напоминание уже нельзя отметить как прочитанное.', acknowledgedByYou: 'Вы отметили как прочитанное',
   },
   kk: {
@@ -122,7 +123,7 @@ const copy = {
     failed: 'Жіберу сәтсіз аяқталды', unknown: 'Жеткізілгені расталмады',
     source_changed: 'Өткізіліп алынды · Google Tasks тапсырмасы өзгерген немесе қолжетімсіз',
     recovery: 'Жеткізілгені расталмаса, осы чатты тексер. Жаңа еске салғыш үшін /remind командасын қолдан.',
-    seen: 'Оқыдым', acknowledged: 'Оқылды деп белгіледім.',
+    openTask: 'Тапсырманы ашу', seen: 'Оқыдым', acknowledged: 'Оқылды деп белгіледім.',
     acknowledgementUnavailable: 'Бұл еске салғышты растау қолжетімсіз.', acknowledgedByYou: 'Алғаныңды растадың',
   },
 } satisfies Record<BotLanguage, Record<string, string>>;
@@ -412,7 +413,7 @@ export class OneOffReminders {
   }
 
   async dispatch(subject: string, destinationActive: () => Promise<boolean>,
-    send: (message: string, buttons: { text: string; data: string }[]) => Promise<void>,
+    send: (message: string, buttons: { text: string; data: string }[], links?: ReplyLink[]) => Promise<void>,
     clock = () => new Date(), verifyTask?: (source: TaskReminderSource) => Promise<TaskReminderVerification>): Promise<void> {
     await this.#settleExpired(subject, clock());
     for (let deliveries = 0; deliveries < maxPending; deliveries += 1) {
@@ -477,9 +478,11 @@ export class OneOffReminders {
       try {
         const words = copy[reminder.language];
         const text = speech[reminder.language].delivered(reminder.message);
-        await send(taskLink ? `${text}\n${taskLink}` : text, [{
+        // The task is a tappable label on its own line; the raw URL never appears in the text.
+        const url = safeReplyUrl(taskLink);
+        await send(url ? `${text}\n${words.openTask}` : text, [{
           text: words.seen, data: `ra:${row.id}:${this.#ackSignature(subject, row.id)}`,
-        }]);
+        }], url ? [{ offset: text.length + 1, length: words.openTask.length, url }] : undefined);
       } catch (error) {
         result = 'unknown';
         const wait = rateLimitDelay(error);

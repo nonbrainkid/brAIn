@@ -4,9 +4,11 @@ import type { ChannelEvent } from './channels.js';
 import { JobLeaseLostError } from './job-lease.js';
 import { NotionPublicationError, type NotionNotePublisher } from './note-notion-api.js';
 import type { NotionPublicationStore, NotionPublishOperation } from './note-notion-store.js';
+import type { ReplyLink } from './reply-links.js';
 import { noteExportVersion, type NoteExportSnapshot, type SecondBrain, type SecondBrainNote } from './second-brain.js';
 import { SubscriptionInactiveError } from './subscriptions.js';
 
+type Reply = { text: string; links?: ReplyLink[] };
 type Publisher = Pick<NotionNotePublisher, 'schema' | 'prepare' | 'find' | 'create' | 'read' | 'hasLink' | 'appendLink'>;
 type PublishedNote = NonNullable<Awaited<ReturnType<Publisher['read']>>>;
 type Destination = { sourceId: string; publisher: Publisher };
@@ -78,7 +80,7 @@ function providerIssue(error: unknown): string {
 }
 
 async function publishNotes(notes: readonly SecondBrainNote[], links: NoteExportSnapshot['links'], destination: Destination,
-  options: Options, guard: () => Promise<void>): Promise<{ text: string }> {
+  options: Options, guard: () => Promise<void>): Promise<Reply> {
   const { publisher, sourceId } = destination;
   const results = new Map<string, PageResult>();
   const linkIssues = new Set<string>();
@@ -148,22 +150,32 @@ async function publishNotes(notes: readonly SecondBrainNote[], links: NoteExport
 
   const verifiedPages = confirmedPages();
   const lines = [`Подтверждено в Notion · заметки ${verifiedPages}/${notes.length} · связи ${verifiedLinks}/${links.length}`];
+  // Each published page is a tappable title; the page address is not printed.
+  const titleLinks: { line: number; length: number; url: string }[] = [];
   for (const { id, title } of notes) {
     const result = results.get(id)!;
     if (result.kind === 'unverified') lines.push(`• ${title} · ${result.detail}`);
     else {
       const status = result.kind === 'different' ? 'копия отличается, оставил её без изменений' : 'готово';
-      lines.push(`• ${title} · ${status}\n${result.page.url}`);
+      titleLinks.push({ line: lines.length, length: title.length, url: result.page.url });
+      lines.push(`• ${title} · ${status}`);
     }
   }
   lines.push(...linkIssues);
   if (verifiedPages !== notes.length || verifiedLinks !== links.length) {
     lines.push('Повтори /note-notion с теми же ID, чтобы проверить результат и продолжить после явного отказа.');
   }
-  return { text: lines.join('\n') };
+  const starts: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    starts.push(at);
+    at += line.length + 1;
+  }
+  const replyLinks = titleLinks.map(({ line, length, url }) => ({ offset: starts[line]! + 2, length, url }));
+  return { text: lines.join('\n'), ...(replyLinks.length ? { links: replyLinks } : {}) };
 }
 
-export async function noteNotionCommand(event: ChannelEvent, options: Options): Promise<{ text: string } | null> {
+export async function noteNotionCommand(event: ChannelEvent, options: Options): Promise<Reply | null> {
   if (event.provider !== 'telegram' || event.chatId !== event.senderId) return null;
 
   let setup = false;

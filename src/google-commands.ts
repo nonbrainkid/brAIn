@@ -7,11 +7,12 @@ import type { TaskListContext } from './google-task-context.js';
 import { GoogleApiError, listGoogleTaskGroups, maxTasksPerListForLookup, type GoogleWorkspace } from './google-api.js';
 import { GOOGLE_GMAIL_READONLY_SCOPE, GOOGLE_GMAIL_SEND_SCOPES, GoogleOAuthError, type GoogleConnectionIdentity, type GoogleOnboarding } from './google-oauth.js';
 import { taskGroupDay } from './recent-task-group.js';
+import { safeReplyUrl, type ReplyLink } from './reply-links.js';
 import { expandedTaskMatches, isSafeUnquotedTaskReference, matchingTaskContexts, TaskQueryUnavailableError,
   taskPurposeReference, type ExpandTaskQuery } from './task-reference.js';
 import type { TelegramButton } from './telegram.js';
 
-interface ConnectionReply { text: string; buttons?: TelegramButton[] }
+interface ConnectionReply { text: string; buttons?: TelegramButton[]; links?: ReplyLink[] }
 interface TaskListReply extends ConnectionReply { taskList?: TaskListContext }
 interface GoogleConnectionCommandOptions {
   onboarding?: Pick<GoogleOnboarding, 'begin' | 'confirm' | 'disconnect'>;
@@ -282,6 +283,14 @@ export function recordGoogleTaskListRead(conversations: Pick<Conversations, 'sav
     : conversations.save(scope, '[Requested Google Tasks list]', '[Task list reply]');
 }
 
+/** The sign-in link is a short tappable label that may only point at Google's authorize endpoint. */
+function googleAuthorizeReply(sentences: string, authorizeUrl: string): ConnectionReply {
+  const label = 'Подключить Google';
+  const url = safeReplyUrl(authorizeUrl, 'google-oauth');
+  return url ? { text: `${sentences}\n\n${label}`, links: [{ offset: sentences.length + 2, length: label.length, url, policy: 'google-oauth' }] }
+    : { text: sentences };
+}
+
 export function googleConfirmationReply(code: string, provider: ChannelEvent['provider'] = 'telegram'): ConnectionReply {
   return {
     text: `Подтверди подключение Google в течение 10 минут. Можно отправить /google ${code}`,
@@ -337,21 +346,19 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
     case 'authorize': {
       const redirect = new URL(result.url).searchParams.get('redirect_uri');
       const local = redirect && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(redirect).hostname);
-      if (gmailCommand) return { text: [
+      if (gmailCommand) return googleAuthorizeReply([
         gmailRead
           ? 'Чтобы читать ответы исполнителей в Gmail, нужно ограниченное разрешение Google «просмотр почты» (оно требует отдельной проверки приложения). brAIn будет читать только ветку письма, которое ты сам отправил через него, и только по твоей команде.'
           : 'Чтобы отправлять письма исполнителям из твоего Gmail, нужны два разрешения: «отправлять письма от твоего имени» (читать почту brAIn не сможет) и «видеть твой адрес почты» (чтобы ответы приходили тебе). Каждое письмо уйдёт только после твоего нажатия «Отправить».',
         'Открой ссылку, выбери тот же аккаунт Google, отметь разрешение и подтверди подключение в этом чате. Остальные разрешения останутся прежними.',
-        result.url,
-      ].join('\n\n') };
-      return { text: [
+      ].join('\n\n'), result.url);
+      return googleAuthorizeReply([
         ...(result.replacing ? ['Новое подключение Google заменит сохранённый доступ после подтверждения.'] : []),
         'brAIn сможет читать задачи и основной календарь, менять твои задачи и поддерживаемые личные события, создавать и менять свои копии заметок в Google Docs.',
         'Чтобы отключить связь в чате, отправь /google-disconnect. Чтобы отозвать разрешение у Google, открой настройки подключений своего аккаунта Google.',
         local ? 'Открой ссылку в браузере на компьютере, где запущен brAIn. После выбора аккаунта подтверди подключение здесь.'
           : 'Открой ссылку, выбери аккаунт и затем подтверди подключение в этом чате.',
-        result.url,
-      ].join('\n\n') };
+      ].join('\n\n'), result.url);
     }
     case 'exchanging':
       return { text: 'Google обрабатывает авторизацию. Дождись страницы с кодом подтверждения.' };

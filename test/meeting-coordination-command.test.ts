@@ -449,9 +449,12 @@ test('organizer booking rechecks the selected time and writes once when the conf
   assert.equal(writes.length, 1);
   assert.ok(reads.length >= 2);
   assert.deepEqual(fixture.confirms, [{ id: 'fixture-hold', url: eventUrl }]);
-  await booking('9');
+  const replay = await booking('9');
   assert.equal(writes.length, 1);
   assert.equal(fixture.confirms.length, 1);
+  // The Calendar event is a tappable title; its URL is never printed.
+  assert.doesNotMatch(replay?.text ?? '', /https?:/u);
+  assert.deepEqual(replay?.links?.map((link) => link.url), [eventUrl]);
 });
 
 test('a lost booking response can be reconciled without a second Calendar create', async () => {

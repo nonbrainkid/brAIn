@@ -7,6 +7,7 @@ import { GoogleApiError, type GoogleEvent, type GoogleInvitedMeetingChange, type
   type GoogleMeetingInvitationTarget, type GoogleWorkspace } from './google-api.js';
 import type { MeetingCoordinationIdentity, MeetingCoordinationStore, MeetingGuestStatus, MeetingProposal } from './meeting-coordination-store.js';
 import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
+import { joinReplyLines, titleLinkLine } from './reply-links.js';
 import type { RsvpStore } from './rsvp-tracking.js';
 import { allowsLocalSlot, hasSchedulingPreferences, type SchedulingPreferences } from './user-memory-rules.js';
 
@@ -324,9 +325,10 @@ function organizerReply(proposal: MeetingProposal, copy: Copy, username?: string
     if (!selected || !booking) return { text: copy.missing };
     const invitation = proposal.invitation;
     const invited = invitation?.attempt?.stage === 'verified';
-    return { text: [`${lifecycle?.current ? copy.moved : copy.booked} · ${proposal.title}`, formatSlot(selected, timezone),
-      ...(invited ? [`${copy.inviteVerified} ${invitation.email}`] : []), booking.url || booking.id,
-      invited ? `/meet-move ${id} YYYY-MM-DD HH:MM\n/meet-cancel ${id}` : `/meet-invite ${id}`].join('\n') };
+    const heading = titleLinkLine(`${lifecycle?.current ? copy.moved : copy.booked} · `, proposal.title, '', booking.url);
+    return joinReplyLines([heading, formatSlot(selected, timezone),
+      ...(invited ? [`${copy.inviteVerified} ${invitation.email}`] : []), ...(typeof heading === 'string' ? [booking.id] : []),
+      invited ? `/meet-move ${id} YYYY-MM-DD HH:MM\n/meet-cancel ${id}` : `/meet-invite ${id}`]);
   }
   if (state === 'booking') return { text: `${copy.pending}\n/meet-book ${id}` };
   if (state === 'answered') return selected
@@ -424,7 +426,8 @@ async function inviteMeeting(proposal: MeetingProposal, approvalVersion: number 
   if (approvalVersion !== undefined && approvalVersion !== attempt?.approvalVersion) return stale;
   if (!invitation) return { text: copy.addressMissing };
   const details = `${invitation.email}\n${proposal.title}\n${formatSlot(slot, proposal.timezone)}`;
-  const verified = { text: `${copy.inviteVerified} ${details}\n${booking.url || booking.id}` };
+  const heading = titleLinkLine(`${copy.inviteVerified} ${invitation.email}\n`, proposal.title, '', booking.url);
+  const verified = joinReplyLines([heading, formatSlot(slot, proposal.timezone), ...(typeof heading === 'string' ? [booking.id] : [])]);
   const track = () => options.rsvp?.watch(identity, { kind: 'single', meetingId: id, eventId: booking.id, binding: proposal.calendarBinding,
     title: proposal.title, timezone: proposal.timezone, start: (currentSlot(proposal) ?? slot).start, end: (currentSlot(proposal) ?? slot).end,
     emails: [invitation.email] }).catch(() => undefined);

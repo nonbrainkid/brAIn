@@ -67,7 +67,10 @@ test('Google chat offers a private reconnect and explains where a loopback callb
   const replacement = await googleConnectionCommand(event, setup);
   assert.match(replacement?.text ?? '', /заменит сохранённый доступ после подтверждения/u);
   assert.match(replacement?.text ?? '', /в браузере на компьютере/u);
-  assert.ok(replacement?.text.endsWith(url.href));
+  assert.ok(replacement?.text.endsWith('Подключить Google'));
+  assert.ok(!replacement?.text.includes('accounts.google.com'));
+  assert.deepEqual(replacement?.links, [{ offset: replacement!.text.length - 'Подключить Google'.length, length: 'Подключить Google'.length,
+    url: url.href, policy: 'google-oauth' }]);
   for (const blocked of [{ ...event, chatId: 'group' }, { ...event, provenance: 'forwarded' as const }]) {
     assert.doesNotMatch((await googleConnectionCommand(blocked, setup))?.text ?? '', /accounts\.google\.com/u);
   }

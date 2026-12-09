@@ -159,7 +159,10 @@ if (nativeUrl) {
       await mirrorNote(vault, google as GoogleWorkspace, second);
       const rewrite = request('12', { kind: 'text', text: '/note-rewrite ' + second.id + ' verbatim' });
       const rewritten = await noteCommand(rewrite, noteCommands);
-      assert.match(rewritten?.text ?? '', /verbatim[\s\S]*docs\.google\.com/);
+      assert.match(rewritten?.text ?? '', /verbatim[\s\S]*Открыть копию в Google Docs/);
+      assert.doesNotMatch(rewritten?.text ?? '', /https?:/u);
+      assert.match(rewritten?.links?.[0]?.url ?? '', /docs\.google\.com\/document\/d\/fake_document\/edit/);
+      assert.equal(rewritten?.text.slice(rewritten.links![0]!.offset, rewritten.links![0]!.offset + rewritten.links![0]!.length), 'Открыть копию в Google Docs');
       const raw = await store.get(vault.subject, second.id);
       assert.equal(raw?.body, source);
       assert.equal(raw?.transcript, transcript);

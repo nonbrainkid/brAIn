@@ -190,3 +190,18 @@ test('an explicit rejected rewrite leaves the saved note and its Docs copy untou
   assert.ok(reply?.text.includes('/note-show ' + noteId));
   assert.doesNotMatch(reply?.text ?? '', /28\.11\.2026/u);
 });
+
+test('a note with a current Google Docs copy shows a tappable label instead of the document URL', async () => {
+  const docUrl = 'https://docs.google.com/document/d/fixture-doc/edit';
+  const current = { ...before, url: docUrl, correctedSource: undefined };
+  const shown = await noteCommand(message('/note-show ' + noteId), { ...options, store: { ...store, get: async () => current } });
+  assert.ok(shown);
+  assert.doesNotMatch(shown.text, /https?:/u);
+  assert.equal(shown.links?.length, 1);
+  assert.equal(shown.links![0]!.url, docUrl);
+  assert.equal(shown.text.slice(shown.links![0]!.offset, shown.links![0]!.offset + shown.links![0]!.length), 'Копия в Google Docs');
+  // A document URL that is not a Google Docs record is never displayed.
+  const foreign = await noteCommand(message('/note-show ' + noteId), { ...options, store: { ...store, get: async () => ({ ...current, url: 'https://evil.example/doc' }) } });
+  assert.doesNotMatch(foreign?.text ?? '', /https?:|evil/u);
+  assert.equal(foreign?.links, undefined);
+});

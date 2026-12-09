@@ -75,6 +75,7 @@ import { formatReminderSchedule, OneOffReminders, oneOffReminderCommand } from '
 import { PilotHeartbeat } from './pilot-health.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { TelegramNotion, workspaceKey } from './telegram-notion.js';
+import { linkedLine } from './reply-links.js';
 import { telegramNotionCommand } from './telegram-notion-commands.js';
 import { TelegramBot, TelegramBotApiError, type TelegramButton } from './telegram.js';
 import { parseSettingsCommand, TelegramProfiles } from './telegram-profiles.js';
@@ -204,7 +205,8 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     return { text: `Your Telegram sender ID is ${event.senderId}.` };
   }
   if (/^\/export(?:@[\w_]+)?$/u.test(text)) {
-    return { text: 'Open your brAIn page in Notion. Choose ••• → Export → Markdown & CSV and include subpages.\nhttps://www.notion.com/help/export-your-content' };
+    return linkedLine('Open your brAIn page in Notion. Choose ••• → Export → Markdown & CSV and include subpages.\n', 'Notion export guide', '',
+      'https://www.notion.com/help/export-your-content', 'notion-help');
   }
   // A message that describes a danger happening now is answered before anything else: no access check, no planner.
   if (emergencyOn && text) {

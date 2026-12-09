@@ -168,8 +168,8 @@ try {
             const checkTaskAccess = async () => {
               if (!await destinationActive()) throw new Error('Reminder destination is inactive');
             };
-            await oneOffReminders.dispatch(subjectKey, destinationActive, async (message, buttons) => {
-              await notifier.sendText(senderId, message, buttons);
+            await oneOffReminders.dispatch(subjectKey, destinationActive, async (message, buttons, links) => {
+              await notifier.sendText(senderId, message, buttons, links);
             }, undefined, async (source) => {
               const google = await googleOnboarding?.get(user, checkTaskAccess);
               const verified = await verifyTaskReminderSource(source, google ?? undefined);
