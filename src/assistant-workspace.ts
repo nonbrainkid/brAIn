@@ -116,6 +116,69 @@ export function taskEntry(binding: string, task: GoogleTask): Entry {
   };
 }
 
+const isGoogleTask = (entry: Entry) => entry.kind === 'task' && entry.storageLabel === 'Google Tasks' && entry.id.startsWith('gtask:');
+const timed = (entry: Entry) => Boolean(entry.scheduledAt?.includes('T')) && Number.isFinite(Date.parse(entry.scheduledAt!));
+
+/**
+ * One line per real item in an agenda listing. The Google Tasks API keeps only a task's due day (the clock set in the
+ * Google UI is not readable), so a task planned at a time usually also has a same-titled timed record: a Calendar
+ * event such as a work block, or a Notion meeting. The listing shows that pair once, with the richer record's clock and
+ * link, and keeps the Google task's ID and version so “mark it done” completes the task. The same record listed twice
+ * collapses first; the title heuristic only joins exactly one date-only Google task with exactly one timed record of
+ * the same title on the same local day, so different tasks, different days and ambiguous groups stay separate.
+ * Display only: reminders and writes keep reading the unmerged records.
+ */
+export function mergeAgendaDuplicates(entries: readonly Entry[], timezone: string): Entry[] {
+  const richer = (kept: Entry, other: Entry): Entry => timed(other) && !timed(kept)
+    ? { ...kept, scheduledAt: other.scheduledAt, url: other.url ?? kept.url } : kept;
+  let unique: Entry[] = [];
+  const positions = new Map<string, number>();
+  for (const entry of entries) {
+    const index = positions.get(entry.id);
+    if (index === undefined) {
+      positions.set(entry.id, unique.length);
+      unique.push(entry);
+    } else unique[index] = richer(unique[index]!, entry);
+  }
+  // brAIn addresses a task it created through the '@default' alias, while a listing uses its list ID: the same task.
+  const taskParts = (id: string) => /^gtask:([^:]+):(?:([^:]+):)?([^:]+)$/u.exec(id);
+  const aliases = new Set<number>();
+  unique.forEach((entry, index) => {
+    const alias = taskParts(entry.id);
+    if (!alias || alias[2] !== undefined) return;
+    const scoped = unique.flatMap((item, position) => {
+      const parts = taskParts(item.id);
+      return parts?.[2] !== undefined && parts[1] === alias[1] && parts[3] === alias[3] ? [position] : [];
+    });
+    if (scoped.length !== 1) return;
+    unique[scoped[0]!] = richer(unique[scoped[0]!]!, entry);
+    aliases.add(index);
+  });
+  unique = unique.filter((_, index) => !aliases.has(index));
+  const groups = new Map<string, { tasks: number[]; timed: number[] }>();
+  unique.forEach((entry, index) => {
+    if (entry.status !== 'open' || !entry.scheduledAt) return;
+    let day: string;
+    try { day = localDate(entry.scheduledAt, timezone); } catch { return; }
+    const key = JSON.stringify([titleKey(entry.title), day]);
+    const group = groups.get(key) ?? { tasks: [], timed: [] };
+    if (isGoogleTask(entry) && !timed(entry)) group.tasks.push(index);
+    else if (!isGoogleTask(entry) && timed(entry)) group.timed.push(index);
+    groups.set(key, group);
+  });
+  const merged = [...unique];
+  const dropped = new Set<number>();
+  for (const group of groups.values()) {
+    if (group.tasks.length !== 1 || group.timed.length !== 1) continue;
+    const task = unique[group.tasks[0]!]!;
+    const richer = unique[group.timed[0]!]!;
+    merged[group.tasks[0]!] = { ...task, scheduledAt: richer.scheduledAt, url: richer.url ?? task.url };
+    dropped.add(group.timed[0]!);
+  }
+  return merged.filter((_, index) => !dropped.has(index))
+    .sort((left, right) => Date.parse(left.scheduledAt ?? '') - Date.parse(right.scheduledAt ?? ''));
+}
+
 function noteEntry(note: SecondBrainNote, noteSyncPending = false): Entry {
   return { kind: 'note', id: `brain:${note.id}`, title: note.title, scheduledAt: null, body: note.body,
     status: note.status, lastEditedAt: note.lastEditedAt, url: note.url, storageLabel: 'brAIn', noteSyncPending };

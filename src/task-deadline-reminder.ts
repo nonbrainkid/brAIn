@@ -137,7 +137,8 @@ function targetFrom(text: string): ReminderTarget | null {
     return title && title.length <= 180 ? { title, exactOnly: true } : null;
   }
   const contextual = contextualTaskSelector(normalized.replaceAll('№', '#').normalize('NFKC').toLowerCase().replaceAll('ё', 'е'));
-  if (contextual) return { position: contextual.position };
+  // A deadline reminder is about one task: a plural or multi-line selection keeps the previous title handling.
+  if (contextual && (typeof contextual.position === 'number' || contextual.position === 'only')) return { position: contextual.position };
   return isSafeUnquotedTaskReference(normalized) ? { title: normalized, exactOnly: false } : null;
 }
 

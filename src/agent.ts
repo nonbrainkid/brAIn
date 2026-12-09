@@ -12,11 +12,12 @@ import { asksForCalendarTitles, calendarCancellationDays, calendarCancellationMe
 import { parseCalendarScheduleImport, scheduleReminderMinutes, type ScheduleImport } from './calendar-schedule-import.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
 import { explicitMutationRecordKind, explicitMutationTitle } from './explicit-mutation-target.js';
-import { calendarTitleWords, localDate, mentionsExactTitle, savedNoteId, seriesEntry } from './assistant-workspace.js';
+import { calendarTitleWords, localDate, mentionsExactTitle, mergeAgendaDuplicates, savedNoteId, seriesEntry } from './assistant-workspace.js';
 import { GoogleApiError, type GoogleSeriesSplitPlan, type GoogleSeriesSplits } from './google-api.js';
 import { googleFollowupTarget, parseGoogleMeetingFollowup } from './google-meeting-followup.js';
 import { authoredGoogleTaskChange } from './google-task-changes.js';
-import { contextualTaskRequest, justChangedGoogleTask, recentTaskList, type TaskListContext } from './google-task-context.js';
+import { contextualNamedCompletion, contextualTaskRequest, justChangedGoogleTask, recentTaskList, type ContextualTaskRequest,
+  type TaskListContext } from './google-task-context.js';
 import { JobLeaseLostError } from './job-lease.js';
 import { hasSupportedMeetingTime, rereadReply } from './meeting-time-evidence.js';
 import { parseRecentTaskGroup, recentTaskGroupTargets, type RecentTaskGroupRequest } from './recent-task-group.js';
@@ -24,7 +25,8 @@ import { safeReplyUrl, type ReplyLink } from './reply-links.js';
 import { localClock, localMinute, unambiguousLocalMinute } from './reminders.js';
 import { asksFutureSeriesChange, asksSeriesChange, isMixedScheduleRequest, matchesExplicitDestinationDay, occurrenceSourceDay, parseNamedTaskGroup, parseSeriesMove, parseSeriesSplit,
   requestedTaskMoveDay, supportsCompound, supportsCreateBatch, taskReplacement, type NamedTaskGroup } from './schedule-intent.js';
-import { authoredTaskCompletion, googleTaskSourceSuffix, TaskQueryUnavailableError, type ExpandTaskQuery } from './task-reference.js';
+import { authoredTaskCompletion, expandedTaskMatches, googleTaskSourceSuffix, TaskQueryUnavailableError, visibleTaskMatches,
+  type ExpandTaskQuery } from './task-reference.js';
 import { decideWrite } from './write-policy.js';
 import { validateResearchPlan } from './research.js';
 
@@ -121,6 +123,9 @@ function reminderAnswer(text: string): number | undefined {
 }
 const affirmative = /^(?:да|ага|угу|конечно|оставь(?:те)?(?: (?:оба|обе|их|так))?|пусть (?:будут|остаются)|yes|yep|yeah|sure|ok(?:ay)?|keep (?:both|them)(?: there)?|иә|йә|қалдыр)[.!)\s]*$/iu;
 const mutationKinds = ['update', 'edit', 'cancel', 'complete'] as const;
+// A message led by a change verb («отметь их сделанными», “mark them done”, «… орындалды деп белгіле») never asks for a
+// listing. When the planner answers it with a query anyway, brAIn asks which records to change instead of repeating a list.
+const changeRequest = /^(?:(?:please|пожалуйста|өтінемін)[ ,]+)?(?:(?:отметь|пометь|закрой|заверши|выполни|перенеси|сдвинь|передвинь|отложи|отмени|удали|убери|переименуй|измени)(?:те)?|mark|complete|finish|check off|move|reschedule|postpone|cancel|delete|remove|rename)(?=\s|[.!]*$)|(?:^|\s)(?:белгіле|аяқта|орында|жылжыт|ауыстыр|өшір)(?:ңыз|ңіз|ыңыз|іңіз)?[.!]*$/iu;
 const taskTitleKey = (title: string) => normalizeName(title).replaceAll('ё', 'е').replace(/\s+/gu, ' ');
 const specifiesGoogleTasks = (source: string) => googleTaskSourceSuffix.test(source.trim().replace(/\s+/gu, ' ').replace(/[.!]+$/u, ''));
 
@@ -152,6 +157,34 @@ function describe(entry: EntryInput, timezone: string, locale: string): string {
   }).format(new Date(entry.scheduledAt));
   return `${entry.title} · ${start}`;
 }
+
+/** Replies about the task list the author has just seen. */
+const visibleTaskCopy = {
+  en: {
+    question: 'Show your current tasks with /tasks, then refer to the task by its number. Include the new date if you want to move it.',
+    choose: 'Which task from that list? Include its number when you repeat the request.',
+    which: 'Which tasks? Show your current tasks with /tasks, then name their numbers, for example “mark 1 and 2 done”.',
+    mixed: 'That list shows more than Google tasks. Which lines do you mean? Name their numbers, for example “mark 2 done”.',
+    pick: 'Name the task numbers from that list, for example “mark 1 and 2 done”.',
+    tooMany: 'That is more than 8 tasks at once. Name up to 8 numbers from the list.',
+  },
+  ru: {
+    question: 'Открой актуальный список командой /tasks и укажи номер задачи. Если хочешь перенести её, добавь новую дату.',
+    choose: 'Какая задача из списка? Повтори запрос с её номером.',
+    which: 'Какие задачи? Открой актуальный список командой /tasks и назови номера, например «отметь 1 и 2 выполненными».',
+    mixed: 'В этом списке не только задачи Google Tasks. Какие строки отметить? Назови номера, например «отметь 2 выполненной».',
+    pick: 'Назови номера задач из списка, например «отметь 1 и 2 выполненными».',
+    tooMany: 'Это больше 8 задач сразу. Назови до 8 номеров из списка.',
+  },
+  kk: {
+    question: 'Ағымдағы тізімді /tasks арқылы ашып, тапсырма нөмірін көрсет. Ауыстыру үшін жаңа күнді де жаз.',
+    choose: 'Тізімдегі қай тапсырма? Сұрағыңды оның нөмірімен қайтала.',
+    which: 'Қай тапсырмалар? Ағымдағы тізімді /tasks арқылы ашып, нөмірлерін жаз, мысалы «1 және 2 орындалды деп белгіле».',
+    mixed: 'Бұл тізімде Google Tasks тапсырмаларынан басқа жазбалар да бар. Қай жолдарды айтасың? Нөмірін жаз, мысалы «2 орындалды деп белгіле».',
+    pick: 'Тізімнен тапсырма нөмірлерін жаз, мысалы «1 және 2 орындалды деп белгіле».',
+    tooMany: 'Бір мезгілде 8-ден көп тапсырма. Тізімнен 8-ге дейін нөмір жаз.',
+  },
+};
 
 const noteWorkCopy = {
   en: { source: 'Source note', changed: 'The source note or time zone changed, so this plan is out of date. Open the note from /notes and plan it again.',
@@ -758,6 +791,9 @@ export class BrainAgent {
       if (taskReply) return taskReply;
     }
     if (plan.kind === 'clarify') return this.#clarify(actionEvent, plan.question, messages, pending);
+    if (plan.kind === 'query' && authoredText && changeRequest.test(authoredText.trim().normalize('NFKC'))) {
+      return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+    }
     if (plan.kind === 'memory-offer') {
       // Nothing is stored here: the owner gets a button and decides.
       if (!account.userMemory || !input.userMemory?.offers) return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
@@ -889,8 +925,17 @@ export class BrainAgent {
           : plan.query.query === 'overdue' ? copy.overdueEmpty : copy.lastMeetingEmpty;
         return { text: empty, ...(buttons ? { buttons } : {}) };
       }
-      const lines = entries.slice(0, 10).map((entry) => `• ${describe(entry, account.timezone, messages.locale)}`);
-      return { text: [...lines, ...(googleMissing ? ['', copy.agendaNotionOnly] : [])].join('\n'), ...(buttons ? { buttons } : {}) };
+      // One line per real item: a Google task and its same-titled timed record (a work block, say) are one line.
+      const shown = plan.query.query === 'last-meeting' ? entries.slice(0, 10) : mergeAgendaDuplicates(entries, account.timezone).slice(0, 10);
+      const lines = shown.map((entry) => `• ${describe(entry, account.timezone, messages.locale)}`);
+      // The listed Google tasks become the referents of a short follow-up such as «отметь их сделанными». The worker
+      // records them only after Telegram accepts this reply, so an undelivered list can never be selected. A live call
+      // speaks its answer instead of sending this message, so it keeps the ordinary chat history.
+      const taskList = this.#privateTelegram(event) && event.channel !== 'voice' ? shown.map((entry) => entry.status === 'open' && entry.kind === 'task'
+        && entry.storageLabel === 'Google Tasks' && entry.id.startsWith('gtask:') && entry.id.length <= 3200
+        && entry.lastEditedAt && entry.lastEditedAt.length <= 1024 ? { id: entry.id, etag: entry.lastEditedAt } : null) : [];
+      return { text: [...lines, ...(googleMissing ? ['', copy.agendaNotionOnly] : [])].join('\n'), ...(buttons ? { buttons } : {}),
+        ...(taskList.some(Boolean) ? { taskList } : {}) };
     }
 
     if (input.searchMemory && !account.workspace.findExact && (plan.kind === 'update' || plan.kind === 'edit' || plan.kind === 'cancel' || plan.kind === 'complete')
@@ -1124,9 +1169,20 @@ export class BrainAgent {
     conversation: readonly ConversationTurn[], pending?: PendingQuestion | null): Promise<AgentReply | null> {
     if (!this.#privateTelegram(event) || !account.workspace.findGoogleTaskTargets) return null;
     const command = contextualTaskRequest(text, event.receivedAt, account.timezone);
-    if (!command) return null;
     const shown = recentTaskList(conversation, event.receivedAt);
     const previous = conversation.at(-1);
+    // A reply that asks about the list keeps it selectable for the corrected request.
+    const keepList = (reply: string): AgentReply => {
+      const shownAt = new Date(previous!.receivedAt).toISOString();
+      return { text: reply, taskList: shown!.map((item) => item && { ...item, shownAt: item.shownAt ?? shownAt }) };
+    };
+    if (!command) {
+      const reference = shown ? contextualNamedCompletion(text) : null;
+      return reference ? this.#visibleNamedCompletion(reference, shown!, event, account, messages, keepList) : null;
+    }
+    if (typeof command.position === 'object' || command.position === 'all' || command.position === 'both') {
+      return this.#visibleTaskGroup(command, shown, event, account, messages, keepList, pending);
+    }
     const position = command.position === 'only' ? (shown?.length === 1 ? 1 : 0) : command.position;
     let ref = shown?.[position - 1];
     let taskContext = Boolean(shown || previous?.text === '[Task list reply]');
@@ -1137,20 +1193,8 @@ export class BrainAgent {
       ref = previousAction?.task;
     }
     if (!taskContext && !command.explicit) return null;
-    const question = {
-      en: 'Show your current tasks with /tasks, then refer to the task by its number. Include the new date if you want to move it.',
-      ru: 'Открой актуальный список командой /tasks и укажи номер задачи. Если хочешь перенести её, добавь новую дату.',
-      kk: 'Ағымдағы тізімді /tasks арқылы ашып, тапсырма нөмірін көрсет. Ауыстыру үшін жаңа күнді де жаз.',
-    }[account.language ?? 'en'];
-    if (!ref && command.position === 'only' && shown && shown.length > 1 && shown.some(Boolean)) {
-      const choose = {
-        en: 'Which task from that list? Include its number when you repeat the request.',
-        ru: 'Какая задача из списка? Повтори запрос с её номером.',
-        kk: 'Тізімдегі қай тапсырма? Сұрағыңды оның нөмірімен қайтала.',
-      }[account.language ?? 'en'];
-      const shownAt = new Date(previous!.receivedAt).toISOString();
-      return { text: choose, taskList: shown.map((item) => item && { ...item, shownAt: item.shownAt ?? shownAt }) };
-    }
+    const { question, choose } = visibleTaskCopy[account.language ?? 'en'];
+    if (!ref && command.position === 'only' && shown && shown.length > 1 && shown.some(Boolean)) return keepList(choose);
     if (!ref || (command.kind === 'move' && !command.day)) return this.#clarify(event, question, messages, pending);
     await account.checkLease?.();
     const before = await account.workspace.get('task', ref.id);
@@ -1167,9 +1211,80 @@ export class BrainAgent {
         taskList: [{ id: before.id, etag: before.lastEditedAt }] };
     }
     if (command.kind === 'move' && equalTime(before.scheduledAt, command.day)) return asReply(messages.timeUnchanged);
+    // «Отметь её выполненной», “mark it done” right after a list of exactly one task completes that task at once, with
+    // undo, like a completion by its exact title. A line number, a task changed just before and a move keep their preview.
     return this.#acceptMutations(event, account, [{
       kind: 'change', before, changes: command.kind === 'complete' ? { status: 'done' } : { scheduledAt: command.day },
-    }], command.kind === 'complete' ? 'complete' : 'update', true);
+    }], command.kind === 'complete' ? 'complete' : 'update', command.kind !== 'complete' || command.position !== 'only' || !shown);
+  }
+
+  /**
+   * «Отметь их сделанными», “mark 1 and 3 done”, «перенеси обе на пятницу»: several lines of the task list just shown.
+   * Every target is a delivered Google task reread at the version the author saw. One task is completed at once, with
+   * undo; several tasks, like any multi-record write (write-policy.ts), and every move get one preview to confirm.
+   */
+  async #visibleTaskGroup(command: ContextualTaskRequest, shown: TaskListContext | undefined, event: ChannelEvent,
+    account: AgentAccount, messages: AgentMessages, keepList: (reply: string) => AgentReply,
+    pending?: PendingQuestion | null): Promise<AgentReply | null> {
+    if (command.kind === 'due') return null;
+    const copy = visibleTaskCopy[account.language ?? 'en'];
+    // Without a list on screen «их» has no referent: ask rather than list or guess. A quantifier such as «все» may
+    // still mean a group created just before, so it goes to that handler.
+    if (!shown) return command.explicit && command.kind === 'complete' ? this.#clarify(event, copy.which, messages, pending) : null;
+    if (command.position === 'both' && shown.length !== 2) return keepList(copy.pick);
+    const refs = typeof command.position === 'object' ? command.position.map((position) => shown[position - 1]) : shown;
+    if (refs.some((ref) => ref === undefined)) return this.#clarify(event, copy.question, messages, pending);
+    // A list that also shows meetings or other records does not say which lines are meant.
+    if (refs.some((ref) => ref === null)) return keepList(copy.mixed);
+    const targets = [...new Map(refs.map((ref) => [ref!.id, ref!])).values()];
+    if (targets.length > maxCompoundOperations) return keepList(copy.tooMany);
+    if (command.kind === 'move' && !command.day) return this.#clarify(event, copy.question, messages, pending);
+    await account.checkLease?.();
+    const current = await Promise.all(targets.map((ref) => account.workspace.get('task', ref.id)));
+    const verified: Entry[] = [];
+    for (const [index, before] of current.entries()) {
+      const ref = targets[index]!;
+      if (!before || before.kind !== 'task' || before.id !== ref.id || before.storageLabel !== 'Google Tasks'
+        || before.status !== 'open' || !before.lastEditedAt || before.lastEditedAt !== ref.etag) {
+        return this.#clarify(event, copy.question, messages, pending);
+      }
+      verified.push(before);
+    }
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    const day = command.kind === 'move' ? command.day! : undefined;
+    const mutations: Mutation[] = verified.filter((before) => day === undefined || !equalTime(before.scheduledAt, day))
+      .map((before) => ({ kind: 'change', before, changes: day === undefined ? { status: 'done' } : { scheduledAt: day } }));
+    if (!mutations.length) return asReply(messages.timeUnchanged);
+    return this.#acceptMutations(event, account, mutations, day === undefined ? 'complete' : 'update', day !== undefined);
+  }
+
+  /**
+   * «Я сделал лабу» right after a list: the author's words are matched only against the tasks on that list, and the one
+   * matching task is completed at once, with undo.
+   */
+  async #visibleNamedCompletion(reference: string, shown: TaskListContext, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages, keepList: (reply: string) => AgentReply): Promise<AgentReply | null> {
+    const refs = [...new Map(shown.flatMap((ref) => ref ? [[ref.id, ref] as const] : [])).values()];
+    if (!refs.length) return null;
+    await account.checkLease?.();
+    const current = await Promise.all(refs.map((ref) => account.workspace.get('task', ref.id)));
+    const candidates = current.filter((entry, index): entry is Entry => entry?.kind === 'task' && entry.id === refs[index]!.id
+      && entry.storageLabel === 'Google Tasks' && entry.status === 'open' && entry.lastEditedAt === refs[index]!.etag);
+    let matches = visibleTaskMatches(reference, candidates);
+    // «Лабу по электронике» for “lab work fundamentals of electronics”: the model may only supply search words, and only
+    // the tasks on that list are candidates.
+    if (!matches.length && account.expandTaskQuery && candidates.length) {
+      try {
+        matches = await expandedTaskMatches(reference, candidates, account.expandTaskQuery);
+      } catch (error) {
+        if (!(error instanceof TaskQueryUnavailableError)) throw error;
+      }
+    }
+    // No visible match: the ordinary Google Tasks search handles the reference.
+    if (!matches.length) return null;
+    if (matches.length > 1) return keepList(visibleTaskCopy[account.language ?? 'en'].choose);
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    return this.#acceptMutations(event, account, [{ kind: 'change', before: matches[0]!, changes: { status: 'done' } }], 'complete');
   }
 
   async #googleTaskChange(text: string, event: ChannelEvent, account: AgentAccount, messages: AgentMessages,

@@ -16,6 +16,8 @@ const completionCommands = [
   new RegExp(`^(?:я )?${russianCoursework} (?:я )?(?:уже )?${courseworkDoneVerb}$`, 'iu'),
   new RegExp(`^${russianCoursework} (?:уже )?(?:сделана|выполнена|заверш[её]на|закончена|готова)$`, 'iu'),
   new RegExp('^(?:отметь(?:те)?|пометь(?:те)?) ' + russianTaskObject + '(?=[ ,])(.+?),? (?:как )?' + russianCompletionStatus + '$', 'iu'),
+  // «Отметь сделанной лабу по электронике»: the status comes before the task.
+  new RegExp('^(?:отметь(?:те)?|пометь(?:те)?) (?:как )?' + russianCompletionStatus + ' (?:' + russianTaskObject + ' )?(.+)$', 'iu'),
   new RegExp(`^(?:(?:моя|мо[её]|мой|эта|это|этот) )?(?:задача|таск|задание) (.+?) (?:уже )?(?:(?:сделан|выполнен|заверш[её]н|закончен|готов)[ао]?|(?:я )?${russianDoneVerb})$`, 'iu'),
   new RegExp('^(?:complete|finish|check off|close|(?:i )?(?:completed|finished)) ' + englishTaskObject + '(?=[ ,])(.+)$', 'iu'),
   new RegExp('^mark ' + englishTaskObject + '(?=[ ,])(.+?),? (?:as )?(?:done|complete|completed)$', 'iu'),
@@ -141,6 +143,21 @@ const taskKey = (text: string) => text.normalize('NFKC').toLowerCase().replaceAl
 function exactTaskTitles<T extends { title: string }>(reference: string, entries: readonly T[]): T[] {
   const key = taskKey(reference);
   return entries.filter(({ title }) => taskKey(title) === key);
+}
+
+/**
+ * Tasks from a list the author has just seen whose titles carry every identifying word of a short reference
+ * («лабу» → “Lab work …”). The visible list bounds the choice, so one distinctive word is enough.
+ */
+export function visibleTaskMatches<T extends { title: string }>(reference: string, entries: readonly T[]): T[] {
+  const exact = exactTaskTitles(reference, entries);
+  if (exact.length) return exact;
+  const needed = taskWords(reference);
+  if (!needed.some((word) => /\p{L}{2}/u.test(word))) return [];
+  return entries.filter((entry) => {
+    const words = taskWords(entry.title);
+    return needed.every((word) => words.includes(word));
+  });
 }
 
 export function matchingTaskTitles<T extends { title: string }>(reference: string, entries: readonly T[]): T[] {
