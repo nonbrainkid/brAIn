@@ -253,6 +253,15 @@ export class NotionApi implements Workspace {
     return results.slice(0, 40);
   }
 
+  /** The most recently edited open task records, bounded: completion candidates the author chooses from. */
+  async listOpenTasks(): Promise<Entry[]> {
+    return (await this.#query('task', { or: [
+      { property: columns.status, select: { equals: labels.open } },
+      { property: columns.status, select: { is_empty: true } },
+    ] }, 40, [{ timestamp: 'last_edited_time', direction: 'descending' }], 'bounded',
+    (entry) => entry.status === 'open')).map(({ entry }) => entry);
+  }
+
   async findByTitle(kind: RecordKind, title: string): Promise<Entry[]> {
     const byName = { property: columns.title, title: { equals: title } };
     const target = normalizedName(title);

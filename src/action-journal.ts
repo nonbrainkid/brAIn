@@ -31,6 +31,11 @@ export interface ActionData {
   reminders?: { minutesBefore: number; timezone: string };
   /** Plain review notes shown with the approval preview, such as a weekday that disagrees with its date. */
   notices?: string[];
+  /**
+   * A completion request without an exact title: the similar open tasks shown one at a time (task-completion.ts).
+   * Such an action has no mutations until the author presses “mark this one”.
+   */
+  taskCandidates?: { reference: string; position: number; secret: string; entries: Entry[] };
   mutations: Mutation[];
   results: MutationResult[];
 }
@@ -172,9 +177,10 @@ export class ActionJournal implements Journal {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.#sealingKey, nonce);
     cipher.setAAD(Buffer.from(`${id}:${owner}`));
-    const { approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices, mutations, results } = data;
+    const { approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices, taskCandidates,
+      mutations, results } = data;
     const content = JSON.stringify({ approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices,
-      mutations, results });
+      taskCandidates, mutations, results });
     const encrypted = Buffer.concat([cipher.update(content), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
   }

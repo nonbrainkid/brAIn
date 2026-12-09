@@ -814,6 +814,19 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       throw new TaskQueryUnavailableError();
     }
   } : undefined;
+  const rankTaskCandidates = planner && google && event.chatId === event.senderId
+    ? async (reference: string, titles: readonly string[]) => {
+      if (!await allowModel()) throw new TaskQueryUnavailableError();
+      try {
+        return await planner.rankTaskCandidates(reference, titles, (usage) => usageLedger
+          .record({ ...event, input: { kind: 'text', text: reference } }, usage)
+          .catch(() => console.error('Model usage recording failed')), allowModel);
+      } catch (error) {
+        if (!(error instanceof GeminiPlannerError)) throw error;
+        console.warn('Task ranking unavailable', error.status ?? 'invalid-response');
+        throw new TaskQueryUnavailableError();
+      }
+    } : undefined;
   const taskBinding = async () => {
     const settings = await notionSettings();
     return settings ? workspaceKey(settings.dataSourceIds) : 'personal';
@@ -914,6 +927,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
         if (event.provenance === 'direct' && event.chatId === event.senderId) pilotActionAt = requestReceivedAt;
       },
       expandTaskQuery,
+      rankTaskCandidates,
       remindOnce: (voiceTranscript) => oneOffReminderCommand(event, { ...reminderOptions, voiceTranscript }),
       remindAboutTask: (transcript) => taskDeadline({ ...event, input: { kind: 'text', text: transcript } }),
       readGoogleTaskList: google ? (transcript) => readTaskList({ ...event, input: { kind: 'text', text: transcript } }) : undefined,

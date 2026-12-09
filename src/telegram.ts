@@ -94,7 +94,7 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
   const { update_id, message: incoming, callback_query } = parsed.data;
   const envelope = { provider: 'telegram' as const, accountId, eventId: botId ? `${botId}:${update_id}` : String(update_id) };
   if (callback_query && !incoming) {
-    if (/^(?:c|d|u|nc|mv|mb|mi|mc|mgv|mgb|mgi|mgc|eb|es|eq|evr|sj|ss|bo|bv|ba|bc|bm|be|bi|nf|n|pi|ra|um|st|em|wl):/u.test(callback_query.data) && callback_query.message.forward_origin !== undefined) return null;
+    if (/^(?:c|d|u|nc|mv|mb|mi|mc|mgv|mgb|mgi|mgc|eb|es|eq|evr|sj|ss|bo|bv|ba|bc|bm|be|bi|nf|n|pi|ra|um|st|em|wl|tc|tn):/u.test(callback_query.data) && callback_query.message.forward_origin !== undefined) return null;
     return {
       ...envelope,
       receivedAt: new Date().toISOString(),

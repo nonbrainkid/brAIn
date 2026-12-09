@@ -238,6 +238,7 @@ export class AssistantWorkspace implements Workspace {
   readonly recurringOccurrenceCancellation?: Workspace['recurringOccurrenceCancellation'];
   readonly findTaskReference?: NonNullable<Workspace['findTaskReference']>;
   readonly findExactTasks?: NonNullable<Workspace['findExactTasks']>;
+  readonly listOpenTasks?: NonNullable<Workspace['listOpenTasks']>;
   readonly findGoogleTaskTargets?: NonNullable<Workspace['findGoogleTaskTargets']>;
   readonly findLegacyTaskTargets?: NonNullable<Workspace['findLegacyTaskTargets']>;
   readonly findUpcomingMeetingsByPerson?: NonNullable<Workspace['findUpcomingMeetingsByPerson']>;
@@ -323,6 +324,17 @@ export class AssistantWorkspace implements Workspace {
         const expectedTitle = titleKey(title);
         return (await this.notion?.findByTitle('task', title) ?? [])
           .filter((entry) => entry.kind === 'task' && entry.status === 'open' && titleKey(entry.title) === expectedTitle);
+      };
+      this.listOpenTasks = async () => {
+        const [open, legacy] = await Promise.all([tasks(false), this.notion?.listOpenTasks?.().catch((error: unknown) => {
+          // Notion is the legacy store: when it cannot be read, the Google tasks are still offered.
+          if (error instanceof NotionWorkspaceError) return [];
+          throw error;
+        }) ?? []]);
+        const seen = new Set<string>();
+        return [...open.map((task) => ({ ...taskEntry(google.binding, task), taskListTitle: task.listTitle })),
+          ...legacy.filter((entry) => entry.kind === 'task' && entry.status === 'open')]
+          .filter((entry) => !seen.has(entry.id) && Boolean(seen.add(entry.id)));
       };
       this.findExactTasks = async (titles) => {
         const names = new Set(titles.map(titleKey));

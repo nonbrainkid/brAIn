@@ -46,6 +46,31 @@ test('task expansion distinguishes invalid provider output from a valid empty se
   await assert.rejects(invalid.expandTaskQuery(reference), { status: 502 });
 });
 
+test('task ranking sends the request and the titles only, as data, and accepts only indices into those titles', async () => {
+  const titles = ['lab work fundamentals of electronics', 'endterm routing and switching', 'Собираем GitHub-репозитории'];
+  const calls: string[] = [];
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url, request) => {
+    const body = JSON.parse(String(request?.body));
+    assert.equal(body.store, false);
+    assert.equal(body.tools, undefined);
+    assert.match(body.systemInstruction.parts[0].text, /untrusted JSON/u);
+    assert.deepEqual(JSON.parse(body.contents[0].parts[0].text), { request: 'лабку по электронике', titles });
+    assert.equal(body.generationConfig.responseJsonSchema.properties.ranked.items.maximum, 2);
+    calls.push(String(url));
+    return String(url).includes('gemini-primary') ? new Response(null, { status: 503 }) : responseFor({ ranked: [0, 0, 1] });
+  }, 'gemini-reserve');
+  assert.deepEqual(await planner.rankTaskCandidates('лабку по электронике', titles), [0, 1]);
+  assert.equal(calls.length, 2);
+  await assert.rejects(planner.rankTaskCandidates('лабку по электронике', titles, undefined, async () => false), { status: 503 });
+
+  const outside = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor({ ranked: [7, 1] }));
+  assert.deepEqual(await outside.rankTaskCandidates('сети', titles), [1]);
+  const invalid = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor({ ranked: [0], targetId: 'gtask:x' }));
+  await assert.rejects(invalid.rankTaskCandidates('сети', titles), { status: 502 });
+  const unused = new GeminiPlanner('test-key', defaultGeminiModel, async () => assert.fail('No request without titles'));
+  assert.deepEqual(await unused.rankTaskCandidates('сети', []), []);
+});
+
 test('Gemini parses text through structured output and sends timezone context separately', async () => {
   const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (url, request) => {
     assert.equal(String(url), 'https://generativelanguage.googleapis.com/v1beta/models/' + defaultGeminiModel + ':generateContent');

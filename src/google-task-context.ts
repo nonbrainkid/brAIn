@@ -27,7 +27,7 @@ const positions = [
 const namedPositions = new Map(positions.flatMap((names, index) => names.map((name) => [name, index + 1] as const)));
 // Plural pronouns point at the list just shown. Quantifiers (“все”, “both”) also cover a just-created group, so they
 // stay implicit and fall through to that handler when no list is on screen.
-const pluralPronouns = /^(?:их|они|эти|эти (?:задачи|таски)|them|they|these|those|these tasks|those tasks|оларды|олар|осыларды)$/u;
+const pluralPronouns = /^(?:их|они|эти|эти (?:задачи|таски)|данные|данные (?:задачи|таски)|them|they|these|those|these tasks|those tasks|оларды|олар|осыларды)$/u;
 const pluralQuantifiers = /^(?:все|все (?:задачи|таски)|all|all of them|all tasks|all the tasks|барлығын|бәрін|барлық тапсырмаларды)$/u;
 const pairQuantifiers = /^(?:обе|оба|обе задачи|both|both of them|both tasks|екеуін(?: де)?|екі тапсырманы да)$/u;
 
@@ -41,7 +41,7 @@ export function contextualTaskSelector(text: string, plural: 'any' | 'pronouns' 
     .replace(/ (?:task|one|задач[ауие]|таск(?:а)?|тапсырма(?:ны)?)$/u, '');
   const position = singlePosition(bare);
   if (position) return { position, explicit: true };
-  if (/^(?:it|this|that|ее|его|нее|него|ней|нем|она|это|эта|эту|этот|ол|бұл|осы|сол|оны|осыны|соны)$/u.test(bare)) {
+  if (/^(?:it|this|that|ее|его|нее|него|ней|нем|она|это|эта|эту|этот|этой|данный|данную|данная|данной|данное|сей|ол|бұл|осы|сол|оны|осыны|соны)$/u.test(bare)) {
     return { position: 'only', explicit: / (?:task|задач[ауие]|таск|тапсырма(?:ны)?)$/u.test(text) };
   }
   if (pluralPronouns.test(text) || pluralPronouns.test(bare)) return { position: 'all', explicit: true };

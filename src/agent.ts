@@ -27,6 +27,9 @@ import { asksFutureSeriesChange, asksSeriesChange, isMixedScheduleRequest, match
   requestedTaskMoveDay, supportsCompound, supportsCreateBatch, taskReplacement, type NamedTaskGroup } from './schedule-intent.js';
 import { authoredTaskCompletion, expandedTaskMatches, googleTaskSourceSuffix, TaskQueryUnavailableError, visibleTaskMatches,
   type ExpandTaskQuery } from './task-reference.js';
+import { candidateAnswer, candidateCallback, candidateTitle, candidateWindowMs, completionCopy, completionReference, completionScope,
+  dueInScope, hasIdentifyingWords, mentionsCompletionTitle, newCandidateSecret, parseCandidateCallback, rankCompletionCandidates,
+  rankingPool, sameCompletionTitle, sameTaskId, validModelOrder, verifyCandidateCallback } from './task-completion.js';
 import { decideWrite } from './write-policy.js';
 import { validateResearchPlan } from './research.js';
 
@@ -41,6 +44,8 @@ export interface AgentReply {
   /** Show a one-time keyboard button that shares the sender's current location (Telegram request_location). Emergency help only. */
   locationRequest?: { button: string };
   bindReplyPrompt?: (messageId: number) => Promise<void>;
+  /** Replace the message whose button was pressed instead of sending a new one (Telegram); other channels send it. */
+  edit?: true;
 }
 
 export interface AgentAccount {
@@ -56,6 +61,11 @@ export interface AgentAccount {
   reportUsage?: (usage: ModelUsage) => Promise<void>;
   onWorkflowApplied?: (requestReceivedAt: string) => void;
   expandTaskQuery?: ExpandTaskQuery;
+  /**
+   * Orders open task titles by how well they fit the author's words. The titles are data only; the answer is a list of
+   * indices into them. Throws TaskQueryUnavailableError when the model cannot be used, and brAIn ranks without it.
+   */
+  rankTaskCandidates?: (reference: string, titles: readonly string[]) => Promise<number[]>;
   readGoogleTaskList?: (text: string) => Promise<AgentReply | null>;
   remindOnce?: (transcript: string) => Promise<AgentReply | null>;
   remindAboutTask?: (text: string) => Promise<AgentReply | null>;
@@ -532,6 +542,8 @@ export class BrainAgent {
     const actionEvent = workspaceEvent(account.subjectKey ? { ...request, subjectKey: account.subjectKey } : request, account.workspaceKey);
     if (event.input.kind === 'decision') {
       if (event.input.data === cancelQuestionData) return this.#cancelQuestion(actionEvent, account);
+      const candidate = parseCandidateCallback(event.input.data);
+      if (candidate) return this.#candidateDecision(candidate, actionEvent, account);
       return this.#decision(actionEvent, account);
     }
     if (event.provenance !== 'direct') return asReply(event.provider === 'telegram' && event.input.kind === 'text'
@@ -548,7 +560,7 @@ export class BrainAgent {
     }
 
     const existing = await this.journal.find(actionEvent);
-    if (existing) return this.#run(existing, account);
+    if (existing) return existing.taskCandidates ? this.#candidatePrompt(existing, account, event) : this.#run(existing, account);
 
     const claimed = await this.clarifications?.claim(actionEvent);
     if (!attachment && !account.directPlan && this.#privateTelegram(event) && event.input.kind === 'text') {
@@ -605,6 +617,8 @@ export class BrainAgent {
     if (!invite && !account.directPlan && event.provider === 'telegram' && event.input.kind === 'text') {
       const taskReply = await this.#contextualTaskReply(event.input.text, actionEvent, account, messages, context?.conversation ?? [], pending);
       if (taskReply) return taskReply;
+      const completion = await this.#taskCompletion(event.input.text, actionEvent, account, messages, context?.conversation ?? []);
+      if (completion) return completion;
     }
     if (!invite && !directPlan && event.input.kind === 'text') {
       const cancellation = await this.#calendarCancellation(event.input.text, actionEvent, account, pending);
@@ -786,6 +800,8 @@ export class BrainAgent {
         if (listReply) return listReply;
         const contextual = await this.#contextualTaskReply(heardText, actionEvent, account, messages, context?.conversation ?? [], pending);
         if (contextual) return contextual;
+        const completion = await this.#taskCompletion(heardText, actionEvent, account, messages, context?.conversation ?? []);
+        if (completion) return completion;
       }
       const taskReply = await this.#googleTaskChange(heardText, actionEvent, account, messages, pending);
       if (taskReply) return taskReply;
@@ -959,6 +975,14 @@ export class BrainAgent {
       followup?.before);
     if (typeof mutations === 'string') return asReply(mutations);
     if (!Array.isArray(mutations)) return this.#clarify(actionEvent, mutations.question, messages, pending);
+    // The planner may only propose a completion: it is written at once only for an open task the author named exactly.
+    let confirmCompletion = false;
+    if (plan.kind === 'complete') {
+      const checked = await this.#checkPlannedCompletion(mutations, authoredText, actionEvent, account, messages,
+        context?.conversation ?? [], pending);
+      if (checked === 'confirm') confirmCompletion = true;
+      else if (checked) return checked;
+    }
     if (account.prepareCreate) {
       for (const mutation of mutations) {
         if (mutation.kind === 'create') {
@@ -970,7 +994,7 @@ export class BrainAgent {
       }
     }
     return this.#acceptMutations(actionEvent, account, mutations, plan.kind === 'batch' ? 'create' : plan.kind === 'edit' ? 'update' : plan.kind,
-      plan.kind === 'batch' || mutations.some((item) => item.kind === 'change' && Boolean(item.before.recurring)));
+      plan.kind === 'batch' || confirmCompletion || mutations.some((item) => item.kind === 'change' && Boolean(item.before.recurring)));
   }
 
   async #acceptMutations(event: ChannelEvent, account: AgentAccount, mutations: Mutation[],
@@ -1177,6 +1201,8 @@ export class BrainAgent {
       return { text: reply, taskList: shown!.map((item) => item && { ...item, shownAt: item.shownAt ?? shownAt }) };
     };
     if (!command) {
+      // With every open task available, a task named in the author's words is resolved by #taskCompletion.
+      if (account.workspace.listOpenTasks) return null;
       const reference = shown ? contextualNamedCompletion(text) : null;
       return reference ? this.#visibleNamedCompletion(reference, shown!, event, account, messages, keepList) : null;
     }
@@ -1285,6 +1311,207 @@ export class BrainAgent {
     if (matches.length > 1) return keepList(visibleTaskCopy[account.language ?? 'en'].choose);
     if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
     return this.#acceptMutations(event, account, [{ kind: 'change', before: matches[0]!, changes: { status: 'done' } }], 'complete');
+  }
+
+  /** Every open task, fresh: the only records a completion request may complete (task-completion.ts). */
+  async #openTasks(account: AgentAccount): Promise<Entry[]> {
+    await account.checkLease?.();
+    const entries = await account.workspace.listOpenTasks!();
+    await account.checkLease?.();
+    return entries.filter((entry) => entry.kind === 'task' && entry.status === 'open');
+  }
+
+  /**
+   * «Отметь сегодняшние таски сделанными», «лабку по электронике отметь сделанным», “mark the report done”: a completion by
+   * day scope or by name, resolved against every open task. One task due in the scope, or the one open task whose title the
+   * author wrote exactly, is completed at once with undo; several tasks in a scope get the usual batch confirmation.
+   * Anything else offers the most similar open tasks one at a time (#offerCandidates). A short answer to that prompt
+   * («1», «2», «да», «следующая») presses its buttons on channels without them.
+   */
+  async #taskCompletion(text: string, event: ChannelEvent, account: AgentAccount, messages: AgentMessages,
+    conversation: readonly ConversationTurn[]): Promise<AgentReply | null> {
+    if (!this.#privateTelegram(event) || !account.workspace.listOpenTasks) return null;
+    const answer = candidateAnswer(text);
+    if (answer) {
+      const session = await this.#answeredCandidates(event, conversation);
+      if (session) return this.#stepCandidates(session, answer, event, account, false);
+    }
+    const scope = completionScope(text, event.receivedAt, account.timezone);
+    const shown = recentTaskList(conversation, event.receivedAt);
+    const named = scope ? null : completionReference(text, Boolean(shown));
+    if (!scope && !named) return null;
+    const copy = completionCopy[account.language ?? 'en'];
+    let open: Entry[];
+    try {
+      open = await this.#openTasks(account);
+    } catch (error) {
+      if (error instanceof NotionWorkspaceError && error.code !== 'rejected') return asReply(messages.taskSearchIncomplete);
+      throw error;
+    }
+    if (scope) {
+      const due = open.filter((entry) => dueInScope(entry, scope, account.timezone));
+      if (!due.length) return asReply(copy.empty[scope.scope]);
+      if (due.length > maxCompoundOperations) return asReply(copy.tooMany);
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      return this.#acceptMutations(event, account, due.map((before): Mutation => ({ kind: 'change', before, changes: { status: 'done' } })),
+        'complete');
+    }
+    const { reference, descriptive } = named!;
+    const exact = open.filter((entry) => sameCompletionTitle(entry.title, reference));
+    if (exact.length === 1 && !descriptive) {
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      return this.#acceptMutations(event, account, [{ kind: 'change', before: exact[0]!, changes: { status: 'done' } }], 'complete');
+    }
+    if (!exact.length && !descriptive && account.workspace.findGoogleTaskTargets) {
+      // A title the author wrote exactly that is already complete is reported instead of offering lookalikes.
+      const done = await account.workspace.findGoogleTaskTargets(reference, 'exact', true).catch((error: unknown) => {
+        if (error instanceof NotionWorkspaceError) return [];
+        throw error;
+      });
+      if (done.length === 1 && done[0]!.status === 'done') return asReply(`${messages.taskComplete} ${done[0]!.title} · Google Tasks`);
+      if (done.length > 1 && done.every((entry) => entry.status === 'done')) return asReply(messages.taskMatchesComplete);
+    }
+    // No similar title: the other handlers still search task notes («таск про курсовой отчёт сделан») and confirm a match,
+    // and a statement read only because a list was just shown («ужин готов») is left to them as well.
+    return this.#offerCandidates(reference, exact.length > 1 ? exact : open, event, account, shown);
+  }
+
+  /**
+   * The planner proposed completing a task. It is written at once only when that task is open (in the fresh set) and the
+   * author's own words carry its exact title. Otherwise the author chooses among the open tasks most similar to what they
+   * wrote, and a reference such as «данный таск» that names nothing is asked about. Without the candidate prompt
+   * (another channel, or no task listing), the write waits for a confirmation instead.
+   */
+  async #checkPlannedCompletion(mutations: Mutation[], text: string | undefined, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages, conversation: readonly ConversationTurn[], pending?: PendingQuestion | null):
+    Promise<AgentReply | 'confirm' | null> {
+    const [mutation] = mutations;
+    if (mutations.length !== 1 || mutation?.kind !== 'change' || mutation.before.kind !== 'task') return null;
+    const { before } = mutation;
+    const literal = Boolean(text && mentionsCompletionTitle(before.title, text));
+    if (!account.workspace.listOpenTasks || !this.#privateTelegram(event)) return literal ? null : 'confirm';
+    let open: Entry[];
+    try {
+      open = await this.#openTasks(account);
+    } catch (error) {
+      if (error instanceof NotionWorkspaceError && error.code !== 'rejected') return asReply(messages.taskSearchIncomplete);
+      throw error;
+    }
+    if (literal && open.some((entry) => sameTaskId(entry.id, before.id))) return null;
+    const reference = text ? completionReference(text, true)?.reference ?? text.trim().replace(/\s+/gu, ' ') : '';
+    const offered = reference && reference.length <= 200
+      ? await this.#offerCandidates(reference, open, event, account, recentTaskList(conversation, event.receivedAt)) : null;
+    return offered ?? this.#clarify(event, completionCopy[account.language ?? 'en'].which, messages, pending);
+  }
+
+  /** Ranks the open tasks against the author's words and shows the first one with its two buttons, or null if none fits. */
+  async #offerCandidates(reference: string, pool: readonly Entry[], event: ChannelEvent, account: AgentAccount,
+    shown: TaskListContext | undefined): Promise<AgentReply | null> {
+    if (!pool.length || !hasIdentifyingWords(reference)) return null;
+    const offered = rankingPool(reference, pool);
+    let order: number[] = [];
+    if (account.rankTaskCandidates) {
+      try {
+        order = validModelOrder(await account.rankTaskCandidates(reference, offered.map(candidateTitle)), offered.length);
+      } catch (error) {
+        // Ranking by the model is optional: when it is unavailable or rate-limited, the deterministic order is used.
+        if (!(error instanceof TaskQueryUnavailableError)) throw error;
+      }
+    }
+    const candidates = rankCompletionCandidates(reference, offered, order, new Set(shown?.flatMap((item) => item ? [item.id] : [])));
+    if (!candidates.length) return null;
+    if (account.isActive && !await account.isActive()) return asReply(agentMessages(account.language).inactive);
+    const action = await this.journal.prepare(event, {
+      approval: 'pending', confirmBy: this.clock() + candidateWindowMs, requestReceivedAt: event.receivedAt,
+      ...(account.language ? { replyLanguage: account.language } : {}),
+      taskCandidates: { reference, position: 0, secret: newCandidateSecret(), entries: candidates },
+      mutations: [], results: [],
+    });
+    return this.#candidatePrompt(action, account, event);
+  }
+
+  /**
+   * The candidate shown now, with «✅ Отметить эту» and «➡️ Следующая». Each button is bound to this exact state. A call or
+   * WhatsApp chat also gets the numbered answers («1» — mark it, «2» — the next one), which work like the two buttons.
+   */
+  #candidatePrompt(action: JournalAction, account: AgentAccount, event: ChannelEvent, edit = false): AgentReply {
+    const language = account.language ?? action.replyLanguage ?? 'en';
+    const copy = completionCopy[language];
+    const session = action.taskCandidates!;
+    const entry = session.entries[session.position]!;
+    const line = describe({ ...entry, title: candidateTitle(entry) }, account.timezone, agentMessages(language).locale);
+    const numbered = event.channel === 'voice' || event.channel === 'whatsapp';
+    return {
+      text: [copy.prompt(session.reference), `• ${line}`, ...(numbered ? [copy.numbered] : [])].join('\n'),
+      buttons: [{ text: copy.complete, data: candidateCallback('c', action, session) },
+        { text: copy.next, data: candidateCallback('n', action, session) }],
+      ...(edit ? { edit: true as const } : {}),
+    };
+  }
+
+  /** A pressed candidate button: only the owner's current, unexpired prompt state is accepted, once. */
+  async #candidateDecision(callback: NonNullable<ReturnType<typeof parseCandidateCallback>>, event: ChannelEvent,
+    account: AgentAccount): Promise<AgentReply> {
+    const expired = asReply(agentMessages(account.language).buttonExpired);
+    if (!this.#privateTelegram(event)) return expired;
+    await account.checkLease?.();
+    const action = await this.journal.get(event, callback.id);
+    const session = action?.taskCandidates;
+    if (!action || !session || action.approval !== 'pending' || !verifyCandidateCallback(callback, action, session)) {
+      return action ? asReply(agentMessages(account.language ?? action.replyLanguage).buttonExpired) : expired;
+    }
+    if (this.clock() > action.confirmBy) return asReply(completionCopy[account.language ?? action.replyLanguage ?? 'en'].expired);
+    return this.#stepCandidates(action, callback.op === 'c' ? 'complete' : 'next', event, account, true);
+  }
+
+  /** The candidate prompt the author is answering by text: the latest action, shown in reply to their previous message. */
+  async #answeredCandidates(event: ChannelEvent, conversation: readonly ConversationTurn[]): Promise<JournalAction | null> {
+    const last = conversation.at(-1);
+    if (last?.role !== 'assistant') return null;
+    const [latest] = await this.journal.recent?.(event) ?? [];
+    if (!latest?.taskCandidates || latest.approval !== 'pending' || this.clock() > latest.confirmBy
+      || Date.parse(latest.requestReceivedAt ?? '') !== Date.parse(last.receivedAt)) return null;
+    return latest;
+  }
+
+  /**
+   * «Следующая» shows the next candidate (or says there are no more); «Отметить эту» rereads that task and completes it only
+   * if it is still open and unchanged, then replaces the prompt with the receipt and its undo button.
+   */
+  async #stepCandidates(action: JournalAction, step: 'complete' | 'next', event: ChannelEvent, account: AgentAccount,
+    edit: boolean): Promise<AgentReply> {
+    // The prompt keeps the language of the request that opened it, also for a typed «1» or «2».
+    account = { ...account, language: action.replyLanguage ?? account.language };
+    const messages = agentMessages(account.language);
+    const copy = completionCopy[account.language ?? 'en'];
+    const session = action.taskCandidates!;
+    const placed = (reply: AgentReply): AgentReply => edit ? { ...reply, edit: true } : reply;
+    // A typed answer moves the prompt to that message, so the next short answer still refers to it.
+    const closed: ActionData = { approval: 'declined', confirmBy: action.confirmBy, mutations: [], results: [],
+      requestReceivedAt: edit ? action.requestReceivedAt ?? event.receivedAt : event.receivedAt,
+      ...(action.replyLanguage ? { replyLanguage: action.replyLanguage } : {}) };
+    if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    await account.checkLease?.();
+    if (step === 'next') {
+      const position = session.position + 1;
+      if (position >= session.entries.length) {
+        if (!await this.journal.save(action, closed)) return asReply(messages.requestInProgress);
+        return placed(asReply(copy.noMore));
+      }
+      const saved = await this.journal.save(action, { ...closed, approval: 'pending', taskCandidates: { ...session, position } });
+      return saved?.taskCandidates ? this.#candidatePrompt(saved, account, event, edit) : asReply(messages.requestInProgress);
+    }
+    const target = session.entries[session.position]!;
+    const current = await account.workspace.get('task', target.id);
+    await account.checkLease?.();
+    if (!current || current.kind !== 'task' || current.id !== target.id || current.status !== 'open' || current.title !== target.title) {
+      if (!await this.journal.save(action, closed)) return asReply(messages.requestInProgress);
+      return placed(asReply(copy.changed(target.title)));
+    }
+    const saved = await this.journal.save(action, { ...closed, approval: 'accepted',
+      mutations: [{ kind: 'change', before: current, changes: { status: 'done' } }], results: [{ stage: 'prepared' }] });
+    if (!saved) return asReply(messages.requestInProgress);
+    return placed(await this.#run(saved, account));
   }
 
   async #googleTaskChange(text: string, event: ChannelEvent, account: AgentAccount, messages: AgentMessages,
@@ -1746,6 +1973,8 @@ export class BrainAgent {
     if (!action) return asReply(messages.buttonExpired);
     account = { ...account, language: account.language ?? action.replyLanguage };
     messages = agentMessages(account.language);
+    // A candidate prompt is answered only through its own buttons (#candidateDecision).
+    if (action.taskCandidates) return asReply(messages.buttonExpired);
     const intent = match[1];
     if (intent === 'u' && match[3] !== undefined) return this.#undo(action, Number(match[3]), account);
     if (intent === 'u' || match[3] !== undefined) return asReply(messages.buttonExpired);
@@ -1766,6 +1995,7 @@ export class BrainAgent {
     const messages = agentMessages(account.language);
     const workCopy = noteWorkCopy[account.language ?? 'en'];
     let action = initial;
+    if (action.taskCandidates) return asReply(messages.buttonExpired);
     if (action.approval === 'declined') return asReply(messages.declined);
     if (!action.calendarSchedule && action.mutations.some((item) => item.kind === 'create' && item.input.calendarSchedule)) {
       return asReply(messages.approvalExpired);

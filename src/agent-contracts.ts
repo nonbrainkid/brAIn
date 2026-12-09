@@ -249,6 +249,8 @@ export interface Workspace {
     expand?: import('./task-reference.js').ExpandTaskQuery): Promise<Entry[]>;
   findLegacyTaskTargets?(title: string): Promise<Entry[]>;
   findExactTasks?(titles: readonly string[]): Promise<Entry[]>;
+  /** Every open task the author has: each Google Tasks list and the open Notion task records. Candidates, never targets by themselves. */
+  listOpenTasks?(): Promise<Entry[]>;
   normalizeScheduledAt?(entry: Entry, scheduledAt: string): string;
   create(input: EntryInput, actionId: string): Promise<Entry>;
   get(kind: RecordKind, id: string): Promise<Entry | null>;
