@@ -270,6 +270,19 @@ export class EventBookingStore {
     });
   }
 
+  /** Ids that start with a short id from a tapped command, among this requester's own records only. At most `limit`. */
+  /** Both sides of a booking: the organizer's own and the bookings offered to this supplier. Each command still checks its own role. */
+  async idsByPrefix(identity: EventBookingIdentity, prefix: string, limit = 7): Promise<string[]> {
+    if (!/^[0-9a-f]{8,12}$/u.test(prefix)) return [];
+    const { rows } = await this.pool.query<{ id: string }>(`
+      SELECT id FROM event_bookings
+      WHERE (owner_subject_key = $1 OR recipient_subject_key = $1) AND retained_until > statement_timestamp()
+        AND replace(id::text, '-', '') LIKE $2
+      ORDER BY expires_at DESC, id LIMIT $3
+    `, [this.#subject(identity), `${prefix}%`, limit]);
+    return rows.map((row) => row.id);
+  }
+
   async get(identity: EventBookingIdentity, id: string): Promise<EventBooking | null> {
     if (!idSchema.safeParse(id).success) return null;
     const row = await this.#find(this.pool, this.#subject(identity), id, 'owner');

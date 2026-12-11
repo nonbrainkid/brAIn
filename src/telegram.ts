@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { commandFromReply, commandPromptTtlSeconds, normalizeCommandText, parseCommandPrompt } from './commands.js';
 import { groupGuestCountPromptHeader, type ChannelEvent, type ChannelSender } from './channels.js';
 import { isEventQuoteCapture, maxForwardedQuoteText, supplierEmailCapturePattern } from './event-quote-terms.js';
 import { isForwardedMeetingRequest, maxForwardedMeetingTextLength } from './forwarded-meeting.js';
@@ -33,6 +34,7 @@ const botPrompt = directReplySource.extend({
   message_id: telegramId,
   text: z.string().max(4096),
 });
+const commandPromptSource = botPrompt.extend({ date: z.number().int().positive().max(8_640_000_000_000) });
 export const maxPhotoBytes = 10 * 1024 * 1024;
 const photoSize = z.object({
   file_id: z.string().min(1).max(256),
@@ -110,6 +112,23 @@ function attachedBotPrompt(incoming: z.infer<typeof message>, botId: string | un
   return {};
 }
 
+/**
+ * A text reply to the bot's own ForceReply prompt for a command ("send the note text") stands for that command with the reply as its
+ * text, as if it had been typed. Only a direct reply in the same private chat to a prompt the bot sent, at most 15 minutes ago, counts.
+ * A reply that is itself a command is never wrapped.
+ */
+function promptedCommand(incoming: z.infer<typeof message>, botId: string | undefined): string | null {
+  const reply = incoming.text;
+  if (!botId || !reply || reply.trimStart().startsWith('/') || incoming.chat.id !== incoming.from.id
+    || !directReplySource.safeParse(incoming).success) return null;
+  const prompt = commandPromptSource.safeParse(incoming.reply_to_message);
+  if (!prompt.success || String(prompt.data.from.id) !== botId || prompt.data.chat.id !== incoming.chat.id) return null;
+  const age = incoming.date - prompt.data.date;
+  if (age < 0 || age > commandPromptTtlSeconds) return null;
+  const parsed = parseCommandPrompt(prompt.data.text);
+  return parsed ? commandFromReply(parsed, reply) : null;
+}
+
 export function parseTelegramUpdate(input: unknown, accountId: string, botId?: string): ChannelEvent | null {
   const parsed = update.safeParse(input);
   if (!parsed.success) return null;
@@ -152,7 +171,7 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
     if (incoming.forward_origin || normalized.provenance !== 'direct') return null;
     return { ...normalized, sharedContact: { phoneNumber: incoming.contact.phone_number,
       ...(incoming.contact.user_id === undefined ? {} : { userId: String(incoming.contact.user_id) }) },
-      input: { kind: 'text', text: '/calls-contact' } };
+      input: { kind: 'text', text: '/calls-contact' } }; // internal-command: never printed
   }
   if (incoming.photo) {
     const photo = chosenPhoto(incoming.photo);
@@ -166,9 +185,11 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
   }
   if (incoming.document?.mime_type?.toLowerCase().startsWith('image/')) return { ...base, input: { kind: 'image-document' } };
   if (!incoming.text) return null;
-  const event: ChannelEvent = { ...normalized, input: { kind: 'text', text: incoming.text } };
-  const meeting = isForwardedMeetingRequest(incoming.text);
-  const quote = (isEventQuoteCapture(incoming.text) || supplierEmailCapturePattern.test(incoming.text.trim())) && incoming.chat.id === incoming.from.id;
+  // The one place where every accepted spelling of a command (hyphen, underscore, tapped short id, @bot) becomes the handlers' form.
+  const text = promptedCommand(incoming, botId) ?? normalizeCommandText(incoming.text);
+  const event: ChannelEvent = { ...normalized, input: { kind: 'text', text } };
+  const meeting = isForwardedMeetingRequest(text);
+  const quote = (isEventQuoteCapture(text) || supplierEmailCapturePattern.test(text.trim())) && incoming.chat.id === incoming.from.id;
   if (event.provenance === 'direct' && (meeting || quote)) {
     const forwarded = forwardedText.safeParse(incoming.reply_to_message);
     if (forwarded.success && forwarded.data.chat.id === incoming.chat.id) {

@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -44,14 +45,14 @@ test('schedules an exact local minute from slash and direct RU, EN, and KK text'
       cancel: async () => assert.fail('Unexpected cancellation'),
     },
   };
-  const english = `Okay, I’ll remind you on Sunday 22 November at 19:30: Routing and Switching · тапсырма.\nTo cancel it, send /remind-cancel ${id}`;
+  const english = `Okay, I’ll remind you on Sunday 22 November at 19:30: Routing and Switching · тапсырма.\nTo cancel it, send ${tap('remind_cancel', id)}`;
   for (const [command, expected] of [
     ['/remind 2026-11-22 19:30 Routing and Switching · тапсырма', english],
     ['Напомни завтра в 19:30 Routing and Switching · тапсырма',
-      `Хорошо, напомню в воскресенье, 22 ноября, в 19:30: Routing and Switching · тапсырма.\nЕсли передумаете, отправьте /remind-cancel ${id}`],
+      `Хорошо, напомню в воскресенье, 22 ноября, в 19:30: Routing and Switching · тапсырма.\nЕсли передумаете, отправьте ${tap('remind_cancel', id)}`],
     ['Remind me tomorrow at 19:30 to Routing and Switching · тапсырма', english],
     ['Ертең сағат 19:30-да еске сал: Routing and Switching · тапсырма',
-      `Жарайды, еске саламын — 22 қараша, жексенбі, сағат 19:30: Routing and Switching · тапсырма.\nТоқтату үшін /remind-cancel ${id} жіберіңіз.`],
+      `Жарайды, еске саламын — 22 қараша, жексенбі, сағат 19:30: Routing and Switching · тапсырма.\nТоқтату үшін ${tap('remind_cancel', id)} жіберіңіз.`],
   ] as const) {
     assert.equal((await oneOffReminderCommand(event(command), options))?.text, expected);
   }
@@ -112,7 +113,7 @@ test('only a direct private voice transcript can request a natural reminder', as
     },
   };
   assert.match((await oneOffReminderCommand(voice, options))!.text,
-    /^Хорошо, напомню в воскресенье, 22 ноября, в 19:30: send the Expo slides Айданаға\.\nЕсли передумаете, отправьте \/remind-cancel /u);
+    /^Хорошо, напомню в воскресенье, 22 ноября, в 19:30: send the Expo slides Айданаға\.\nЕсли передумаете, отправьте \/remind_cancel_/u);
   for (const input of [
     { ...voice, provenance: 'forwarded' as const },
     { ...voice, chatId: '123' },
@@ -173,7 +174,7 @@ test('keeps all pending cancellation links and caps long multilingual status rep
   assert.ok(reply.text.length <= 4_096);
   assert.equal(reply.text, reply.text.toWellFormed());
   assert.match(reply.text, /Доставку не удалось подтвердить/u);
-  assert.equal((reply.text.match(/\/remind-cancel /gu) ?? []).length, 10);
+  assert.equal((reply.text.match(/\/remind_cancel_/gu) ?? []).length, 10);
 });
 
 test('acknowledgement callbacks require direct private Telegram and a transactional verifier', async () => {
@@ -432,7 +433,7 @@ if (nativeUrl) {
       assert.match(reply, /Delivery uncertain[^\n]*Crash during send|Crash during send[^\n]*Delivery uncertain/u);
       assert.match(reply, /Sent to Telegram[^\n]*Recover before send|Recover before send[^\n]*Sent to Telegram/u);
       assert.match(reply, /Future fixture/u);
-      assert.equal((reply.match(/\/remind-cancel /gu) ?? []).length, 1);
+      assert.equal((reply.match(/\/remind_cancel_/gu) ?? []).length, 1);
       assert.doesNotMatch(reply, /Cancel during access check/u);
 
       const otherSubject = privacySubject(key, 'telegram', 'qa-bot', '122');

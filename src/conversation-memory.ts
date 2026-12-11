@@ -86,8 +86,9 @@ export class ConversationMemory implements Conversations {
     const captureText = new Set(captures.map((value) => bounded(value, 2000).trim()));
     const linked = (turn: ConversationTurn) => {
       if (turn.role === 'assistant') {
-        const references = turn.text.matchAll(/(?:^|\s)\/note-(?:show|original)[ \t]+([\da-f-]{36})(?![\p{L}\p{N}_.-])/gu);
-        return [...references].some((reference) => reference[1] === note.id);
+        // A printed source link is the typed form with the full id or the tappable form with a short id (and an optional page).
+        const references = turn.text.matchAll(/(?:^|\s)\/note[-_](?:show|original)(?:[ \t]+([\da-f-]{36})|_([\da-f]{8}|[\da-f]{12}))(?:_[0-9]{1,10})?(?![\p{L}\p{N}_.-])/gu);
+        return [...references].some(([, full, short]) => full ? full === note.id : note.id.replaceAll('-', '').startsWith(short!));
       }
       if (turn.role !== 'user' || Date.parse(turn.receivedAt) !== captureTime) return false;
       if (captureText.has(turn.text.trim())) return true;

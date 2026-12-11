@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { noteCommand, notePlanning } from '../src/assistant-notes.js';
@@ -45,7 +46,7 @@ test('a bulk Notion request gives actual note controls and never copies or creat
   for (const [request, expected] of cases) {
     const reply = await noteCommand(message(request), options);
     assert.match(reply?.text ?? '', expected);
-    assert.match(reply?.text ?? '', /\/notes.*\/settings.*\/note-notion-setup.*\/note-notion <ID>[\s\S]*\/note-tags/u);
+    assert.match(reply?.text ?? '', /\/notes.*\/settings.*\/note_notion_setup.*\/note_notion <ID>[\s\S]*\/note_tags/u);
   }
 });
 
@@ -102,7 +103,7 @@ test('note correction verifies private access and fresh owner version before wri
   const correctionOptions = { ...options, store: localStore, google, checkLease: async () => { checks++; } };
   const result = await noteCommand(request, correctionOptions);
   assert.match(result?.text ?? '', /исправлена в brAIn/u);
-  assert.ok(result?.text.includes('/note-sync ' + noteId));
+  assert.ok(result?.text.includes(tap('note_sync', noteId)));
   assert.equal(writes, 1);
   const foreign = await noteCommand(request, { ...correctionOptions, vault: { ...options.vault, subject: 'another-owner' } });
   assert.match(foreign?.text ?? '', /не найдена/u);
@@ -141,10 +142,10 @@ test('formatting a corrected note submits only the correction and preserves the 
   const rewriteOptions = { ...options, store: correctedStore, writer, allowModel: async () => true, google };
   const rewritten = await noteCommand(message('/note-rewrite ' + noteId + ' polished'), rewriteOptions);
   assert.match(rewritten?.text ?? '', /polished/u);
-  assert.ok(rewritten?.text.includes('/note-sync ' + noteId));
+  assert.ok(rewritten?.text.includes(tap('note_sync', noteId)));
   const current = await noteCommand(message('/note-show ' + noteId), rewriteOptions);
   assert.ok(current?.text.includes(correction));
-  assert.ok(current?.text.includes('/note-correct ' + noteId));
+  assert.ok(current?.text.includes(tap('note_correct', noteId)));
   assert.ok(!current?.text.includes(before.url!));
   const original = await noteCommand(message('/note-original ' + noteId), rewriteOptions);
   assert.ok(original?.text.includes(before.transcript!));
@@ -187,7 +188,7 @@ test('an explicit rejected rewrite leaves the saved note and its Docs copy untou
   const reply = await noteCommand(message(`/note-rewrite ${noteId} polished`),
     { ...options, store: { ...store, get: async () => current }, writer, allowModel: async () => true, google });
   assert.match(reply?.text ?? '', /изменил числовые данные/u);
-  assert.ok(reply?.text.includes('/note-show ' + noteId));
+  assert.ok(reply?.text.includes(tap('note_show', noteId)));
   assert.doesNotMatch(reply?.text ?? '', /28\.11\.2026/u);
 });
 

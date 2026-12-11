@@ -120,7 +120,7 @@ const board: ImageDescription = { title: 'План релиза', text: 'Пят�
 test('a recognised photo is saved as an ordinary note with the receipt and the file_id kept apart', async () => {
   const { created, downloads, options } = harness(async () => board);
   const reply = await photoNoteCommand(photoEvent({}, { kind: 'photo', fileId: 'tg-file-id-secret', caption: 'после стендапа' }), options);
-  assert.equal(reply?.text, 'Добавлено · План релиза\n/note-show 11111111-1111-4111-8111-111111111111');
+  assert.equal(reply?.text, 'Добавлено · План релиза\n/note_show_11111111');
   assert.deepEqual(downloads, ['tg-file-id-secret']);
   assert.equal(created.length, 1);
   assert.equal(created[0]!.photo, 'tg-file-id-secret');
@@ -367,8 +367,8 @@ test('the note card offers the photo button and lists mark photo notes, while or
     photoButton: (id: string) => notePhotoButtonData(key, { accountId: 'bot-1', senderId: '4242' }, id),
     photoLabels: { prefix: 'Фото ·', button: 'Показать фото' } };
   const list = await noteCommand(photoEvent({}, { kind: 'text', text: '/notes' }), options);
-  assert.match(list?.text ?? '', /• Фото · План релиза\n\/note-show 3333/u);
-  assert.match(list?.text ?? '', /• План релиза\n\/note-show 5555/u);
+  assert.match(list?.text ?? '', /• Фото · План релиза\n\/note_show_33333333/u);
+  assert.match(list?.text ?? '', /• План релиза\n\/note_show_55555555/u);
   const card = await noteCommand(photoEvent({}, { kind: 'text', text: '/note-show ' + noteId }), options);
   const button = card?.buttons?.find((item) => item.text === 'Показать фото');
   assert.equal(button?.data, notePhotoButtonData(key, { accountId: 'bot-1', senderId: '4242' }, noteId));
@@ -396,7 +396,8 @@ if (nativeUrl) {
         download: async () => ({ bytes: new Uint8Array([1]), mimeType: 'image/jpeg' }), describe: async () => board,
       };
       const reply = await photoNoteCommand(event, options);
-      const id = /\/note-show ([0-9a-f-]{36})/u.exec(reply?.text ?? '')?.[1];
+      const short = /\/note_show_([0-9a-f]{8})\b/u.exec(reply?.text ?? '')?.[1];
+      const id = short ? (await brain.idsByPrefix('owner-one', short))[0] : undefined;
       assert.ok(id);
 
       const note = await brain.get('owner-one', id);

@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -37,8 +38,8 @@ type Options = {
 const uuid = z.uuid();
 const unavailable = { text: 'This booking is unavailable or the terms, quote, or consent changed.' };
 const inactive = { text: agentMessages().inactive };
-const useBooking = '/event-book <contact ID> <quote ID> | optional venue to share';
-const useReplacement = '/event-replace <previous booking ID> <contact ID> <quote ID> | optional venue to share';
+const useBooking = '/event_book <contact ID> <quote ID> | optional venue to share';
+const useReplacement = '/event_replace <previous booking ID> <contact ID> <quote ID> | optional venue to share';
 
 function parse(event: ChannelEvent): { action: string; args: string; review?: string } | null {
   if (event.provider !== 'telegram' || event.provenance !== 'direct' || event.chatId !== event.senderId
@@ -84,12 +85,12 @@ function hasCurrentReply(booking: EventBooking, contact: SupplierContact): boole
 }
 
 function reviewSupplierReply(contactId: string, bookingId?: string): AgentReply {
-  return { text: `Review the current supplier reply and record the updated quote before preparing a booking.\n/event-supplier ${contactId}`
-    + (bookingId ? `\nWithdraw the earlier proposal with /event-book-stop ${bookingId}` : '') };
+  return { text: `Review the current supplier reply and record the updated quote before preparing a booking.\n${tap('event_supplier', contactId)}`
+    + (bookingId ? `\nWithdraw the earlier proposal with ${tap('event_book_stop', bookingId)}` : '') };
 }
 
 function bookingMessage(booking: EventBooking): string {
-  return `Review this booking offer and accept or decline the exact terms by ${booking.expiresAt.toISOString()}.\n\n${booking.termsText}\n\n/supplier-booking ${booking.id}`;
+  return `Review this booking offer and accept or decline the exact terms by ${booking.expiresAt.toISOString()}.\n\n${booking.termsText}\n\n${tap('supplier_booking', booking.id)}`;
 }
 
 const deliveryCopy = {
@@ -136,7 +137,7 @@ function guestView(booking: EventBooking): AgentReply {
   if (booking.cancellation?.state === 'cancelled') {
     return { text: ['Cancellation verified in Google Calendar.',
       `Last booked time · ${formatBookingSlot(booking.timezone, bookingSlot(booking))}`, '', 'Original agreed terms', booking.termsText,
-      '', `Supplier delivery · ${booking.delivered ? 'recorded' : 'pending'}`, `/supplier-delivery ${booking.id}`, ...issues].join('\n') };
+      '', `Supplier delivery · ${booking.delivered ? 'recorded' : 'pending'}`, `${tap('supplier_delivery', booking.id)}`, ...issues].join('\n') };
   }
   if (booking.cancellation && ['accepted', 'writing'].includes(booking.cancellation.state)) {
     return { text: ['Cancellation accepted by both parties.', ...issues].join('\n') };
@@ -148,13 +149,13 @@ function guestView(booking: EventBooking): AgentReply {
   if (booking.state === 'confirmed') {
     const time = booking.currentSlot ? `Current verified time · ${formatBookingSlot(booking.timezone, booking.currentSlot)}\nOriginal agreed terms\n` : '';
     const move = booking.reschedule?.state === 'unapplied'
-      ? `The latest reschedule closed without applying the proposed time.\n/supplier-move ${booking.id} ${booking.reschedule.id}\n\n` : '';
+      ? `The latest reschedule closed without applying the proposed time.\n/supplier_move ${booking.id} ${booking.reschedule.id}\n\n` : '';
     const cancellation = booking.cancellation?.state === 'unapplied'
-      ? `The latest cancellation proposal is closed.\n/supplier-cancel ${booking.id} ${booking.cancellation.id}\n\n` : '';
+      ? `The latest cancellation proposal is closed.\n/supplier_cancel ${booking.id} ${booking.cancellation.id}\n\n` : '';
     return { text: [`Booking confirmed.\n${move}${cancellation}${time}${booking.termsText}`, '',
-      `/supplier-delivered ${booking.id} [HTTPS link]`, `/supplier-delivery ${booking.id}`, ...issues,
-      ...(!booking.complete ? [`/supplier-issue ${booking.id} <details>`] : []),
-      ...(booking.execution?.active ? [`/supplier-run ${booking.id}`] : [])].join('\n') };
+      `${tap('supplier_delivered', booking.id)} [HTTPS link]`, `${tap('supplier_delivery', booking.id)}`, ...issues,
+      ...(!booking.complete ? [`${tap('supplier_issue', booking.id)}`] : []),
+      ...(booking.execution?.active ? [`${tap('supplier_run', booking.id)}`] : [])].join('\n') };
   }
   if (booking.state === 'declined') return { text: 'Booking declined.' };
   if (booking.state !== 'offered') return unavailable;
@@ -193,7 +194,7 @@ async function calendarStatus(booking: EventBooking, owner: EventSourcingIdentit
 }
 
 async function ownerStatus(booking: EventBooking, identity: EventSourcingIdentity, options: Options): Promise<AgentReply> {
-  const previous = booking.replacesBookingId ? `\nPrevious booking · /event-booking ${booking.replacesBookingId}` : '';
+  const previous = booking.replacesBookingId ? `\nPrevious booking · ${tap('event_booking', booking.replacesBookingId)}` : '';
   const contact = booking.state === 'preview' || booking.state === 'offered'
     ? await options.suppliers.get(identity, booking.contactId) : null;
   if (contact && !hasCurrentReply(booking, contact)) return reviewSupplierReply(booking.contactId, booking.id);
@@ -203,12 +204,12 @@ async function ownerStatus(booking: EventBooking, identity: EventSourcingIdentit
     const oldSlot = original && bookingSlot(original);
     const schedule = original && oldSlot && (Date.parse(oldSlot.start) !== Date.parse(booking.start) || Date.parse(oldSlot.end) !== Date.parse(booking.end))
       ? `\nPrevious booked time · ${formatBookingSlot(original.timezone, oldSlot)}\nThe replacement follows the current brief time shown below.` : '';
-    return { text: `${heading} for Telegram account ${booking.recipientId}.${previous}${schedule}\n\n${bookingMessage(booking)}\n\nIf the supplier accepts, brAIn will send an update to this chat and check availability before adding “${booking.eventTitle}” to your private Calendar.\n/event-book-stop ${booking.id}`,
+    return { text: `${heading} for Telegram account ${booking.recipientId}.${previous}${schedule}\n\n${bookingMessage(booking)}\n\nIf the supplier accepts, brAIn will send an update to this chat and check availability before adding “${booking.eventTitle}” to your private Calendar.\n${tap('event_book_stop', booking.id)}`,
       buttons: [{ text: 'Approve and send booking offer', data: `bo:${booking.id}` }] };
   }
   if (booking.state === 'offered') {
     const attempt = bookingAttempt(contact, booking);
-    return { text: `Awaiting supplier confirmation.${previous}\n${deliveryStatus(attempt)}\n/event-booking ${booking.id}\n/event-book-stop ${booking.id}`,
+    return { text: `Awaiting supplier confirmation.${previous}\n${deliveryStatus(attempt)}\n${tap('event_booking', booking.id)}\n${tap('event_book_stop', booking.id)}`,
       ...(!attempt || attempt.state === 'preview' || attempt.state === 'retryable' ? { buttons: [{ text: 'Check booking offer dispatch', data: `bo:${booking.id}` }] } : {}) };
   }
   if (booking.state !== 'confirmed') return { text: `Booking ${booking.state}.` };
@@ -220,17 +221,17 @@ async function ownerStatus(booking: EventBooking, identity: EventSourcingIdentit
       `Organizer preparation · ${booking.ready ? 'ready' : 'pending'}`,
       `Supplier delivery · ${booking.delivered ? 'recorded' : 'pending'}`,
       ...issues,
-      'Review any deposit or refund separately.', `/event-quote-source ${booking.briefId} ${booking.quoteId}`,
-      `/event-cancel-status ${booking.id}`,
-      ...(booking.calendarReleased ? [`/event-quotes ${booking.briefId}`, `/event-replace ${booking.id} <contact ID> <quote ID>`] : [])].join('\n') };
+      'Review any deposit or refund separately.', `/event_quote_source ${booking.briefId} ${booking.quoteId}`,
+      `${tap('event_cancel_status', booking.id)}`,
+      ...(booking.calendarReleased ? [`${tap('event_quotes', booking.briefId)}`, `/event_replace ${booking.id} <contact ID> <quote ID>`] : [])].join('\n') };
   }
   if (booking.cancellation?.state === 'accepted' || booking.cancellation?.state === 'writing') {
     return { text: ['Cancellation accepted by both parties.', 'Calendar cancellation is pending verification.',
-      `/event-cancel-status ${booking.id}`, ...issues].join('\n') };
+      `${tap('event_cancel_status', booking.id)}`, ...issues].join('\n') };
   }
   if (booking.reschedule?.state === 'accepted' || booking.reschedule?.state === 'writing') {
     return { text: ['Reschedule accepted by both parties.', 'Calendar reschedule is pending verification.',
-      `Last verified time · ${formatBookingSlot(booking.timezone, bookingSlot(booking))}`, `/event-move-status ${booking.id}`, ...issues].join('\n') };
+      `Last verified time · ${formatBookingSlot(booking.timezone, bookingSlot(booking))}`, `${tap('event_move_status', booking.id)}`, ...issues].join('\n') };
   }
   const staleMove = booking.reschedule?.state === 'unapplied' && booking.reschedule.failure === 'stale';
   const staleCancellation = booking.cancellation?.state === 'unapplied' && booking.cancellation.failure === 'stale';
@@ -245,20 +246,20 @@ async function ownerStatus(booking: EventBooking, identity: EventSourcingIdentit
   const time = changedCalendar || booking.currentSlot
     ? [`${changedCalendar ? 'Last' : 'Current'} verified time · ${formatBookingSlot(booking.timezone, slot)}`, '', 'Original agreed terms'] : [];
   const move = booking.reschedule?.state === 'unapplied'
-    ? ['The latest reschedule closed without applying the proposed time.', `/event-move-status ${booking.id}`] : [];
+    ? ['The latest reschedule closed without applying the proposed time.', `${tap('event_move_status', booking.id)}`] : [];
   const cancellation = booking.cancellation?.state === 'unapplied'
-    ? ['The latest cancellation proposal is closed.', `/event-cancel-status ${booking.id}`] : [];
+    ? ['The latest cancellation proposal is closed.', `${tap('event_cancel_status', booking.id)}`] : [];
   const canChange = booking.calendarState === 'verified' && !booking.complete && Date.parse(slot.start) > (options.now ?? new Date()).getTime();
   const heading = `Supplier booking confirmed.${previous}`;
   const link = schedule.link ? [{ offset: heading.length + 1 + schedule.link.start, length: schedule.link.end - schedule.link.start, url: schedule.link.url }] : [];
   return { text: [heading, schedule.text, ...move, ...cancellation, '', ...time, booking.termsText, '',
     `Organizer preparation · ${booking.ready ? 'ready' : 'pending'}`, `Supplier delivery · ${booking.delivered ? 'recorded' : 'pending'}`,
     `Organizer receipt · ${booking.complete ? 'complete' : 'pending'}`, ...delivery,
-    ...issues, `/event-ready ${booking.id}`,
-    ...(!booking.complete && !openBookingIssueCount(booking) ? [`/event-complete ${booking.id}`] : []),
-    `/event-delivery ${booking.id}`, ...(!booking.complete ? [`/event-issue ${booking.id} <details>`] : []),
-    ...(booking.calendarState === 'verified' ? [`/event-run ${booking.id}`] : []),
-    ...(canChange ? [`/event-move ${booking.id} YYYY-MM-DD HH:MM`, `/event-cancel ${booking.id}`] : []), `/event-booking ${booking.id}`].join('\n'),
+    ...issues, `${tap('event_ready', booking.id)}`,
+    ...(!booking.complete && !openBookingIssueCount(booking) ? [`${tap('event_complete', booking.id)}`] : []),
+    `${tap('event_delivery', booking.id)}`, ...(!booking.complete ? [`${tap('event_issue', booking.id)}`] : []),
+    ...(booking.calendarState === 'verified' ? [`${tap('event_run', booking.id)}`] : []),
+    ...(canChange ? [`${tap('event_move', booking.id)}`, `${tap('event_cancel', booking.id)}`] : []), `${tap('event_booking', booking.id)}`].join('\n'),
     ...(link.length ? { links: link } : {}) };
 }
 
@@ -346,7 +347,7 @@ export async function eventBookingCommand(event: ChannelEvent, options: Options)
     if (replacing) {
       if (!previous) return unavailable;
       if (!previous.calendarReleased || previous.cancellation?.state !== 'cancelled') {
-        return { text: `The original booking must be cancelled and verified in Google Calendar before you can prepare a replacement.\n/event-cancel-status ${previous.id}` };
+        return { text: `The original booking must be cancelled and verified in Google Calendar before you can prepare a replacement.\n${tap('event_cancel_status', previous.id)}` };
       }
     }
     const contact = await options.suppliers.get(identity, contactId);
@@ -359,7 +360,7 @@ export async function eventBookingCommand(event: ChannelEvent, options: Options)
     const quote = brief && eligible(contact, brief, quoteId, now);
     if (command.review && (!brief || !quote || !options.approvalKey
       || !verifyBookingReview(options.approvalKey, command.review, identity, brief, contact, quote))) {
-      return brief ? { text: `This review is no longer current. Open the latest event status.\n/event-status ${brief.id}` } : unavailable;
+      return brief ? { text: `This review is no longer current. Open the latest event status.\n${tap('event_status', brief.id)}` } : unavailable;
     }
     if (!brief || !quote) return { text: 'Choose the latest complete, unexpired quote for this supplier with matching scope and within the approved budget.' };
     const replyRevision = contact.replies.length;
@@ -375,11 +376,11 @@ export async function eventBookingCommand(event: ChannelEvent, options: Options)
       start: brief.start, end: brief.end, termsText: terms(brief, quote, contact.leadName, language, venue), calendarBinding: google.binding,
       amountMinor: quote.amountMinor, scopeKey: contact.scopeKey, replyRevision, expiresAt, ...(previous ? { replacesBookingId: previous.id } : {}) });
     if (command.review && proposal && proposal.state !== 'preview') {
-      return { text: `Open the saved booking status.\n/event-booking ${proposal.id}` };
+      return { text: `Open the saved booking status.\n${tap('event_booking', proposal.id)}` };
     }
     return proposal ? ownerStatus(proposal, identity, options) : { text: replacing
       ? 'The replacement could not be opened. Check the latest cancellation, any active proposal, and current supplier consent.'
-      : 'The booking could not be opened. Check for an active proposal or use /event-replace after a verified cancellation.' };
+      : 'The booking could not be opened. Check for an active proposal or use /event_replace after a verified cancellation.' };
   }
 
   const booking = supplier ? await store.guest(identity, id) : await store.get(identity, id);
@@ -412,10 +413,10 @@ export async function eventBookingCommand(event: ChannelEvent, options: Options)
   if (action === 'event-book-stop') return await store.withdraw(identity, id) ? { text: 'Booking proposal withdrawn.' } : unavailable;
   const mark = action === 'event-ready' ? 'ready' : action === 'event-complete' ? 'complete' : 'delivered';
   if (mark === 'delivered' && tail !== undefined && !bookingDeliveryReferenceSchema.safeParse(tail).success) {
-    return { text: `Use /supplier-delivered ${id} followed by one HTTPS link, or send the command by itself.` };
+    return { text: `Use ${tap('supplier_delivered', id)} followed by one HTTPS link, or send the command by itself.` };
   }
   const updated = await store.progress(identity, id, mark, tail);
-  return updated ? { text: { ready: 'Organizer preparation recorded.', delivered: `Supplier delivery recorded.\n/supplier-delivery ${id}`,
-    complete: `Organizer receipt recorded. Event marked complete.\n/event-delivery ${id}` }[mark] }
+  return updated ? { text: { ready: 'Organizer preparation recorded.', delivered: `Supplier delivery recorded.\n${tap('supplier_delivery', id)}`,
+    complete: `Organizer receipt recorded. Event marked complete.\n${tap('event_delivery', id)}` }[mark] }
     : { text: 'That update is unavailable for this booking. Check its current status and outstanding steps.' };
 }

@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
@@ -28,9 +29,9 @@ const date = z.iso.date();
 const uuid = z.uuid();
 const time = '(?:[01]\\d|2[0-3]):[0-5]\\d';
 const briefForm = new RegExp(`^(\\d{4}-\\d{2}-\\d{2})\\s+(${time})-(${time})\\s+(\\d{4}-\\d{2}-\\d{2})\\s+(${time})\\s+([1-9]\\d{0,8})$`, 'u');
-const syntax = '/event-brief YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables [| photographer / videographer / av / venue / catering / staff]';
-const edits = '/event-edit <ID> YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables';
-const searchSyntax = '/event-search videographer | Almaty\nphotographer · videographer · av · venue · catering · staff';
+const syntax = '/event_brief YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables [| photographer / videographer / av / venue / catering / staff]';
+const edits = '/event_edit <ID> YYYY-MM-DD HH:MM-HH:MM YYYY-MM-DD HH:MM budget_KZT | city | title | deliverables';
+const searchSyntax = '/event_search videographer | Almaty\nphotographer · videographer · av · venue · catering · staff';
 
 const labels = {
   en: {
@@ -41,11 +42,11 @@ const labels = {
     saved: 'Event brief saved', updated: 'Event brief updated', missing: 'This event brief is unavailable.',
     stale: 'The brief changed or reached its limit. Open the current brief to review it.', full: 'The brief could not be saved. Review dates and existing briefs with /events.',
     leads: 'Sourced leads', progress: 'Event status', owner: 'Link you supplied', public: 'Public portfolio reviewed', publicAv: 'Provider service page reviewed', officialContact: 'Official contact page', availability: 'Availability and price for your event require a provider reply.',
-    listings: 'Listings published by providers', useListing: 'To use a public link in a brief, add it with /event-link. Contact requires separate consent.',
+    listings: 'Listings published by providers', useListing: 'To use a public link in a brief, add it with /event_link. Contact requires separate consent.',
     noLeads: 'No recently reviewed leads for this service in this city. You can add a provider link to a saved brief.',
     searchFailed: 'The provider source is unavailable. Try again or use a link you already have.',
-    invalidLink: 'Use /event-link <ID> | provider name | https://source.example/path',
-    invalidUnlink: 'Use /event-unlink <ID> <lead ID> with an ID shown in the shortlist.',
+    invalidLink: 'Use /event_link <ID> | provider name | https://source.example/path',
+    invalidUnlink: 'Use /event_unlink <ID> <lead ID> with an ID shown in the shortlist.',
     linked: 'Provider link added.', unlinked: 'Provider link removed.',
     deletePreview: 'Delete this brief and its saved shortlist?', deleteButton: 'Delete event brief', deleted: 'Event brief deleted.',
   },
@@ -57,11 +58,11 @@ const labels = {
     saved: 'Бриф сохранён', updated: 'Бриф обновлён', missing: 'Этот бриф недоступен.',
     stale: 'Бриф изменился или список заполнен. Открой актуальный бриф.', full: 'Бриф не сохранён. Проверь даты и существующие брифы через /events.',
     leads: 'Кандидаты с источниками', progress: 'Ход работы', owner: 'Твоя ссылка', public: 'Публичное портфолио проверено', publicAv: 'Страница услуг проверена', officialContact: 'Официальная страница контактов', availability: 'Доступность и цену для твоего мероприятия нужно уточнить у исполнителя.',
-    listings: 'Объявления от исполнителей', useListing: 'Публичную ссылку можно добавить в бриф через /event-link. Для связи нужно отдельное согласие.',
+    listings: 'Объявления от исполнителей', useListing: 'Публичную ссылку можно добавить в бриф через /event_link. Для связи нужно отдельное согласие.',
     noLeads: 'Для этой услуги в этом городе нет недавно проверенных кандидатов. Можно добавить свою ссылку в бриф.',
     searchFailed: 'Источник недоступен. Попробуй ещё раз или добавь свою ссылку.',
-    invalidLink: 'Формат /event-link <ID> | имя исполнителя | https://source.example/path',
-    invalidUnlink: 'Формат /event-unlink <ID> <ID исполнителя>. Возьми его из списка.',
+    invalidLink: 'Формат /event_link <ID> | имя исполнителя | https://source.example/path',
+    invalidUnlink: 'Формат /event_unlink <ID> <ID исполнителя>. Возьми его из списка.',
     linked: 'Ссылка добавлена.', unlinked: 'Ссылка удалена.',
     deletePreview: 'Удалить бриф и сохранённый список исполнителей?', deleteButton: 'Удалить бриф', deleted: 'Бриф удалён.',
   },
@@ -73,11 +74,11 @@ const labels = {
     saved: 'Бриф сақталды', updated: 'Бриф жаңартылды', missing: 'Бұл бриф қолжетімсіз.',
     stale: 'Бриф өзгерген немесе тізім толған. Қазіргі брифті аш.', full: 'Бриф сақталмады. Күндерді және бар брифтерді /events арқылы тексер.',
     leads: 'Дереккөзі бар кандидаттар', progress: 'Іс-шара барысы', owner: 'Өзің берген сілтеме', public: 'Ашық портфолио қаралды', publicAv: 'Қызметтер беті тексерілді', officialContact: 'Ресми байланыс беті', availability: 'Осы іс-шараға бос уақыты мен бағасын орындаушыдан нақтылау керек.',
-    listings: 'Орындаушылар жариялаған ұсыныстар', useListing: 'Ашық сілтемені /event-link арқылы брифке қосуға болады. Байланысу үшін бөлек келісім керек.',
+    listings: 'Орындаушылар жариялаған ұсыныстар', useListing: 'Ашық сілтемені /event_link арқылы брифке қосуға болады. Байланысу үшін бөлек келісім керек.',
     noLeads: 'Бұл қалада осы қызмет бойынша жақында тексерілген кандидаттар табылмады. Брифке өз сілтемеңді қоса аласың.',
     searchFailed: 'Дереккөз қолжетімсіз. Қайталап көр немесе өз сілтемеңді қос.',
-    invalidLink: 'Пішімі /event-link <ID> | орындаушы аты | https://source.example/path',
-    invalidUnlink: 'Пішімі /event-unlink <ID> <орындаушы ID>. Оны тізімнен ал.',
+    invalidLink: 'Пішімі /event_link <ID> | орындаушы аты | https://source.example/path',
+    invalidUnlink: 'Пішімі /event_unlink <ID> <орындаушы ID>. Оны тізімнен ал.',
     linked: 'Сілтеме қосылды.', unlinked: 'Сілтеме өшірілді.',
     deletePreview: 'Бриф пен сақталған орындаушылар тізімін өшіру керек пе?', deleteButton: 'Брифті өшіру', deleted: 'Бриф өшірілді.',
   },
@@ -196,7 +197,7 @@ function showBrief(brief: EventSourcingBrief, copy: Copy, language: BotLanguage)
   const coverage = brief.role === 'av' ? copy.avCoverage : copy.coverage;
   return [brief.title, `${copy.roles[brief.role]} · ${brief.city}`, `${coverage} · ${prettyTime(brief.start, brief.timezone)} – ${prettyTime(brief.end, brief.timezone)} ${brief.timezone}`,
     `${copy.by} · ${prettyTime(brief.replyBy, brief.timezone)} ${brief.timezone}`, `${copy.budget} · ${brief.budgetKzt.toLocaleString(language)} ₸`,
-    `${copy.scope} · ${brief.deliverables}`, `/event-find ${brief.id}`, `/event-show ${brief.id}`].join('\n');
+    `${copy.scope} · ${brief.deliverables}`, `${tap('event_find', brief.id)}`, `${tap('event_show', brief.id)}`].join('\n');
 }
 
 function showLeads(leads: readonly EventLead[], copy: Copy, now: Date, showIds = true, expandedLimit = 3900): string {
@@ -267,7 +268,7 @@ export async function eventSourcingCommand(event: ChannelEvent, options: Options
     const briefs = await store.list(identity);
     if (!await permitted()) return { text: agentMessages(language).inactive };
     if (!briefs.length) return { text: `${copy.empty}\n${syntax}` };
-    return { text: `${copy.list}\n${briefs.map((item) => `• ${item.title} · ${item.city}\n/event-show ${item.id}`).join('\n')}`,
+    return { text: `${copy.list}\n${briefs.map((item) => `• ${item.title} · ${item.city}\n${tap('event_show', item.id)}`).join('\n')}`,
       buttons: briefs.map((item) => ({
         text: `${localMinute(localClock(item.timezone), Date.parse(item.start)).slice(0, 10)} · ${Array.from(item.title).slice(0, 48).join('')}`,
         data: `es:${item.id}`,
@@ -289,11 +290,11 @@ export async function eventSourcingCommand(event: ChannelEvent, options: Options
   if (tail && ['show', 'find', 'leads', 'delete'].includes(command.kind)) return { text: copy.missing };
   const brief = await store.get(identity, id);
   if (!brief) return { text: copy.missing };
-  const unavailable = { text: `${copy.stale}\n/event-show ${id}` };
+  const unavailable = { text: `${copy.stale}\n${tap('event_show', id)}` };
   if (command.kind === 'leads') return { text: showLeads(brief.leads, copy, now) };
   if (command.kind === 'show') {
     if (!await permitted()) return { text: agentMessages(language).inactive };
-    const summary = `${showBrief(brief, copy, language)}\n/event-status ${id}\n/event-leads ${id}\n/event-request ${id} <lead ID>\n/event-contact ${id} <lead ID> <1–3>\n/event-quotes ${id}\n/event-link ${id} | name | https://source.example/path\n/event-delete ${id}`;
+    const summary = `${showBrief(brief, copy, language)}\n${tap('event_status', id)}\n${tap('event_leads', id)}\n/event_request ${id} <lead ID>\n/event_contact ${id} <lead ID> <1–3>\n${tap('event_quotes', id)}\n${tap('event_link', id)}\n${tap('event_delete', id)}`;
     const leads = showLeads(brief.leads, copy, now);
     return { text: summary.length + leads.length < 3998 ? `${summary}\n\n${leads}` : summary,
       buttons: [{ text: copy.progress, data: `es:${id.toLowerCase()}` }] };
@@ -320,13 +321,13 @@ export async function eventSourcingCommand(event: ChannelEvent, options: Options
     if (!await permitted()) return { text: agentMessages(language).inactive };
     const saved = await store.addLeads(identity, id, brief.version, [lead]);
     return saved?.leads.some((item) => eventLeadUrlKey(item.sourceUrl) === eventLeadUrlKey(lead.sourceUrl))
-      ? { text: `${copy.linked}\n/event-show ${id}` } : unavailable;
+      ? { text: `${copy.linked}\n${tap('event_show', id)}` } : unavailable;
   }
   if (command.kind === 'unlink') {
     if (!/^[A-Za-z0-9_-]{1,80}$/u.test(tail)) return { text: copy.invalidUnlink };
     if (!await permitted()) return { text: agentMessages(language).inactive };
     const updated = await store.removeLead(identity, id, brief.version, tail);
-    return updated ? { text: `${copy.unlinked}\n/event-show ${id}` } : unavailable;
+    return updated ? { text: `${copy.unlinked}\n${tap('event_show', id)}` } : unavailable;
   }
   if (command.version === undefined) {
     return { text: `${copy.deletePreview}\n${brief.title}\n${copy.leads} · ${brief.leads.length}`,

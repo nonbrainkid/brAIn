@@ -17,7 +17,7 @@ interface NoteExportReply {
 
 const command = /^\/note-export(?:@\w+)?(?=\s|$)/iu;
 const selectedIds = z.array(z.uuid()).min(1).max(maxExportNotes);
-const usage = '/note-export <ID> [<ID> …] [--original]\n'
+const usage = '/note_export <ID> [<ID> …] [--original]\n'
   + `Выбери до ${maxExportNotes} заметок из /notes. Чтобы включить исходный текст или расшифровку, добавь --original.`;
 
 export async function noteExportCommand(event: ChannelEvent, options: NoteExportOptions): Promise<NoteExportReply | null> {

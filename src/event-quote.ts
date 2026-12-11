@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -109,7 +110,7 @@ const copy = {
 };
 type Copy = typeof copy.en;
 export const supplierQuoteFields = '| price | deposit | minutes | matches/differs/? | taxes included/excluded/? | travel included/excluded/? | YYYY-MM-DD HH:MM or ? | deliverables | cancellation or ?';
-const syntax = `/event-quote <brief ID> <lead ID> ${supplierQuoteFields} | original reply`;
+const syntax = `/event_quote <brief ID> <lead ID> ${supplierQuoteFields} | original reply`;
 const leadsPattern = /^[A-Za-z0-9_-]{1,80}$/u;
 
 function localTime(value: string, timezone: string): string {
@@ -196,7 +197,7 @@ function comparison(brief: EventSourcingBrief, quotes: EventQuote[], now: Date, 
     brief.leads.find(({ id }) => id === quote.leadId)?.name ?? quote.leadId,
     ...terms(brief, quote, words, language), quoteStatus(brief, quote, now, words, evidenceNotices.get(quote.id)),
     ...(offerDetails ? [`${words.deliverables} · ${short(quote.deliverables)}`, `${words.cancellation} · ${short(quote.cancellation ?? words.unknown)}`] : []),
-    `/event-quote-source ${brief.id} ${quote.id}`,
+    `/event_quote_source ${brief.id} ${quote.id}`,
   ].join('\n')).join('\n\n');
   const details = render(true);
   return { text: `${words.comparison}\n${details.length < 3900 ? details : render(false)}` };
@@ -220,7 +221,7 @@ export async function eventQuoteCommand(event: ChannelEvent, options: Options): 
   const reviewingReply = action === 'event-quote-reply';
   const capturing = action === 'event-quote' || reviewingReply;
   const invalid = { text: reviewingReply
-    ? `${words.replyUsage}\n/event-quote-reply <contact ID> <reply number> ${supplierQuoteFields}`
+    ? `${words.replyUsage}\n/event_quote_reply <contact ID> <reply number> ${supplierQuoteFields}`
     : `${words.usage}\n${syntax}` };
   if (!id || !z.uuid().safeParse(id).success || extra !== undefined || (!capturing && raw.length)) {
     return capturing ? invalid : { text: words.missing };
@@ -230,7 +231,7 @@ export async function eventQuoteCommand(event: ChannelEvent, options: Options): 
   const contact = reviewingReply ? await options.suppliers?.get(identity, id) : undefined;
   const revision = Number(reference);
   if (reviewingReply && (!reference || !/^[1-9]\d?$/u.test(reference) || revision > maxSupplierReplyRevision)) return invalid;
-  const stale = { text: `${words.replyChanged}\n/event-supplier ${id}` };
+  const stale = { text: `${words.replyChanged}\n${tap('event_supplier', id)}` };
   if (reviewingReply && (!contact || contact.state !== 'bound' || !contact.recipientId || contact.expiresAt <= now
     || contact.replyOverflow || contact.replies.length !== revision)) return stale;
   const brief = await options.store.get(identity, contact?.briefId ?? id);
@@ -238,7 +239,7 @@ export async function eventQuoteCommand(event: ChannelEvent, options: Options): 
   if (contact && contact.scopeKey !== quoteScopeKey(brief)) return stale;
   const quotes = brief.quotes ?? [];
   const lead = brief.leads.find((item) => item.id === (contact?.leadId ?? reference));
-  const notice = { text: `${words.changed}\n/event-quotes ${id}` };
+  const notice = { text: `${words.changed}\n${tap('event_quotes', id)}` };
 
   if (action === 'event-quotes') {
     if (reference && !leadsPattern.test(reference)) return { text: words.missing };
@@ -319,5 +320,5 @@ export async function eventQuoteCommand(event: ChannelEvent, options: Options): 
 }
 
 function quoteSavedReply({ brief, quote }: { brief: EventSourcingBrief; quote: EventQuote }, now: Date, words: Copy): AgentReply {
-  return { text: `${words.saved}\n${quoteStatus(brief, quote, now, words)}\n/event-quotes ${brief.id}\n/event-quote-source ${brief.id} ${quote.id}` };
+  return { text: `${words.saved}\n${quoteStatus(brief, quote, now, words)}\n${tap('event_quotes', brief.id)}\n/event_quote_source ${brief.id} ${quote.id}` };
 }

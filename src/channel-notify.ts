@@ -14,7 +14,7 @@ export interface ChannelNotifierWhatsApp {
 
 /**
  * Proactive messages (reminders, briefs, answers to invitations) for a canonical sender. Telegram unless the account
- * chose its linked WhatsApp (/notify-via whatsapp) or is WhatsApp-only. WhatsApp free-form messages need the 24-hour
+ * chose its linked WhatsApp (/notify_via whatsapp) or is WhatsApp-only. WhatsApp free-form messages need the 24-hour
  * customer service window: outside it a linked account falls back to Telegram and a WhatsApp-only account is skipped
  * with a logged reason (message templates are not used).
  */

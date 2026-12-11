@@ -126,7 +126,7 @@ test('an accepted cancellation past the booking start closes without provider ca
   for (let request = 0; request < 2; request++) {
     const status = await eventBookingCancellationCommand(message(ownerStatus), options);
     assert.match(status?.text ?? '', /booking start passed/i);
-    assert.doesNotMatch(status?.text ?? '', /event-replace/i);
+    assert.doesNotMatch(status?.text ?? '', /event_replace/i);
   }
   assert.equal(booking.calendarReleased, undefined);
 });
@@ -171,7 +171,7 @@ for (const afterClaim of [false, true]) {
     const supplierView = await eventBookingCancellationCommand(message(supplierStatus, supplier), options);
     for (const status of [organizerView, supplierView]) {
       assert.match(status?.text ?? '', /Calendar event changed.*proposal is closed/i);
-      assert.doesNotMatch(status?.text ?? '', /event-replace|calendar\.google\.com|private-booking-fixture/);
+      assert.doesNotMatch(status?.text ?? '', /event_replace|calendar\.google\.com|private-booking-fixture/);
     }
     assert.equal(closes, 1);
     assert.equal(booking.calendarReleased, undefined);
@@ -210,15 +210,15 @@ test('an uncertain cancellation stays pending past cutoff until a separate read 
   now.setTime(Date.parse(start));
   const pending = await eventBookingCancellationCommand(message(ownerStatus), options);
   assert.match(pending?.text ?? '', /pending verification/i);
-  assert.doesNotMatch(pending?.text ?? '', /event-replace/i);
+  assert.doesNotMatch(pending?.text ?? '', /event_replace/i);
   assert.equal(booking.cancellation.state, 'writing');
   deleted = true;
   const closed = await eventBookingCancellationCommand(message(ownerStatus), options);
   assert.match(closed?.text ?? '', /verified in Google Calendar/i);
-  assert.ok(closed?.text.includes(`/event-replace ${bookingId}`));
+  assert.ok(closed?.text.includes(`/event_replace ${bookingId}`));
   const supplierView = await eventBookingCancellationCommand(message(supplierStatus, supplier), options);
   assert.match(supplierView?.text ?? '', /verified in Google Calendar/i);
-  assert.doesNotMatch(supplierView?.text ?? '', /event-replace|calendar\.google\.com|private-booking-fixture/);
+  assert.doesNotMatch(supplierView?.text ?? '', /event_replace|calendar\.google\.com|private-booking-fixture/);
   assert.equal(deletes, 1);
 });
 
@@ -235,13 +235,13 @@ test('only the organizer status adopts a previously verified cancellation', asyn
   for (const view of [message(supplierStatus, supplier), message(`/event-cancel ${bookingId}`),
     message(ownerStatus, { ...owner, senderId: '303' })]) {
     const status = await eventBookingCancellationCommand(view, options);
-    assert.doesNotMatch(status?.text ?? '', /event-replace/i);
+    assert.doesNotMatch(status?.text ?? '', /event_replace/i);
     assert.equal(adoptions, 0);
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     const status = await eventBookingCancellationCommand(message(ownerStatus), options);
     assert.match(status?.text ?? '', /verified in Google Calendar/i);
-    assert.ok(status?.text.includes(`/event-replace ${bookingId}`));
+    assert.ok(status?.text.includes(`/event_replace ${bookingId}`));
   }
   assert.equal(adoptions, 1);
 });

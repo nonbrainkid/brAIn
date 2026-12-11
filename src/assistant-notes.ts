@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import type { AgentAccount, AgentReply } from './agent.js';
@@ -46,24 +47,24 @@ const memoryGuidance = [
     organization: /^(?:(?:добавь|перенеси|импортируй|перешли|скопируй|синхронизируй|разметь|организуй)\s+(?:(?:мои|все|сохран[её]нные|эти)\s+)*(?:записи|заметки)(?=$|[\s,.:])|(?:сделай|создай|настрой)\s+(?:там\s+)?(?:теговую систему|систему тегов))/iu,
     introduction: 'Да. Можешь написать или надиктовать «Запиши заметку…». Сохраню заметку и её исходный текст или расшифровку.',
     example: 'Потом спроси «Что я записал про проект?» и открой источник из ответа.',
-    notion: 'Открой /notes и выбери нужные записи. /settings показывает подключение Notion. Подготовь колонку тегов через /note-notion-setup. Затем нажми «Скопировать в Notion» в карточке или отправь /note-notion <ID> [ещё ID] для группы до четырёх заметок.',
-    tags: 'В brAIn можно разметить выбранную заметку командой /note-tags <ID> учёба, проект.',
+    notion: 'Открой /notes и выбери нужные записи. /settings показывает подключение Notion. Подготовь колонку тегов через /note_notion_setup. Затем нажми «Скопировать в Notion» в карточке или отправь /note_notion <ID> [ещё ID] для группы до четырёх заметок.',
+    tags: 'В brAIn можно разметить выбранную заметку командой /note_tags <ID> учёба, проект.',
   },
   {
     capability: /^(?:екінші ми(?:ың)? (?:бар ма|қосылды ма|жұмыс істей ме)|екінші ми қалай жұмыс істейді|екінші ми деген не)[?!.\s]*$/iu,
     organization: /^(?:(?:менің\s+)?(?:барлық\s+)?жазбаларымды\s+.*(?:көшір|тасымалда|қос)|.*тег(?:тер)? жүйесін\s+(?:құр|бапта))/iu,
     introduction: 'Иә. Мәтінмен немесе дауыспен «Жазба сақта…» деп жібер. Жазбамен бірге бастапқы мәтінді немесе дауыстың транскриптін сақтаймын.',
     example: 'Кейін «Жоба туралы не жаздым?» деп сұра. Жауаптан жазбаның дереккөзін аша аласың.',
-    notion: '/notes арқылы керек жазбаларды таңда. Notion қосылымын /settings арқылы тексер. Тегтер бағанын /note-notion-setup пәрменімен дайында. Содан кейін /note-notion <ID> [тағы ID] пәрменімен төрт жазбаға дейін көшір.',
-    tags: 'brAIn ішіндегі бір жазбаға тег қосу үшін /note-tags <ID> оқу, жоба пәрменін жібер.',
+    notion: '/notes арқылы керек жазбаларды таңда. Notion қосылымын /settings арқылы тексер. Тегтер бағанын /note_notion_setup пәрменімен дайында. Содан кейін /note_notion <ID> [тағы ID] пәрменімен төрт жазбаға дейін көшір.',
+    tags: 'brAIn ішіндегі бір жазбаға тег қосу үшін /note_tags <ID> оқу, жоба пәрменін жібер.',
   },
   {
     capability: /^(?:(?:do you have|have you got|is there) (?:a |the )?second brain|(?:how does|does) (?:your|the) second brain work|(?:is (?:your|the) second brain (?:ready|available)|what is (?:your |a |the )?second brain))[?!.\s]*$/iu,
     organization: /^(?:(?:move|import|add|copy|sync|organize|tag)\s+(?:(?:my|all|these|saved|existing|the)\s+)*notes\b|(?:set up|create)\s+(?:a\s+)?(?:tag system|tagging system)\b)/iu,
     introduction: 'Yes. Say or type “Save a note…” and I’ll keep the note and its original text or transcript.',
     example: 'Later, ask “What did I note about the project?” and open the source from my reply.',
-    notion: 'Open /notes and choose the notes to copy. /settings shows whether Notion is connected. Prepare the tags column with /note-notion-setup. Then use /note-notion <ID> [more IDs] to copy up to four notes.',
-    tags: 'To tag an individual brAIn note, use /note-tags <ID> study, project.',
+    notion: 'Open /notes and choose the notes to copy. /settings shows whether Notion is connected. Prepare the tags column with /note_notion_setup. Then use /note_notion <ID> [more IDs] to copy up to four notes.',
+    tags: 'To tag an individual brAIn note, use /note_tags <ID> study, project.',
   },
 ];
 
@@ -81,7 +82,7 @@ function noteButtonCommand(event: ChannelEvent): string | undefined {
     || event.input.kind !== 'decision') return undefined;
   const match = /^n:([so]):([\da-f-]{36})$/u.exec(event.input.data);
   if (!match) return undefined;
-  return `/note-${match[1] === 'o' ? 'original' : 'show'} ${match[2]}`;
+  return `/note-${match[1] === 'o' ? 'original' : 'show'} ${match[2]}`; // internal-command: handed straight to the handler
 }
 
 function tagsLine(note: SecondBrainNote): string {
@@ -112,7 +113,7 @@ function renderNoteLinks(id: string, links: SecondBrainNoteLinks): AgentReply {
     for (const { note, tags } of entries) {
       position++;
       lines.push(`${position}. ${linkedNoteTitle(note.title, 80)}${tags.length ? ` · ${tags.join(', ')}` : ''}`,
-        `/note-show ${note.id}`);
+        `${tap('note_show', note.id)}`);
       if (!buttons.has(note.id) && buttons.size < 6) {
         buttons.set(note.id, { text: `${position}. ${linkedNoteTitle(note.title, 40)}`, data: `n:s:${note.id}` });
       }
@@ -120,8 +121,8 @@ function renderNoteLinks(id: string, links: SecondBrainNoteLinks): AgentReply {
   }
   if (!position) lines.push('Связей и совпадений по тегам пока нет.');
   if (links.truncated) lines.push('', 'Показаны первые результаты.');
-  lines.push('', 'Добавить ссылку из этой заметки', `/note-link ${id} <ID другой заметки>`);
-  if (links.outgoing.length) lines.push('Удалить исходящую ссылку', `/note-unlink ${id} <ID другой заметки>`);
+  lines.push('', 'Добавить ссылку из этой заметки', `/note_link ${id} <ID другой заметки>`);
+  if (links.outgoing.length) lines.push('Удалить исходящую ссылку', `/note_unlink ${id} <ID другой заметки>`);
   return { text: lines.join('\n'), buttons: [...buttons.values(), { text: 'К заметке', data: `n:s:${id}` }] };
 }
 
@@ -146,7 +147,7 @@ export async function noteLinksCommand(event: ChannelEvent, options: NoteLinksCo
   }
   const from = noteId.safeParse(args[0]);
   if (command === 'note-links') {
-    if (args.length !== 1 || !from.success) return { text: '/note-links <ID заметки>' };
+    if (args.length !== 1 || !from.success) return { text: '/note_links <ID заметки>' };
     const id = from.data.toLowerCase();
     await checkAccess();
     const links = await store.linkedNotes(subject, id);
@@ -155,7 +156,7 @@ export async function noteLinksCommand(event: ChannelEvent, options: NoteLinksCo
   }
   const to = noteId.safeParse(args[1]);
   if (args.length !== 2 || !from.success || !to.success) {
-    return { text: `/${command} <ID первой заметки> <ID второй заметки>\nНайди ID через /notes.` };
+    return { text: `/${command.replaceAll('-', '_')} <ID первой заметки> <ID второй заметки>\nНайди ID через /notes.` };
   }
   const id = from.data.toLowerCase();
   const target = to.data.toLowerCase();
@@ -182,7 +183,7 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
   const tags = /^\/note-tags(?:@[\w_]+)?(?:\s+(\S+)(?:\s+(.+))?)?\s*$/iu.exec(text.trim());
   if (tags) {
     const [, id, value] = tags;
-    const usage = '/note-tags <ID> тег, ещё тег\nДо 4 тегов. Для очистки: /note-tags <ID> clear';
+    const usage = '/note_tags <ID> тег, ещё тег\nДо 4 тегов. Для очистки: /note_tags <ID> clear';
     if (!id || !value) return { text: usage };
     const selected = noteTagsSchema.safeParse(value === 'clear' ? [] : value.split(',').map((tag) => tag.trim()));
     if (!selected.success) return { text: usage };
@@ -191,7 +192,7 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
     await checkLease();
     try {
       const updated = await store.setTags(subject, id, selected.data, before.lastEditedAt);
-      return { text: updated ? `${updated.title}${tagsLine(updated) || '\nТеги удалены.'}\n/note-show ${id}`
+      return { text: updated ? `${updated.title}${tagsLine(updated) || '\nТеги удалены.'}\n${tap('note_show', id)}`
         : 'Заметка недоступна. Открой актуальный список через /notes.' };
     } catch (error) {
       if (!(error instanceof SecondBrainConflictError)) throw error;
@@ -200,7 +201,7 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
   }
   const syncCommand = /^\/note-sync(?:@[\w_]+)?(?:\s+([^\s]+))?\s*$/iu.exec(text);
   if (syncCommand) {
-    if (!syncCommand[1]) return { text: '/note-sync <ID заметки>' };
+    if (!syncCommand[1]) return { text: '/note_sync <ID заметки>' };
     if (!google) return { text: 'Для отправки заметки в Docs подключи Google через /google.' };
     const note = await store.get(subject, syncCommand[1]);
     if (!note || note.status !== 'open') return { text: 'Заметка не найдена. Список можно открыть через /notes.' };
@@ -216,7 +217,7 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
       if (error instanceof NotionWorkspaceError && error.code === 'conflict') {
         return { text: 'Копия в Docs отличается от последней сохранённой версии или недоступна. Заметка в brAIn доступна через /notes.' };
       }
-      return { text: 'Заметка есть в brAIn. Google Docs пока не подтвердил копирование. Попробуй /note-sync позже.' };
+      return { text: 'Заметка есть в brAIn. Google Docs пока не подтвердил копирование. Попробуй /note_sync позже.' };
     }
   }
   const rewrite = /^\/note-rewrite(?:@[\w_]+)?(?:\s+(.*))?$/iu.exec(text.trim());
@@ -233,8 +234,8 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
     try {
       const updated = await store.correct(subject, command.id, command.text, before.lastEditedAt);
       if (!updated) return { text: 'Заметка недоступна. Открой актуальный список через /notes.' };
-      return { text: `Заметка исправлена в brAIn.\n/note-show ${updated.id}\n/note-original ${updated.id}`
-        + (updated.url && !currentNoteDocumentUrl(updated) ? `\nОбновить копию в Docs · /note-sync ${updated.id}` : '') };
+      return { text: `Заметка исправлена в brAIn.\n${tap('note_show', updated.id)}\n${tap('note_original', updated.id)}`
+        + (updated.url && !currentNoteDocumentUrl(updated) ? `\nОбновить копию в Docs · ${tap('note_sync', updated.id)}` : '') };
     } catch (error) {
       if (!(error instanceof SecondBrainConflictError)) throw error;
       return { text: 'Заметка изменилась. Открой актуальную версию через /notes и повтори команду.' };
@@ -246,14 +247,14 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
       await store.setStyle(subject, command.mode, event.receivedAt);
     }
     const mode = command.mode ?? await store.style(subject);
-    return { text: `Режим заметок · ${mode}\nverbatim — дословно\nclean — убрать запинки и слова-паразиты\npolished — также яснее изложить и структурировать\n\n/note-style clean` };
+    return { text: `Режим заметок · ${mode}\nverbatim — дословно\nclean — убрать запинки и слова-паразиты\npolished — также яснее изложить и структурировать\n\n/note_style clean` };
   }
   if (command.kind === 'recall') {
     const notes = await store.recall(subject, command.query, 8);
     await checkLease();
     if (!notes.length) return { text: 'Заметки не найдены. Напиши /note и текст или надиктуй «Запиши заметку…».' };
     const photoPrefix = options.photoLabels?.prefix ?? 'Фото ·';
-    return { text: notes.map((note) => `• ${note.photo ? `${photoPrefix} ` : ''}${boundNoteText(note.title, 100)}${tagsLine(note)}\n/note-show ${note.id}`).join('\n\n') };
+    return { text: notes.map((note) => `• ${note.photo ? `${photoPrefix} ` : ''}${boundNoteText(note.title, 100)}${tagsLine(note)}\n${tap('note_show', note.id)}`).join('\n\n') };
   }
   const note = await store.get(subject, command.id);
   await checkLease();
@@ -264,14 +265,14 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
   const pages = Math.ceil(characters.length / charsPerPage);
   const page = Math.min(Number(pageMatch?.[2] ?? 1), pages);
   const content = characters.slice((page - 1) * charsPerPage, page * charsPerPage).join('');
-  const next = page < pages ? `\n\n/note-${command.original ? 'original' : 'show'} ${note.id} ${page + 1}` : '';
+  const next = page < pages ? `\n\n${tap(command.original ? 'note_original' : 'note_show', note.id, page + 1)}` : '';
   const action = !command.original && page === pages
-    ? `\n\n/note-original ${note.id}\n/note-correct ${note.id} <обновлённый текст>\n/note-rewrite ${note.id} polished`
-      + (event.provider === 'telegram' ? `\n/note-forget ${note.id}` : '') : '';
+    ? `\n\n${tap('note_original', note.id)}\n${tap('note_correct', note.id)}\n${tap('note_rewrite', note.id, 'polished')}`
+      + (event.provider === 'telegram' ? `\n${tap('note_forget', note.id)}` : '') : '';
   // A current Google Docs copy is a tappable label; the raw document URL is never printed.
   const documentUrl = command.original ? undefined : safeReplyUrl(currentNoteDocumentUrl(note));
   const document = command.original ? '' : documentUrl ? 'Копия в Google Docs'
-    : note.url && !currentNoteDocumentUrl(note) ? `Обновить копию в Docs · /note-sync ${note.id}` : '';
+    : note.url && !currentNoteDocumentUrl(note) ? `Обновить копию в Docs · ${tap('note_sync', note.id)}` : '';
   const originalLabel = note.transcript ? ' · расшифровка' : ' · исходник';
   const head = `${note.title}${command.original ? originalLabel : tagsLine(note)}${pages > 1 ? ` · ${page}/${pages}` : ''}\n\n${content}${document ? '\n\n' : ''}`;
   return {
@@ -292,7 +293,7 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
 async function rewriteNote(argument: string, options: NoteCommandOptions): Promise<AgentReply> {
   const [id, requested, extra] = argument.split(/\s+/u);
   const requestedMode = noteStyles.find((style) => style === requested?.toLowerCase());
-  if (!id || extra || (requested && !requestedMode)) return { text: '/note-rewrite <ID заметки> [verbatim|clean|polished]' };
+  if (!id || extra || (requested && !requestedMode)) return { text: '/note_rewrite <ID заметки> [verbatim|clean|polished]' };
   const { store, vault, google, checkLease, writer, allowModel, reportUsage } = options;
   const subject = vault.subject;
   const before = await store.get(subject, id);
@@ -311,7 +312,7 @@ async function rewriteNote(argument: string, options: NoteCommandOptions): Promi
           content: { kind: 'text', text: source }, origin: 'command', mode, title: before.title, reportUsage, allowFallback: allowModel,
         });
         if (draft.mode !== mode) {
-          return { text: `Редактор изменил числовые данные. Текущая версия заметки сохранена.\n/note-show ${id}` };
+          return { text: `Редактор изменил числовые данные. Текущая версия заметки сохранена.\n${tap('note_show', id)}` };
         }
         body = draft.body;
       } catch (error) {
@@ -329,9 +330,9 @@ async function rewriteNote(argument: string, options: NoteCommandOptions): Promi
     if (!updated) return { text: 'Заметка недоступна. Открой актуальный список через /notes.' };
   }
   const note = updated;
-  const summary = `Заметка · ${note.title} · ${note.mode}\n/note-show ${note.id}`;
+  const summary = `Заметка · ${note.title} · ${note.mode}\n${tap('note_show', note.id)}`;
   if (note.correctedSource !== undefined) {
-    return { text: note.url && !currentNoteDocumentUrl(note) ? `${summary}\nОбновить копию в Docs · /note-sync ${note.id}` : summary };
+    return { text: note.url && !currentNoteDocumentUrl(note) ? `${summary}\nОбновить копию в Docs · ${tap('note_sync', note.id)}` : summary };
   }
   if (!google) {
     return { text: note.url && note !== before ? `${summary}\nВерсия в brAIn сохранена. Для обновления Docs подключи Google.` : summary };
@@ -345,7 +346,7 @@ async function rewriteNote(argument: string, options: NoteCommandOptions): Promi
     if (error instanceof NotionWorkspaceError && error.code === 'conflict') {
       return { text: `${summary}\nСохранил версию в brAIn. В Docs есть другая версия или документ недоступен.` };
     }
-    return { text: `${summary}\nДокумент пока не обновился. Повтори через /note-sync ${note.id}.` };
+    return { text: `${summary}\nДокумент пока не обновился. Повтори через ${tap('note_sync', note.id)}.` };
   }
 }
 

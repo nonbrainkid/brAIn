@@ -62,8 +62,8 @@ test('without the free/busy scope the request is never sent and the error says s
   assert.equal(sent, 0);
   const lookup = await lookupColleagues(api, ['aidar@example.com'], checkedWindow);
   assert.deepEqual(lookup, { kind: 'scope' });
-  assert.match(colleagueSummary('ru', lookup, 1), /\/google-reconnect/u);
-  assert.match(colleagueSummary('en', lookup, 1), /\/google-reconnect[^]*free\/busy/u);
+  assert.match(colleagueSummary('ru', lookup, 1), /\/google_reconnect/u);
+  assert.match(colleagueSummary('en', lookup, 1), /\/google_reconnect[^]*free\/busy/u);
   assert.equal(await freeBusyApi(partialAnswer).hasScope(GOOGLE_FREEBUSY_SCOPE), true);
   assert.equal(await new GoogleApi({ accessToken: async () => 'demo' }).hasScope(GOOGLE_FREEBUSY_SCOPE), false);
 });
@@ -157,8 +157,8 @@ test('/meet-group without the free/busy permission still works through links and
     groupOptions({ queryFreeBusy: api.queryFreeBusy.bind(api), hasScope: api.hasScope.bind(api) }, prepared as unknown[]));
   assert.equal(prepared[0]!.size, 2);
   assert.equal(prepared[0]!.colleagues, undefined);
-  assert.match(reply?.text ?? '', /\/google-reconnect/u);
-  assert.match(reply?.text ?? '', /\/meet-group-vote|t\.me|meet-group-view/u);
+  assert.match(reply?.text ?? '', /\/google_reconnect/u);
+  assert.match(reply?.text ?? '', /\/meet_group_vote|t\.me|meet_group_view/u);
 });
 
 test('/meet-group applies remembered preferences and reports when they removed every time', async () => {

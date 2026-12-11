@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -21,7 +22,7 @@ type Request = { kind: 'move' | 'cancel' | 'change' | 'approve'; id: string; val
 
 const copy = {
   en: {
-    usage: 'Use /meet-group-move ID YYYY-MM-DD HH:MM with a new local start, or /meet-group-cancel ID.',
+    usage: 'Use /meet_group_move ID YYYY-MM-DD HH:MM with a new local start, or /meet_group_cancel ID.',
     missing: 'This group meeting is unavailable.',
     inviteFirst: 'Calendar must verify the group invitations before changes here.',
     elapsed: 'Choose a valid future time before this meeting starts.',
@@ -41,7 +42,7 @@ const copy = {
     cancelled: 'Group meeting cancelled in Google Calendar',
   },
   ru: {
-    usage: 'Укажи новое местное время через /meet-group-move ID ГГГГ-ММ-ДД ЧЧ:ММ или используй /meet-group-cancel ID.',
+    usage: 'Укажи новое местное время через /meet_group_move ID ГГГГ-ММ-ДД ЧЧ:ММ или используй /meet_group_cancel ID.',
     missing: 'Эта групповая встреча недоступна.',
     inviteFirst: 'Сначала Google Calendar должен подтвердить групповые приглашения.',
     elapsed: 'Выбери точное новое время в будущем до начала встречи.',
@@ -61,7 +62,7 @@ const copy = {
     cancelled: 'Групповая встреча отменена в Google Calendar',
   },
   kk: {
-    usage: 'Жаңа жергілікті уақыт үшін /meet-group-move ID ЖЖЖЖ-АА-КК СС:ММ, ал тоқтату үшін /meet-group-cancel ID пәрменін қолдан.',
+    usage: 'Жаңа жергілікті уақыт үшін /meet_group_move ID ЖЖЖЖ-АА-КК СС:ММ, ал тоқтату үшін /meet_group_cancel ID пәрменін қолдан.',
     missing: 'Бұл топтық кездесу қолжетімсіз.',
     inviteFirst: 'Алдымен Google Calendar топтық шақыруларды растауы керек.',
     elapsed: 'Кездесу басталмай тұрып болашақтағы нақты уақытты таңда.',
@@ -98,7 +99,7 @@ function parse(event: ChannelEvent): Request | null {
   return match ? { kind: match[1]!.toLowerCase() as 'move' | 'cancel' | 'change', id: match[2] ?? '', value: match[3] } : null;
 }
 
-function progress(id: string) { return `/meet-group-change ${id}`; }
+function progress(id: string) { return `${tap('meet_group_change', id)}`; }
 
 function lastSlot(proposal: GroupMeeting): Slot | undefined {
   const slot = proposal.calendarChange?.current;
@@ -112,7 +113,7 @@ function reply(snapshot: GroupInvitationSnapshot, messages: Copy): AgentReply {
   const slot = lastSlot(proposal);
   if (!slot) return { text: `${messages.cancelled} · ${proposal.title}` };
   return { text: [`${current ? messages.moved : messages.existing} · ${proposal.title}`, formatSlot(slot, proposal.timezone),
-    `/meet-group-move ${proposal.id} YYYY-MM-DD HH:MM`, `/meet-group-cancel ${proposal.id}`].join('\n') };
+    `${tap('meet_group_move', proposal.id)}`, `${tap('meet_group_cancel', proposal.id)}`].join('\n') };
 }
 
 function preview(snapshot: GroupInvitationSnapshot, attempt: Attempt, messages: Copy): AgentReply {
@@ -150,7 +151,7 @@ export async function groupMeetingChangeCommand(event: ChannelEvent, options: Op
   const { proposal, attempt: invitation } = snapshot;
   const original = proposal.selectedSlot === undefined ? undefined : proposal.slots[proposal.selectedSlot];
   if (!original || !proposal.booking || invitation?.stage !== 'verified') {
-    return { text: `${messages.inviteFirst}\n/meet-group-invite ${id}` };
+    return { text: `${messages.inviteFirst}\n${tap('meet_group_invite', id)}` };
   }
 
   const attempt = proposal.calendarChange?.attempt;

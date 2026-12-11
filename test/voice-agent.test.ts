@@ -569,7 +569,7 @@ test('the planner proposal is only a proposal: the number must be typed now and 
   assert.match((await planning.run(plan({ phone: '+7 701 000 00 12' }), { authored, audio: false, language: 'ru' })).text,
     /напишите текстом в этом же сообщении/u, 'a number the author did not type');
   assert.match((await planning.run(plan({ goal: 'забронируй зал и оплати предоплату' }), { authored, audio: false, language: 'ru' })).text,
-    /\/call-to/u, 'a goal the author did not write');
+    /\/call_to/u, 'a goal the author did not write');
   assert.match((await planning.run(plan({}), { audio: true, language: 'ru' })).text, /напишите текстом/u, 'never from a voice note');
   const card = await planning.run(plan({ callee: 'кейтеринг' }), { authored, audio: false, language: 'ru' });
   assert.match(card.text, /Позвонить \(кейтеринг\) на \+7 727 \*\*\*-\*\*-34\?/u);

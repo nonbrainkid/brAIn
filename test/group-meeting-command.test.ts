@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
@@ -100,14 +101,14 @@ test('creates an owner-scoped poll from free slots and replays the original link
   const response = await groupMeetingCommand(message(command), settings);
   assert.ok(response);
   assert.match(response.text, /Guest responses · 0\/3/u);
-  assert.ok(response.text.includes(`/meet-group-status ${meetingId}`));
+  assert.ok(response.text.includes(`${tap('meet_group_status', meetingId)}`));
   for (const token of tokens) assert.ok(response.text.includes(`https://t.me/fixture_brain_bot?start=group_${token}`));
   assert.equal(response.buttons, undefined);
   assert.deepEqual(await groupMeetingCommand(message(command), { ...settings, now: new Date('2026-12-01') }), response);
   assert.equal(writes, 1);
   assert.equal(availabilityReads, 1);
   const manual = await groupMeetingCommand(message(command), { ...settings, botUsername: undefined });
-  for (const token of tokens) assert.ok(manual?.text.includes(`/meet-group-view ${token}`));
+  for (const token of tokens) assert.ok(manual?.text.includes(`/meet_group_view ${token}`));
 });
 
 test('guest view and voting bypass membership and show only that guest’s selected times', async () => {

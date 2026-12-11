@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
@@ -79,7 +80,7 @@ test('schedules the reviewed due day and local time from slash and direct RU, EN
   ] as const) {
     const reply = await taskDeadlineReminderCommand(event(command), config);
     assert.match(reply?.text ?? '', headline);
-    assert.ok(reply?.text.includes('/remind-cancel ' + recordId));
+    assert.ok(reply?.text.includes(tap('remind_cancel', recordId)));
     assert.ok(reply?.text.includes('/reminders'));
   }
   assert.equal(captures, 6);
@@ -109,7 +110,7 @@ test('shows approximate or duplicate matches as numbered choices before a later 
   const config = options(workspace);
   config.expand = async () => assert.fail('Existing candidates are sufficient');
   const one = await taskDeadlineReminderCommand(event('/remind-task 1 19:00 routing capstone'), config);
-  assert.match(one?.text ?? '', /\/remind-task 1 19:00 #1\n1\. Review packet/u);
+  assert.match(one?.text ?? '', /\/remind_task 1 19:00 #1\n1\. Review packet/u);
   assert.doesNotMatch(one?.text ?? '', /Routing capstone|fixture-binding/u);
   assert.deepEqual(one?.taskList, [{ id: 'gtask:fixture-binding:personal:shared', etag: '"other-v1"' }]);
   const quotedApproximation = await taskDeadlineReminderCommand(event('/remind-task 1 19:00 "routing capstone"'), config);
@@ -194,7 +195,7 @@ test('object provenance and malformed, missing or DST-ambiguous times cannot sch
   for (const invalid of ['/remind-task 0 19:00 #1', '/remind-task 31 19:00 #1', '/remind-task 1 24:00 #1',
     '/remind-task 1 19:00 #1\nand the other task', 'Remind me about it one day before the deadline',
     'Напомни о ней за день до дедлайна вечером', 'Напомни о ней за 30 минут до дедлайна в 19:00']) {
-    assert.match((await taskDeadlineReminderCommand(event(invalid), config))?.text ?? '', /\/remind-task 1 19:00 #1/u);
+    assert.match((await taskDeadlineReminderCommand(event(invalid), config))?.text ?? '', /\/remind_task 1 19:00 #1/u);
   }
   assert.equal(reads.length, 0);
   const overlap = await taskDeadlineReminderCommand(event('/remind-task 1 01:30 #1'), config);
@@ -215,7 +216,7 @@ test('duplicate events return the original stored receipt before task or context
   };
   const reply = await taskDeadlineReminderCommand(event('/remind-task 1 19:00 #1'), config);
   assert.match(reply?.text ?? '', /^Okay, I’ll remind you on Tuesday 24 November at 19:00: /u);
-  assert.ok(reply?.text.includes('/remind-cancel ' + recordId));
+  assert.ok(reply?.text.includes(tap('remind_cancel', recordId)));
 });
 
 test('delivery verification pins account, list, task and due day and distinguishes temporary failures', async () => {

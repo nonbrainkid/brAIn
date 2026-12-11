@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -93,7 +94,7 @@ const copy = {
 type Copy = typeof copy.en;
 
 const uuid = z.uuid();
-const usage = '/event-status <brief ID>';
+const usage = '/event_status <brief ID>';
 const statusCommand = /^\/event-status(?:@[\w_]+)?(?:\s+([\s\S]+))?$/iu;
 
 function parse(event: ChannelEvent): string | null {
@@ -148,19 +149,19 @@ function contactLines({ brief, contact, quote, scopeKey, canPrepare, replacement
     const status = assessment.expired ? words.expiredQuote : assessment.readyForComparison ? words.currentQuote : words.checkQuote;
     detail.push([status, amount, ...(overBudget ? [words.overBudget] : [])].join(' · '));
     if (canSend && canPrepare && assessment.readyForComparison && !overBudget && replacement?.recipientId !== contact.recipientId) {
-      const command = replacement ? `/event-replace ${replacement.id}` : '/event-book';
+      const command = replacement ? `/event_replace ${replacement.id}` : '/event_book';
       detail.push(`${command} ${contact.id} ${quote.id}`);
       if (!replacement) reviewQuote = quote;
     }
   } else if (quote && !contact.replyOverflow) detail.push(revision ? words.newReply : words.otherContactQuote);
   if (contact.state === 'joined' && scope && contact.expiresAt > now && Date.parse(brief.start) > now.getTime()) {
-    detail.push(`/event-bind ${contact.id} <code>`);
+    detail.push(`${tap('event_bind', contact.id)}`);
   }
   const requestAwaitingReview = attempt?.kind === 'request' && (attempt.state === 'preview' || attempt.state === 'retryable');
   if (canSend && !revision && (!attempt || requestAwaitingReview) && Date.parse(brief.replyBy) > now.getTime()) {
-    detail.push(`/event-send-request ${contact.id}`);
+    detail.push(`${tap('event_send_request', contact.id)}`);
   }
-  detail.push(`/event-supplier ${contact.id}`);
+  detail.push(`${tap('event_supplier', contact.id)}`);
   return { lines: detail, reviewQuote };
 }
 
@@ -183,22 +184,22 @@ function bookingProgress(booking: EventBooking, now: Date, words: Copy): string[
   return [
     ...(proposed ? [active ? plan : proposed, ...(active ? [proposed] : [])] : [plan]),
     ...(booking.complete ? [words.complete] : [mark(words.prep, booking.ready), mark(words.delivery, booking.delivered), mark(words.receipt, false)]),
-    `/event-run ${booking.id}`,
+    `${tap('event_run', booking.id)}`,
   ];
 }
 
 function bookingLines(booking: EventBooking, contact: SupplierContact | undefined, now: Date, words: Copy): string[] {
-  const open = `/event-booking ${booking.id}`;
+  const open = `${tap('event_booking', booking.id)}`;
   let details: string[];
   if (booking.state === 'declined' || booking.state === 'withdrawn') details = [words[booking.state]];
   else if (booking.state === 'preview' || booking.state === 'offered') {
     const outdated = contact && (contact.replyOverflow || (booking.replyRevision ?? 0) !== contact.replies.length);
     if (booking.expiresAt <= now) details = [words.expiredBooking];
-    else if (outdated) details = [words.newReply, `/event-supplier ${contact.id}`];
+    else if (outdated) details = [words.newReply, `${tap('event_supplier', contact.id)}`];
     else details = [booking.state === 'preview' ? words.prepare : words.offered];
-  } else if (booking.cancellation?.state === 'cancelled') details = [words.cancelled, `/event-cancel-status ${booking.id}`];
-  else if (isPendingChange(booking.cancellation?.state)) details = [words.cancelling, `/event-cancel-status ${booking.id}`];
-  else if (isPendingChange(booking.reschedule?.state)) details = [words.moving, `/event-move-status ${booking.id}`];
+  } else if (booking.cancellation?.state === 'cancelled') details = [words.cancelled, `${tap('event_cancel_status', booking.id)}`];
+  else if (isPendingChange(booking.cancellation?.state)) details = [words.cancelling, `${tap('event_cancel_status', booking.id)}`];
+  else if (isPendingChange(booking.reschedule?.state)) details = [words.moving, `${tap('event_move_status', booking.id)}`];
   else {
     const stale = booking.cancellation?.failure === 'stale' || booking.reschedule?.failure === 'stale';
     const verified = booking.calendarState === 'verified' && booking.calendar;
@@ -206,16 +207,16 @@ function bookingLines(booking: EventBooking, contact: SupplierContact | undefine
     details = [`${words.confirmed} · ${calendar}`];
     if (booking.cancellation?.state === 'preview' || booking.cancellation?.state === 'offered') {
       details.push(Date.parse(booking.cancellation.expiresAt) > now.getTime() ? words.checkCancellation : words.expiredCancellation,
-        `/event-cancel-status ${booking.id}`);
+        `${tap('event_cancel_status', booking.id)}`);
     }
     if (booking.reschedule?.state === 'preview' || booking.reschedule?.state === 'offered') {
       details.push(Date.parse(booking.reschedule.expiresAt) > now.getTime() ? words.checkMove : words.expiredMove,
-        `/event-move-status ${booking.id}`);
+        `${tap('event_move_status', booking.id)}`);
     }
     if (verified && !stale) details.push(...bookingProgress(booking, now, words));
   }
   const issues = booking.state === 'confirmed' ? openBookingIssueCount(booking) : 0;
-  if (issues > 0) details.push(`${words.issues} · ${issues}`, `/event-issues ${booking.id}`);
+  if (issues > 0) details.push(`${words.issues} · ${issues}`, `${tap('event_issues', booking.id)}`);
   return [clean(booking.supplierName), ...details, open];
 }
 
@@ -237,8 +238,8 @@ function render(brief: EventSourcingBrief, contacts: SupplierContact[], bookings
   const scopeKey = quoteScopeKey(brief);
   const items = [
     `${words.title} · ${clean(brief.title)}`,
-    `/event-show ${id}\n${words.leads} · ${brief.leads.length}\n${brief.leads.length ? '/event-leads' : '/event-find'} ${id}\n`
-      + `${words.quotes} · ${brief.quotes?.length ?? 0}\n/event-quotes ${id}`,
+    `${tap('event_show', id)}\n${words.leads} · ${brief.leads.length}\n${tap(brief.leads.length ? 'event_leads' : 'event_find', id)}\n`
+      + `${words.quotes} · ${brief.quotes?.length ?? 0}\n${tap('event_quotes', id)}`,
     words.bookings,
   ];
   let length = items.join('\n\n').length;

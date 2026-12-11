@@ -230,7 +230,7 @@ const en: Copy = {
   accessPaid: (date) => `Access — paid until ${date}.`,
   accessPaidStars: (date, price, days) => `Access — paid until ${date}. You can extend it for ${price} ⭐ (${days} days are added after that date).`,
   locale_line: (language, timezone) => `Language and time zone — ${language}, ${timezone}. Change them with /language and /timezone.`,
-  commands: 'More: /reminders · /meet · /reminder 15 · /briefing 08:30 · /timezone Asia/Almaty · /language en · /note-style',
+  commands: 'More: /reminders · /meet · /reminder 15 · /briefing 08:30 · /timezone Asia/Almaty · /language en · /note_style',
   footer: 'Tap a button below to change something.',
   button: {
     connectGoogle: 'Connect Google', reconnectGoogle: 'Reconnect Google', disconnectGoogle: 'Disconnect Google',
@@ -286,7 +286,7 @@ const ru: Copy = {
   accessPaid: (date) => `Доступ — оплачен до ${date}.`,
   accessPaidStars: (date, price, days) => `Доступ — оплачен до ${date}. Можно продлить за ${price} ⭐ (${days} дн. добавятся после этой даты).`,
   locale_line: (language, timezone) => `Язык и часовой пояс — ${language}, ${timezone}. Меняются командами /language и /timezone.`,
-  commands: 'Ещё: /reminders · /meet · /reminder 15 · /briefing 08:30 · /timezone Asia/Almaty · /language ru · /note-style',
+  commands: 'Ещё: /reminders · /meet · /reminder 15 · /briefing 08:30 · /timezone Asia/Almaty · /language ru · /note_style',
   footer: 'Нажмите кнопку ниже, чтобы что-то изменить.',
   button: {
     connectGoogle: 'Подключить Google', reconnectGoogle: 'Переподключить Google', disconnectGoogle: 'Отключить Google',
@@ -342,7 +342,7 @@ const kk: Copy = {
   accessPaid: (date) => `Қолжетімділік — ${date} дейін төленген.`,
   accessPaidStars: (date, price, days) => `Қолжетімділік — ${date} дейін төленген. ${price} ⭐ төлеп ұзартуға болады (сол күннен кейін ${days} күн қосылады).`,
   locale_line: (language, timezone) => `Тіл және уақыт белдеуі — ${language}, ${timezone}. /language және /timezone командаларымен өзгереді.`,
-  commands: 'Тағы: /reminders · /meet · /reminder 15 · /briefing 08:30 · /timezone Asia/Almaty · /language kk · /note-style',
+  commands: 'Тағы: /reminders · /meet · /reminder 15 · /briefing 08:30 · /timezone Asia/Almaty · /language kk · /note_style',
   footer: 'Бірдеңені өзгерту үшін төмендегі батырманы басыңыз.',
   button: {
     connectGoogle: 'Google-ды қосу', reconnectGoogle: 'Google-ды қайта қосу', disconnectGoogle: 'Google-ды ажырату',
@@ -569,7 +569,7 @@ export async function settingsCommand(event: ChannelEvent, options: SettingsOpti
     case 'h':
       return show();
     case 'gc': return reuse(options.google.run(text('/google')));
-    case 'gr': return reuse(options.google.run(text('/google-reconnect')));
+    case 'gr': return reuse(options.google.run(text('/google-reconnect'))); // internal-command: never printed
     case 'nc': return reuse(options.notion.run(text('/connect')));
     case 'm': return reuse(options.memory.run(asDecision(event, `um:p:${language}`)));
     case 's': return reuse(options.access.buy(asDecision(event, 'pay:buy')));
@@ -582,7 +582,7 @@ export async function settingsCommand(event: ChannelEvent, options: SettingsOpti
     }
     case 'gD': {
       const before = await options.google.status();
-      await options.google.run(text('/google-disconnect'));
+      await options.google.run(text('/google-disconnect')); // internal-command: never printed
       return show(before ? words.note.googleOff : words.note.googleAlready);
     }
     case 'nD': {
@@ -600,7 +600,7 @@ export async function settingsCommand(event: ChannelEvent, options: SettingsOpti
     case 'ns1':
     case 'ns2': {
       const style = (['verbatim', 'clean', 'polished'] as const)[Number(action.slice(2))]!;
-      await options.notes.run(text(`/note-style ${style}`));
+      await options.notes.run(text(`/note-style ${style}`)); // internal-command: never printed
       return show(words.note.noteStyle(style));
     }
     case 'r0':

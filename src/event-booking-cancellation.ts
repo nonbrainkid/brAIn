@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
 import { bookingChangeCallback, formatBookingSlot, matchesBookingCalendarEvent, parseBookingChange } from './event-booking-change-chat.js';
@@ -149,9 +150,9 @@ async function reconcile(booking: BookingWithCancellation, owner: EventBookingId
 
 function cancellationResult(booking: BookingWithCancellation, outcome: CalendarOutcome, supplier: boolean): AgentReply {
   const result = supplier && outcome === 'reconnect' ? 'The organizer needs to check their Calendar access.' : calendarCopy[outcome];
-  const status = supplier ? `/supplier-cancel ${booking.id} ${booking.cancellation.id}` : `/event-cancel-status ${booking.id}`;
-  const next = supplier ? '' : outcome === 'verified' ? `\n/event-replace ${booking.id} <contact ID> <quote ID>`
-    : outcome === 'stale' ? `\n/event-cancel ${booking.id}` : '';
+  const status = supplier ? `/supplier_cancel ${booking.id} ${booking.cancellation.id}` : `${tap('event_cancel_status', booking.id)}`;
+  const next = supplier ? '' : outcome === 'verified' ? `\n/event_replace ${booking.id} <contact ID> <quote ID>`
+    : outcome === 'stale' ? `\n${tap('event_cancel', booking.id)}` : '';
   return { text: `Cancellation accepted by both parties.\n${result}\n${status}${next}` };
 }
 
@@ -162,9 +163,9 @@ async function ownerView(booking: BookingWithCancellation, owner: EventBookingId
     return cancellationResult(booking, await reconcile(booking, owner, options, adoptLegacy), false);
   }
   if (request.state === 'declined' || request.state === 'withdrawn') return { text: `Cancellation proposal ${request.state}. The booking stays active.` };
-  if (Date.parse(request.expiresAt) <= (options.now ?? new Date()).getTime()) return { text: 'This cancellation proposal expired. Start a fresh request with /event-cancel.' };
+  if (Date.parse(request.expiresAt) <= (options.now ?? new Date()).getTime()) return { text: 'This cancellation proposal expired. Start a fresh request with /event_cancel.' };
   const withdraw = { text: 'Withdraw proposal', data: callback('w', booking) };
-  if (request.state === 'offered') return { text: `Share this command with the booked supplier. Only their original private account can respond.\n\n/supplier-cancel ${booking.id} ${request.id}\n\n/event-cancel-status ${booking.id}`,
+  if (request.state === 'offered') return { text: `Share this command with the booked supplier. Only their original private account can respond.\n\n/supplier_cancel ${booking.id} ${request.id}\n\n${tap('event_cancel_status', booking.id)}`,
     buttons: [withdraw] };
   return { text: `Review booking cancellation\n\n${formatBooking(booking)}\n\nIf the supplier agrees, brAIn will cancel the reviewed private Google Calendar event. Settle any deposit or refund separately.\nReply by ${request.expiresAt}.`,
     buttons: [{ text: 'Approve cancellation request', data: callback('o', booking) }, withdraw] };
@@ -204,7 +205,7 @@ export async function eventBookingCancellationCommand(event: ChannelEvent, optio
     const move = booking.reschedule;
     if (move && (['accepted', 'writing'].includes(move.state)
       || (['preview', 'offered'].includes(move.state) && Date.parse(move.expiresAt) > now.getTime()))) {
-      return { text: `Review the current reschedule before requesting cancellation.\n/event-move-status ${booking.id}` };
+      return { text: `Review the current reschedule before requesting cancellation.\n${tap('event_move_status', booking.id)}` };
     }
     if (!booking.calendar || booking.calendarState !== 'verified' || Date.parse(bookingSlot(booking).start) <= now.getTime()) return unavailable;
     let source;

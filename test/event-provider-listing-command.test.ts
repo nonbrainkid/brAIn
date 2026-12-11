@@ -65,7 +65,7 @@ test('listing help explains the audience and consent and remains available witho
   assert.match(reply?.text ?? '', /^No provider listing is published\./u);
   assert.match(reply?.text ?? '', /Active participants of this bot can see your role, city, display name and public link for 30 days\./u);
   assert.match(reply?.text ?? '', /Contact and availability for an event require separate consent\./u);
-  assert.match(reply?.text ?? '', /\/provider-publish.*\/provider-unlist/su);
+  assert.match(reply?.text ?? '', /\/provider_publish.*\/provider_unlist/su);
   assert.equal(reply?.buttons, undefined);
 });
 
@@ -92,7 +92,7 @@ test('malformed fields and non-public links never inspect or mutate the profile'
   }
   for (const invalid of ['/provider-listing someone', '/provider-unlist another']) {
     assert.match((await eventProviderListingCommand(event(invalid), options))?.text ?? '',
-      /^Use \/provider-listing/u);
+      /^Use \/provider_listing/u);
   }
 });
 
@@ -118,7 +118,7 @@ test('typed publish normalizes fields and passes the active verifier to the stor
   assert.match(reply?.text ?? '', /^Provider listing published for 30 days\./u);
   assert.match(reply?.text ?? '', /Aida Photo · Photographer · Алматы\nhttps:\/\/example\.com\/fixture-portfolio/u);
   assert.match(reply?.text ?? '', /Active participants of this bot.*30 days\./u);
-  assert.match(reply?.text ?? '', /separate consent.*\/provider-unlist/su);
+  assert.match(reply?.text ?? '', /separate consent.*\/provider_unlist/su);
   assert.equal(reply?.buttons, undefined);
 });
 
@@ -129,12 +129,12 @@ test('publish denied at intake, after access revocation, or as an older operatio
   assert.equal((await eventProviderListingCommand(event(publish), revoked))?.text, denied);
   const stale = fixture({ isActive: async () => true, store: { write: async () => 'stale' } });
   assert.equal((await eventProviderListingCommand(event(publish), stale))?.text,
-    'This listing change is no longer current. Check /provider-listing.');
+    'This listing change is no longer current. Check /provider_listing.');
 });
 
 test('withdrawal remains available and uses only the job verifier, including replay and stale results', async () => {
   const operations = ['unpublished', 'unpublished', 'stale'] as const;
-  const messages = ['Provider listing removed.', 'Provider listing removed.', 'This listing change is no longer current. Check /provider-listing.'];
+  const messages = ['Provider listing removed.', 'Provider listing removed.', 'This listing change is no longer current. Check /provider_listing.'];
   const input = event('/provider-unlist@brAIn_bot');
   let count = 0;
   const options = fixture({

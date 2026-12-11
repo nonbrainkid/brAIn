@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
@@ -23,12 +24,12 @@ const copy = {
     direct: 'Send /expo directly in this private chat.',
     usage: 'Use /expo or /expo <note ID>. Find the ID in /notes.',
     missing: 'That note is unavailable. Choose one from /notes.',
-    capture: 'Set /note-style clean and record a voice note mixing Kazakh, Russian and English. Include a name, date, number and condition. For example, say',
+    capture: 'Set /note_style clean and record a voice note mixing Kazakh, Russian and English. Include a name, date, number and condition. For example, say',
     recall: 'Ask about your own note in your own words and open the source. For example, “How many slides did Aidana ask for?” Send /expo <note ID> to check that note.',
     voice: 'Voice note',
     text: 'Text note',
     transcript: 'Transcript saved',
-    noTranscript: 'Transcript unavailable. /note-original opens the saved source text.',
+    noTranscript: 'Transcript unavailable. /note_original opens the saved source text.',
     original: 'Original text',
     summary: (format: string, mode: string, tags: number, original: string) => `${format} · ${mode} · Tags ${tags}\n${original}`,
     compare: 'Compare both views with what you said. Check the name, date, number and condition.',
@@ -48,12 +49,12 @@ const copy = {
     direct: 'Отправь /expo напрямую в этом личном чате.',
     usage: 'Отправь /expo или /expo <ID заметки>. ID можно найти в /notes.',
     missing: 'Заметка недоступна. Выбери запись через /notes.',
-    capture: 'Выбери /note-style clean и запиши голосовое, смешав казахский, русский и английский. Укажи имя, дату, число и условие. Например, скажи',
+    capture: 'Выбери /note_style clean и запиши голосовое, смешав казахский, русский и английский. Укажи имя, дату, число и условие. Например, скажи',
     recall: 'Спроси о своей заметке своими словами и открой источник. Например, «Сколько слайдов попросила Айдана?» Отправь /expo <ID заметки>, чтобы проверить запись.',
     voice: 'Голосовая заметка',
     text: 'Текстовая заметка',
     transcript: 'Расшифровка сохранена',
-    noTranscript: 'Расшифровка недоступна. /note-original откроет сохранённый исходный текст.',
+    noTranscript: 'Расшифровка недоступна. /note_original откроет сохранённый исходный текст.',
     original: 'Исходный текст',
     summary: (format: string, mode: string, tags: number, original: string) => `${format} · ${mode} · Тегов ${tags}\n${original}`,
     compare: 'Сравни обе версии заметки с голосовым. Проверь имя, дату, число и условие.',
@@ -73,12 +74,12 @@ const copy = {
     direct: 'Осы жеке чатқа /expo пәрменін тікелей жібер.',
     usage: '/expo немесе /expo <жазба ID> пәрменін жібер. ID нөмірін /notes тізімінен ал.',
     missing: 'Жазба қолжетімсіз. /notes тізімінен бір жазба таңда.',
-    capture: '/note-style clean пәрменін таңда да, қазақша, орысша және ағылшынша араластырып дауыстық жазба жібер. Есімді, күнді, санды және шартты айт. Мысалы',
+    capture: '/note_style clean пәрменін таңда да, қазақша, орысша және ағылшынша араластырып дауыстық жазба жібер. Есімді, күнді, санды және шартты айт. Мысалы',
     recall: 'Өз жазбаң туралы өз сөзіңмен сұра да, дереккөзді аш. Мысалы, «Айдана қанша слайд сұрады?» Жазбаны тексеру үшін /expo <жазба ID> пәрменін жібер.',
     voice: 'Дауыстық жазба',
     text: 'Мәтіндік жазба',
     transcript: 'Сөйлеген сөздің мәтіні сақталған',
-    noTranscript: 'Сөйлеген сөздің мәтіні қолжетімсіз. /note-original пәрмені сақталған бастапқы мәтінді ашады.',
+    noTranscript: 'Сөйлеген сөздің мәтіні қолжетімсіз. /note_original пәрмені сақталған бастапқы мәтінді ашады.',
     original: 'Бастапқы мәтін',
     summary: (format: string, mode: string, tags: number, original: string) => `${format} · ${mode} · Тег саны ${tags}\n${original}`,
     compare: 'Жазбаның екі нұсқасын дыбыспен салыстыр. Есімді, күнді, санды және шартты тексер.',
@@ -125,9 +126,9 @@ export async function expoRehearsalCommand(event: ChannelEvent, options: ExpoReh
 
   const voice = note.format === 'audio';
   const original = note.transcript ? words.transcript : voice ? words.noTranscript : words.original;
-  const views = `/note-show ${note.id}\n/note-original ${note.id}`;
+  const views = `${tap('note_show', note.id)}\n${tap('note_original', note.id)}`;
   const work = google === 'bound'
-    ? [`/note-work ${note.id} | ${words.taskTitle} | YYYY-MM-DD | YYYY-MM-DD HH:MM-HH:MM\n${words.work}`] : [];
+    ? [`/note_work ${note.id} | ${words.taskTitle} | YYYY-MM-DD | YYYY-MM-DD HH:MM-HH:MM\n${words.work}`] : [];
   return { text: [
     words.summary(voice ? words.voice : words.text, note.mode, note.tags?.length ?? 0, original),
     `${views}\n${voice ? words.compare : words.record}`,

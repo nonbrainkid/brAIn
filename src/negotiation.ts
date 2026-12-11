@@ -87,22 +87,22 @@ const ruPlural = (count: number, one: string, many: string) => count % 10 === 1 
 
 const copy = {
   en: {
-    off: 'Automatic negotiation is turned off. Supplier emails are sent by you: /event-email.',
+    off: 'Automatic negotiation is turned off. Supplier emails are sent by you: /event_email.',
     gmailOff: 'Sending email from Gmail is turned off, so automatic negotiation is unavailable.',
     usage: ['Automatic negotiation: brAIn writes to the suppliers you choose from your Gmail and bargains within your ceiling. Booking, paying and agreeing to terms stay your taps.',
-      '', 'Format (one condition per line):', '/event-auto <brief ID>',
-      '<lead ID> <email>   ← you type the address; without it the address of your /event-email draft is used',
+      '', 'Format (one condition per line):', '/event_auto <brief ID>',
+      '<lead ID> <email>   ← you type the address; without it the address of your /event_email draft is used',
       'ceiling: 150000', 'budget: 150000   (optional, the brief budget by default)', 'floor: 90000   (never offer less)',
       'counter: 10   (% below the supplier price in round 1)', 'deadline: 2026-12-10 18:00', 'follow-up: 24   (hours without an answer)',
       'taxes: included', 'travel: included', 'deposit: 30%', 'must: 100 edited photos', 'language: ru | kk | en',
-      '', 'Stop any time: “stop negotiations” · Log: /event-auto-log <brief ID>'].join('\n'),
+      '', 'Stop any time: “stop negotiations” · Log: /event_auto_log <brief ID>'].join('\n'),
     errors: {
-      usage: 'Start with /event-auto <brief ID>', supplier: 'Add at least one lead of the brief as “<lead ID> <email>”',
+      usage: 'Start with /event_auto <brief ID>', supplier: 'Add at least one lead of the brief as “<lead ID> <email>”',
       address: 'That is not a single valid email address', duplicate: 'A supplier or address is listed twice',
       amount: 'Amounts are whole tenge, for example 150000', percent: 'Wrong percentage (counter 1–50, deposit 0–100)',
       deadline: 'The deadline is YYYY-MM-DD HH:MM', hours: 'Follow-ups are 2–96 hours apart', language: 'Email language: ru, kk or en',
       notes: 'Must-haves: up to 200 characters, no phone numbers, addresses or links — brAIn never shares your contacts',
-      channel: 'brAIn writes on its own only from your Gmail. Telegram suppliers keep the per-message approval of /event-supplier; WhatsApp suppliers are not supported',
+      channel: 'brAIn writes on its own only from your Gmail. Telegram suppliers keep the per-message approval of /event_supplier; WhatsApp suppliers are not supported',
       line: 'Unrecognised line', too_many: 'At most 5 suppliers per negotiation',
     } satisfies Record<MandateParseError, string>,
     missing: 'The event brief is unavailable.', started: 'The event has already started.',
@@ -115,7 +115,7 @@ const copy = {
     badDeadline: 'The deadline must be in the future and before the event starts.',
     busy: 'This brief already has automatic negotiation. Stop it (“stop negotiations”) to set new terms.',
     limit: 'Too many open negotiations. Stop the ones you do not need.',
-    needGmail: 'brAIn needs permission to send email from your Gmail. Send /google-gmail.',
+    needGmail: 'brAIn needs permission to send email from your Gmail. Send /google_gmail.',
     unavailable: 'Google is not connected or not reachable right now. Try /google.',
     summaryTitle: (title: string) => `Automatic negotiation for “${title}”. Review it: nothing is sent until you tap the button.`,
     suppliers: 'Suppliers (emails go from your Gmail):',
@@ -131,10 +131,10 @@ const copy = {
     stopHint: 'Stop any time: “stop negotiations”.',
     firstEmail: (subject: string) => `First email (subject “${subject}”):`,
     confirm: 'Start automatic negotiation', cancel: 'Cancel',
-    confirmed: (count: number) => `Automatic negotiation is on. I will write to ${count} supplier${count === 1 ? '' : 's'} in the next minutes (at night — in the morning). Forward their answers here with /event-email-reply.\nStop: “stop negotiations”.`,
-    cancelled: 'Cancelled. Nothing was sent.', stale: 'This button is no longer valid. Send /event-auto again.',
-    proposalExpired: 'The proposal is older than an hour. Send /event-auto again.',
-    briefChanged: 'The brief changed after the mandate was prepared. Send /event-auto again.',
+    confirmed: (count: number) => `Automatic negotiation is on. I will write to ${count} supplier${count === 1 ? '' : 's'} in the next minutes (at night — in the morning). Forward their answers here with /event_email_reply.\nStop: “stop negotiations”.`,
+    cancelled: 'Cancelled. Nothing was sent.', stale: 'This button is no longer valid. Send /event_auto again.',
+    proposalExpired: 'The proposal is older than an hour. Send /event_auto again.',
+    briefChanged: 'The brief changed after the mandate was prepared. Send /event_auto again.',
     stopped: (count: number) => `Stopped automatic negotiation (${count}). Nothing more will be sent on its own.`,
     noneToStop: 'There is no automatic negotiation to stop.', resumed: 'Continuing with the other suppliers within the mandate.',
     resumeButton: 'Continue negotiating', stopButton: 'Stop',
@@ -147,7 +147,7 @@ const copy = {
       replies: 'too many replies in one conversation', send_failed: 'Gmail rejected the email', send_unknown: 'Gmail did not confirm the delivery',
       reply_in_gmail: 'there is an answer in Gmail', counter_invalid: 'the planned counter-offer no longer fits the mandate',
     } satisfies Record<AskReason, string>,
-    fits: (name: string, amount: string, ceiling: string) => `✅ “${name}”: ${amount} fits the mandate (ceiling ${ceiling}). I paused automatic negotiation and confirm nothing. Save the offer with the button below and choose the supplier in /event-status — booking is only your tap. Or continue with the others.`,
+    fits: (name: string, amount: string, ceiling: string) => `✅ “${name}”: ${amount} fits the mandate (ceiling ${ceiling}). I paused automatic negotiation and confirm nothing. Save the offer with the button below and choose the supplier in /event_status — booking is only your tap. Or continue with the others.`,
     clarify: (items: string) => `Check before deciding: ${items}.`,
     unknownNames: { taxes: 'taxes', travel: 'travel', deposit: 'deposit', expiry: 'offer validity', cancellation: 'cancellation' },
     counter: (name: string, quote: string, ceiling: string, amount: string, round: number) => `“${name}” asks ${quote}, above the ceiling (${ceiling}). I will send a polite counter-offer of ${amount} (round ${round} of ${maxRounds}) in the next minutes (at night — in the morning). Cancel: “stop negotiations”.`,
@@ -156,7 +156,7 @@ const copy = {
     ask: (name: string, reason: string) => `I cannot read the reply from “${name}” unambiguously: ${reason}. I do not guess — this supplier is yours to decide.`,
     paused: 'Automatic negotiation for this brief is paused: I send nothing on my own.',
     yours: 'This supplier is yours to decide: I do not answer them on my own.',
-    briefStopped: 'The brief changed, so automatic negotiation for it stopped. Set a new mandate with /event-auto.',
+    briefStopped: 'The brief changed, so automatic negotiation for it stopped. Set a new mandate with /event_auto.',
     comparison: 'Offers under this mandate:', within: 'within the ceiling', above: 'above the ceiling', comparable: 'terms comparable',
     toClarify: 'terms to clarify', depositShort: 'deposit', saved: 'saved offers',
     status: {
@@ -168,17 +168,17 @@ const copy = {
     sentRequest: 'request', sentFollowUp: (n: number) => `reminder ${n} of ${maxFollowUps}`,
     sentCounter: (amount: string, round: number) => `counter-offer ${amount} (round ${round} of ${maxRounds})`,
     noReply: (name: string) => `${name} did not answer after ${maxFollowUps} reminders. Over to you.`,
-    replyInGmail: (name: string, id: string) => `${name} has an answer in Gmail: /event-email-check ${id}`,
+    replyInGmail: (name: string, id: string) => `${name} has an answer in Gmail: /event_email_check ${id}`,
     sendProblem: (name: string, reason: string) => `${name}: ${reason}. I will not write to them on my own again.`,
     expired: (title: string) => `The mandate “${title}” reached its deadline: negotiation stopped.`,
-    briefChangedDigest: (title: string) => `The brief “${title}” changed or started: negotiation stopped. Set a new mandate with /event-auto.`,
+    briefChangedDigest: (title: string) => `The brief “${title}” changed or started: negotiation stopped. Set a new mandate with /event_auto.`,
     dailyLimit: 'The daily Gmail limit is reached: I will continue later.',
-    noGmail: 'brAIn no longer has permission to send from your Gmail, so automatic negotiation stopped. Grant it with /google-gmail and set the mandate again with /event-auto.',
-    footer: (briefId: string) => `Forward answers here with /event-email-reply · log: /event-auto-log ${briefId} · stop: “stop negotiations”`,
+    noGmail: 'brAIn no longer has permission to send from your Gmail, so automatic negotiation stopped. Grant it with /google_gmail and set the mandate again with /event_auto.',
+    footer: (briefId: string) => `Forward answers here with /event_email_reply · log: /event_auto_log ${briefId} · stop: “stop negotiations”`,
     logTitle: (title: string, state: string) => `Automatic negotiation log “${title}” · ${state}`,
     states: { proposed: 'awaiting your confirmation', active: 'active', paused: 'paused', stopped: 'stopped', expired: 'expired', completed: 'completed' } satisfies Record<MandateState, string>,
     you: 'you', bot: 'brAIn', noLog: 'There is no automatic negotiation for this brief yet.',
-    logUsage: 'Use /event-auto-log <brief ID>.', list: 'Your automatic negotiations:',
+    logUsage: 'Use /event_auto_log <brief ID>.', list: 'Your automatic negotiations:',
     audit: {
       proposed: 'mandate prepared', confirmed: 'mandate confirmed', cancelled: 'mandate cancelled', resumed: 'negotiation resumed',
       stopped: 'stopped by you', stopped_brief_changed: 'stopped: the brief changed', expired: 'stopped: deadline reached',
@@ -190,22 +190,22 @@ const copy = {
     } as Record<string, string>,
   },
   ru: {
-    off: 'Автопереговоры сейчас выключены. Письма подрядчикам отправляешь ты: /event-email.',
+    off: 'Автопереговоры сейчас выключены. Письма подрядчикам отправляешь ты: /event_email.',
     gmailOff: 'Отправка писем из Gmail выключена, поэтому автопереговоры недоступны.',
     usage: ['Автопереговоры: brAIn сам пишет выбранным подрядчикам из твоего Gmail и торгуется в пределах потолка. Бронь, оплата и согласие на условия — только твоей кнопкой.',
-      '', 'Формат (каждое условие с новой строки):', '/event-auto <ID брифа>',
-      '<ID исполнителя> <email>   ← адрес вводишь сам; без адреса возьму его из твоего письма /event-email',
+      '', 'Формат (каждое условие с новой строки):', '/event_auto <ID брифа>',
+      '<ID исполнителя> <email>   ← адрес вводишь сам; без адреса возьму его из твоего письма /event_email',
       'потолок: 150000', 'бюджет: 150000   (необязательно, по умолчанию бюджет брифа)', 'минимум: 90000   (меньше не предложу)',
       'уступка: 10   (% ниже цены подрядчика в первом раунде)', 'срок: 2026-12-10 18:00', 'напомнить через: 24   (часов без ответа)',
       'налоги: включены', 'выезд: включён', 'предоплата: 30%', 'обязательно: 100 обработанных фото', 'язык: ru | kk | en',
-      '', 'Остановить в любой момент: «стоп переговоры» · Журнал: /event-auto-log <ID брифа>'].join('\n'),
+      '', 'Остановить в любой момент: «стоп переговоры» · Журнал: /event_auto_log <ID брифа>'].join('\n'),
     errors: {
-      usage: 'Начни с /event-auto <ID брифа>', supplier: 'Добавь хотя бы одного исполнителя из брифа строкой «<ID исполнителя> <email>»',
+      usage: 'Начни с /event_auto <ID брифа>', supplier: 'Добавь хотя бы одного исполнителя из брифа строкой «<ID исполнителя> <email>»',
       address: 'Это не один корректный email-адрес', duplicate: 'Исполнитель или адрес указан дважды',
       amount: 'Суммы — целые тенге, например 150000', percent: 'Неверный процент (уступка 1–50, предоплата 0–100)',
       deadline: 'Срок — в формате ГГГГ-ММ-ДД ЧЧ:ММ', hours: 'Напоминание — через 2–96 часов', language: 'Язык письма: ru, kk или en',
       notes: 'Обязательные условия: до 200 символов, без телефонов, адресов и ссылок — brAIn не передаёт твои контакты',
-      channel: 'Сам brAIn пишет только из твоего Gmail. Подрядчики в Telegram — через /event-supplier с подтверждением каждого сообщения; подрядчиков в WhatsApp пока нет',
+      channel: 'Сам brAIn пишет только из твоего Gmail. Подрядчики в Telegram — через /event_supplier с подтверждением каждого сообщения; подрядчиков в WhatsApp пока нет',
       line: 'Не поняла строку', too_many: 'Не больше 5 подрядчиков в одних переговорах',
     } satisfies Record<MandateParseError, string>,
     missing: 'Бриф недоступен.', started: 'Мероприятие уже началось.',
@@ -218,7 +218,7 @@ const copy = {
     badDeadline: 'Срок должен быть в будущем и раньше начала мероприятия.',
     busy: 'По этому брифу уже идут автопереговоры. Останови их («стоп переговоры»), чтобы задать новые условия.',
     limit: 'Слишком много открытых переговоров. Останови ненужные.',
-    needGmail: 'Нужно разрешение отправлять письма из твоего Gmail. Отправь /google-gmail.',
+    needGmail: 'Нужно разрешение отправлять письма из твоего Gmail. Отправь /google_gmail.',
     unavailable: 'Google не подключён или сейчас недоступен. Попробуй /google.',
     summaryTitle: (title: string) => `Автопереговоры по брифу «${title}». Проверь: пока ты не нажмёшь кнопку, ничего не отправится.`,
     suppliers: 'Подрядчики (письма уйдут из твоего Gmail):',
@@ -234,10 +234,10 @@ const copy = {
     stopHint: 'Остановить в любой момент: «стоп переговоры».',
     firstEmail: (subject: string) => `Первое письмо (тема «${subject}»):`,
     confirm: 'Включить автопереговоры', cancel: 'Отмена',
-    confirmed: (count: number) => `Автопереговоры включены. Напишу ${count} ${ruPlural(count, 'подрядчику', 'подрядчикам')} в ближайшие минуты (ночью — утром). Ответы пересылай сюда с /event-email-reply.\nСтоп: «стоп переговоры».`,
-    cancelled: 'Отменено. Ничего не отправлено.', stale: 'Эта кнопка уже недействительна. Отправь /event-auto ещё раз.',
-    proposalExpired: 'Предложение старше часа. Отправь /event-auto ещё раз.',
-    briefChanged: 'Бриф изменился после подготовки мандата. Отправь /event-auto ещё раз.',
+    confirmed: (count: number) => `Автопереговоры включены. Напишу ${count} ${ruPlural(count, 'подрядчику', 'подрядчикам')} в ближайшие минуты (ночью — утром). Ответы пересылай сюда с /event_email_reply.\nСтоп: «стоп переговоры».`,
+    cancelled: 'Отменено. Ничего не отправлено.', stale: 'Эта кнопка уже недействительна. Отправь /event_auto ещё раз.',
+    proposalExpired: 'Предложение старше часа. Отправь /event_auto ещё раз.',
+    briefChanged: 'Бриф изменился после подготовки мандата. Отправь /event_auto ещё раз.',
     stopped: (count: number) => `Остановила автопереговоры (${count}). Сама больше ничего не отправлю.`,
     noneToStop: 'Активных автопереговоров нет.', resumed: 'Продолжаю переговоры с остальными подрядчиками в пределах мандата.',
     resumeButton: 'Продолжить переговоры', stopButton: 'Стоп',
@@ -250,7 +250,7 @@ const copy = {
       replies: 'слишком много ответов в одной переписке', send_failed: 'Gmail отклонил письмо', send_unknown: 'Gmail не подтвердил доставку',
       reply_in_gmail: 'в Gmail уже есть ответ', counter_invalid: 'запланированное контрпредложение больше не помещается в мандат',
     } satisfies Record<AskReason, string>,
-    fits: (name: string, amount: string, ceiling: string) => `✅ «${name}»: ${amount} — укладывается в мандат (потолок ${ceiling}). Я поставила автопереговоры на паузу и ничего не подтверждаю. Сохрани предложение кнопкой ниже и выбери подрядчика в /event-status — бронь только твоей кнопкой. Или продолжи переговоры с остальными.`,
+    fits: (name: string, amount: string, ceiling: string) => `✅ «${name}»: ${amount} — укладывается в мандат (потолок ${ceiling}). Я поставила автопереговоры на паузу и ничего не подтверждаю. Сохрани предложение кнопкой ниже и выбери подрядчика в /event_status — бронь только твоей кнопкой. Или продолжи переговоры с остальными.`,
     clarify: (items: string) => `Уточни перед решением: ${items}.`,
     unknownNames: { taxes: 'налоги', travel: 'выезд', deposit: 'предоплату', expiry: 'срок действия', cancellation: 'условия отмены' },
     counter: (name: string, quote: string, ceiling: string, amount: string, round: number) => `«${name}» просит ${quote} — выше потолка (${ceiling}). Отправлю вежливое контрпредложение: ${amount} (раунд ${round} из ${maxRounds}) в ближайшие минуты (ночью — утром). Отменить: «стоп переговоры».`,
@@ -259,7 +259,7 @@ const copy = {
     ask: (name: string, reason: string) => `Не могу однозначно понять ответ «${name}»: ${reason}. Не гадаю — по этому подрядчику решаешь ты.`,
     paused: 'Автопереговоры по этому брифу на паузе: сама ничего не отправляю.',
     yours: 'По этому подрядчику решаешь ты: сама ему не отвечаю.',
-    briefStopped: 'Бриф изменился, поэтому автопереговоры по нему остановлены. Задай новый мандат: /event-auto.',
+    briefStopped: 'Бриф изменился, поэтому автопереговоры по нему остановлены. Задай новый мандат: /event_auto.',
     comparison: 'Предложения по мандату:', within: 'в пределах потолка', above: 'выше потолка', comparable: 'условия сопоставимы',
     toClarify: 'условия нужно уточнить', depositShort: 'предоплата', saved: 'сохранённые предложения',
     status: {
@@ -271,17 +271,17 @@ const copy = {
     sentRequest: 'запрос', sentFollowUp: (n: number) => `напоминание ${n} из ${maxFollowUps}`,
     sentCounter: (amount: string, round: number) => `контрпредложение ${amount} (раунд ${round} из ${maxRounds})`,
     noReply: (name: string) => `${name} не ответил после ${maxFollowUps} напоминаний. Дальше решаешь ты.`,
-    replyInGmail: (name: string, id: string) => `У ${name} уже есть ответ в Gmail: /event-email-check ${id}`,
+    replyInGmail: (name: string, id: string) => `У ${name} уже есть ответ в Gmail: /event_email_check ${id}`,
     sendProblem: (name: string, reason: string) => `${name}: ${reason}. Сама больше ему не пишу.`,
     expired: (title: string) => `Срок мандата «${title}» истёк: переговоры остановлены.`,
-    briefChangedDigest: (title: string) => `Бриф «${title}» изменился или мероприятие началось: переговоры остановлены. Новый мандат: /event-auto.`,
+    briefChangedDigest: (title: string) => `Бриф «${title}» изменился или мероприятие началось: переговоры остановлены. Новый мандат: /event_auto.`,
     dailyLimit: 'Дневной лимит писем Gmail исчерпан: продолжу позже.',
-    noGmail: 'У brAIn больше нет разрешения отправлять письма из твоего Gmail, поэтому автопереговоры остановлены. Выдай его через /google-gmail и задай мандат заново: /event-auto.',
-    footer: (briefId: string) => `Ответы пересылай сюда с /event-email-reply · журнал: /event-auto-log ${briefId} · стоп: «стоп переговоры»`,
+    noGmail: 'У brAIn больше нет разрешения отправлять письма из твоего Gmail, поэтому автопереговоры остановлены. Выдай его через /google_gmail и задай мандат заново: /event_auto.',
+    footer: (briefId: string) => `Ответы пересылай сюда с /event_email_reply · журнал: /event_auto_log ${briefId} · стоп: «стоп переговоры»`,
     logTitle: (title: string, state: string) => `Журнал автопереговоров «${title}» · ${state}`,
     states: { proposed: 'ждёт подтверждения', active: 'идут', paused: 'на паузе', stopped: 'остановлены', expired: 'срок истёк', completed: 'завершены' } satisfies Record<MandateState, string>,
     you: 'ты', bot: 'brAIn', noLog: 'По этому брифу автопереговоров ещё не было.',
-    logUsage: 'Формат: /event-auto-log <ID брифа>.', list: 'Твои автопереговоры:',
+    logUsage: 'Формат: /event_auto_log <ID брифа>.', list: 'Твои автопереговоры:',
     audit: {
       proposed: 'мандат подготовлен', confirmed: 'мандат подтверждён', cancelled: 'мандат отменён', resumed: 'переговоры продолжены',
       stopped: 'остановлено тобой', stopped_brief_changed: 'остановлено: бриф изменился', expired: 'остановлено: срок истёк',
@@ -392,7 +392,7 @@ async function audit(store: NegotiationStoreApi, who: Who, mandateId: string, ki
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Telegram command: /event-auto, /event-auto-stop, /event-auto-log, «стоп переговоры» and the signed buttons
+// Telegram command: /event_auto, /event_auto_stop, /event_auto_log, «стоп переговоры» and the signed buttons
 
 const routes = /^\/(event-auto(?:-stop|-log)?)(?:@\w+)?(?=\s|$)/iu;
 
@@ -437,7 +437,7 @@ export async function negotiationCommand(event: ChannelEvent, options: Negotiati
 async function usage(options: NegotiationOptions, words: Copy, who: Who): Promise<AgentReply> {
   const mandates = await options.store.list(who, ['proposed', 'active', 'paused']);
   const listed = mandates.length ? ['', words.list, ...mandates.map((mandate) =>
-    `• ${mandate.briefTitle} · ${words.states[mandate.state]} · /event-auto-log ${mandate.briefId}`)] : [];
+    `• ${mandate.briefTitle} · ${words.states[mandate.state]} · /event_auto_log ${mandate.briefId}`)] : [];
   return { text: [options.enabled ? words.usage : words.off, ...listed].join('\n') };
 }
 
@@ -452,7 +452,7 @@ async function propose(rest: string, options: NegotiationOptions, words: Copy, l
   if (!brief) return { text: words.missing };
   if (Date.parse(brief.start) <= now.getTime()) return { text: words.started };
   const supplierLanguage: SupplierLanguage = draft.language ?? (language === 'en' ? 'en' : language === 'kk' ? 'kk' : 'ru');
-  // Recipients: an address the owner typed now, or the one the owner typed for this lead in an earlier /event-email draft.
+  // Recipients: an address the owner typed now, or the one the owner typed for this lead in an earlier /event_email draft.
   const earlier = await options.emails.list(who);
   const suppliers: NegotiationSupplier[] = [];
   for (const entry of draft.suppliers) {
@@ -700,7 +700,7 @@ function comparison(mandate: Mandate, brief: EventSourcingBrief, words: Copy, la
     parts.push(words.status[supplier.state]);
     return { amount: amount ?? Number.MAX_SAFE_INTEGER, line: `• ${parts.join(' · ')}` };
   }).sort((a, b) => a.amount - b.amount);
-  return [words.comparison, ...rows.map(({ line }) => line), `/event-quotes ${brief.id} — ${words.saved}`];
+  return [words.comparison, ...rows.map(({ line }) => line), `/event_quotes ${brief.id} — ${words.saved}`];
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -829,7 +829,7 @@ async function replyInGmail(options: NegotiationRunOptions, google: GmailGoogle,
   try {
     if (!await google.hasScope?.(GOOGLE_GMAIL_READONLY_SCOPE)) return false;
     const since = supplier.lastSentAt ? Date.parse(supplier.lastSentAt) : 0;
-    // Only whether the supplier answered: the content is reviewed when the owner opens it with /event-email-check.
+    // Only whether the supplier answered: the content is reviewed when the owner opens it with /event_email_check.
     return (await google.readGmailThread(supplier.threadId)).some((message) =>
       headerAddresses(`From: ${message.from}`).includes(supplier.to) && Date.parse(message.receivedAt) > since);
   } catch {

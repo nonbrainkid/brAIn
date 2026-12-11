@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -761,7 +762,7 @@ test('native receipt queue starts on consented acceptance and claims one correct
     assert.equal(sent.length, 1);
     assert.equal(sent[0]?.[0], owner.senderId);
     assert.match(sent[0]![1], /Booking confirmed by the supplier\.[\s\S]+Booking verification fixture/u);
-    assert.match(sent[0]![1], new RegExp(`/event-booking ${preview.id}`, 'u'));
+    assert.match(sent[0]![1], new RegExp(`${tap('event_booking', preview.id)}`, 'u'));
     assert.doesNotMatch(sent[0]![1], /82,000|Deposit|Fixture photographer/u);
     assert.equal(await receipts.status(owner, preview.id), 'sent');
     const { rows } = await pool.query('SELECT attempts, message_id FROM event_booking_owner_receipts WHERE booking_id = $1', [preview.id]);

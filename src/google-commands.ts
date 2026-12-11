@@ -18,7 +18,7 @@ interface GoogleConnectionCommandOptions {
   onboarding?: Pick<GoogleOnboarding, 'begin' | 'confirm' | 'disconnect'>;
   isActive(identity: GoogleConnectionIdentity): boolean | Promise<boolean>;
   checkLease(): Promise<void>;
-  /** Feature flags for the optional Gmail permissions. Both off (or absent): /google-gmail is not a command. */
+  /** Feature flags for the optional Gmail permissions. Both off (or absent): /google_gmail is not a command. */
   gmail?: { sendEnabled: boolean; readRepliesEnabled: boolean };
 }
 
@@ -329,7 +329,7 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
   if (code !== undefined) {
     try {
       await options.onboarding.confirm(identity, code);
-      return { text: 'Google подключён. Можно записывать задачи в Google Tasks, встречи в Calendar и заметки в Docs. Для смены аккаунта отправь /google-reconnect.' };
+      return { text: 'Google подключён. Можно записывать задачи в Google Tasks, встречи в Calendar и заметки в Docs. Для смены аккаунта отправь /google_reconnect.' };
     } catch (error) {
       if (!(error instanceof GoogleOAuthError)) throw error;
       return { text: 'Этот код уже использован или истёк. Отправь /google, чтобы проверить подключение или получить ссылку.' };
@@ -340,9 +340,9 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
   const result = await options.onboarding.begin(identity, reconnect || gmailCommand !== null, extras);
   switch (result.kind) {
     case 'connected':
-      return { text: 'Google подключён в этом чате. Чтобы сменить аккаунт или заново выдать доступ, отправь /google-reconnect.' };
+      return { text: 'Google подключён в этом чате. Чтобы сменить аккаунт или заново выдать доступ, отправь /google_reconnect.' };
     case 'unavailable':
-      return { text: 'Пока не удалось проверить доступ к Google. Попробуй /google через минуту. Чтобы начать новое подключение, отправь /google-reconnect.' };
+      return { text: 'Пока не удалось проверить доступ к Google. Попробуй /google через минуту. Чтобы начать новое подключение, отправь /google_reconnect.' };
     case 'authorize': {
       const redirect = new URL(result.url).searchParams.get('redirect_uri');
       const local = redirect && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(redirect).hostname);
@@ -355,7 +355,7 @@ export async function googleConnectionCommand(event: ChannelEvent, options: Goog
       return googleAuthorizeReply([
         ...(result.replacing ? ['Новое подключение Google заменит сохранённый доступ после подтверждения.'] : []),
         'brAIn сможет читать задачи и основной календарь, менять твои задачи и поддерживаемые личные события, создавать и менять свои копии заметок в Google Docs.',
-        'Чтобы отключить связь в чате, отправь /google-disconnect. Чтобы отозвать разрешение у Google, открой настройки подключений своего аккаунта Google.',
+        'Чтобы отключить связь в чате, отправь /google_disconnect. Чтобы отозвать разрешение у Google, открой настройки подключений своего аккаунта Google.',
         local ? 'Открой ссылку в браузере на компьютере, где запущен brAIn. После выбора аккаунта подтверди подключение здесь.'
           : 'Открой ссылку, выбери аккаунт и затем подтверди подключение в этом чате.',
       ].join('\n\n'), result.url);

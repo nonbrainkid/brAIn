@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -28,7 +29,7 @@ const replyPattern = /^[\s\S]{1,1000}$/u;
 const day = 86_400_000;
 const ownerCopy = {
   en: {
-    missing: 'This supplier contact is unavailable.', invalid: 'Use /event-contact <brief ID> <lead ID> <message limit 1–3>.',
+    missing: 'This supplier contact is unavailable.', invalid: 'Use /event_contact <brief ID> <lead ID> <message limit 1–3>.',
     invite: 'Share this private invitation with', bind: 'Get the supplier’s code through a channel you already trust.', expires: 'Expires',
     officialContact: 'Reviewed provider contact page', introduction: 'Message to copy and send yourself',
     introductionText: 'Hello! I’m organizing an event. If you’d like to discuss a quote in Telegram, you can opt in here.',
@@ -47,7 +48,7 @@ const ownerCopy = {
     counterText: 'Would you accept this total in KZT, including taxes and travel, for the coverage below? Please confirm the exact terms.',
   },
   ru: {
-    missing: 'Этот контакт исполнителя недоступен.', invalid: 'Формат /event-contact <ID брифа> <ID исполнителя> <лимит 1–3>.',
+    missing: 'Этот контакт исполнителя недоступен.', invalid: 'Формат /event_contact <ID брифа> <ID исполнителя> <лимит 1–3>.',
     invite: 'Отправь ссылку лично исполнителю', bind: 'Попроси код исполнителя через канал, которому доверяешь.', expires: 'Действует до',
     officialContact: 'Проверенная страница контактов исполнителя', introduction: 'Текст для самостоятельной отправки',
     introductionText: 'Здравствуйте! Я организую мероприятие. Если вам удобно обсудить предложение в Telegram, можно согласиться по этой ссылке.',
@@ -66,7 +67,7 @@ const ownerCopy = {
     counterText: 'Подойдёт ли эта итоговая цена в тенге с налогами и выездом за указанный объём? Подтвердите точные условия.',
   },
   kk: {
-    missing: 'Орындаушымен байланыс қолжетімсіз.', invalid: 'Пішімі /event-contact <бриф ID> <орындаушы ID> <1–3 хабарлама>.',
+    missing: 'Орындаушымен байланыс қолжетімсіз.', invalid: 'Пішімі /event_contact <бриф ID> <орындаушы ID> <1–3 хабарлама>.',
     invite: 'Жеке шақыруды орындаушымен бөліс', bind: 'Орындаушы кодын сенімді байланыс арнасы арқылы ал.', expires: 'Жарамдылық мерзімі',
     officialContact: 'Орындаушының тексерілген байланыс парағы', introduction: 'Өзің жіберуге арналған дайын мәтін',
     introductionText: 'Сәлеметсіз бе! Іс-шара ұйымдастырып жатырмын. Ұсынысты Telegram арқылы талқылауға келіссеңіз, осы сілтемені ашыңыз.',
@@ -121,7 +122,7 @@ function parseCommand(event: ChannelEvent): Command | null {
 }
 
 function guestReply(contact: SupplierGuestView, token: string): AgentReply {
-  const stop = `/supplier-stop ${token}`;
+  const stop = `/supplier_stop ${token}`;
   if (contact.state === 'invited') return { text: [
     `Consent to receive up to ${contact.limit} messages about one event service request.`,
     `Согласие на получение сообщений по одному запросу на работу на мероприятии. Лимит · ${contact.limit}.`,
@@ -130,7 +131,7 @@ function guestReply(contact: SupplierGuestView, token: string): AgentReply {
   if (contact.state === 'joined' && contact.code) return { text: [
     'Share this code privately with the organizer / Передай код организатору лично', contact.code, stop,
   ].join('\n') };
-  return { text: `Supplier account connected / Аккаунт исполнителя подключён\n/supplier-reply ${token} <reply>\n${stop}` };
+  return { text: `Supplier account connected / Аккаунт исполнителя подключён\n/supplier_reply ${token} <reply>\n${stop}` };
 }
 
 async function handleGuest(command: Command, identity: EventSourcingIdentity, event: ChannelEvent, options: Options): Promise<AgentReply> {
@@ -167,7 +168,7 @@ function attemptStatus(attempt: SupplierAttempt, words: Copy): string {
 }
 
 function replyLimitNotice(contact: SupplierContact, words: Copy): string {
-  return `${words.replyLimit}\n/event-contact ${contact.briefId} ${contact.leadId} ${contact.limit}`;
+  return `${words.replyLimit}\n/event_contact ${contact.briefId} ${contact.leadId} ${contact.limit}`;
 }
 
 function displayContact(contact: SupplierContact, words: Copy, language: BotLanguage): AgentReply {
@@ -176,15 +177,15 @@ function displayContact(contact: SupplierContact, words: Copy, language: BotLang
     `${words.limit} · ${contact.limit}`, `${words.cap} · ${money(contact.capMinor, language)}`];
   if (contact.state === 'bound' && contact.recipientId) {
     lines.push(`${words.destination} ${contact.recipientId}`);
-    if (!contact.replyOverflow) lines.push(`/event-send-request ${contact.id}`, `/event-counter ${contact.id} <quote ID> <KZT>`);
+    if (!contact.replyOverflow) lines.push(`${tap('event_send_request', contact.id)}`, `/event_counter ${contact.id} <quote ID> <KZT>`);
   }
-  if (contact.state !== 'revoked') lines.push(`/event-stop ${contact.id}`);
+  if (contact.state !== 'revoked') lines.push(`${tap('event_stop', contact.id)}`);
   for (const attempt of contact.attempts.slice(-5)) lines.push(`${words[attempt.kind]} · ${attemptStatus(attempt, words)}`);
   const latest = contact.replies.at(-1);
   if (latest) lines.push('', `${words.latest} · ${latest.observedAt}`, latest.text);
   if (contact.state === 'bound' && contact.replyOverflow) lines.push('', replyLimitNotice(contact, words));
   else if (latest && contact.state === 'bound') {
-    const reviewCommand = `/event-quote-reply ${contact.id} ${contact.replies.length}`;
+    const reviewCommand = `/event_quote_reply ${contact.id} ${contact.replies.length}`;
     if (/^QUOTE KZT\s*\|/u.test(latest.text)) lines.push('', words.reviewStructured, reviewCommand);
     lines.push('', words.review, `${reviewCommand} ${supplierQuoteFields}`);
   }
@@ -236,7 +237,7 @@ async function sendApproved(contact: SupplierContact, attempt: SupplierAttempt, 
     return { text: attemptStatus(attempt, words) };
   }
   if (attempt.state === 'retryable' && Date.parse(attempt.retryAt ?? '') > now.getTime()) return { text: attemptStatus(attempt, words) };
-  const stale = { text: `${words.stale}\n/event-supplier ${contact.id}` };
+  const stale = { text: `${words.stale}\n${tap('event_supplier', contact.id)}` };
   if (contact.replyOverflow) return { text: replyLimitNotice(contact, words) };
   const brief = await options.briefs.get(identity, contact.briefId);
   if (!brief || !validSend(contact, attempt, brief, now)) return stale;
@@ -289,12 +290,12 @@ export async function eventSupplierCommand(event: ChannelEvent, options: Options
     if (!contact) return { text: words.stale };
     if (contact.state !== 'invited') return displayContact(contact, words, language);
     const invitationUrl = supplierInvitationUrl(options.botUsername, contact.token);
-    const link = invitationUrl ?? `/supplier-view ${contact.token}`;
+    const link = invitationUrl ?? `/supplier_view ${contact.token}`;
     const reviewedContact = reviewedEventProviderContact(lead, now);
     const contactLine = reviewedContact ? [`${words.officialContact} · ${reviewedContact.url}`] : [];
-    const introduction = reviewedContact && invitationUrl ? ['', words.introduction, `/event-intro ${contact.id}`] : [];
+    const introduction = reviewedContact && invitationUrl ? ['', words.introduction, `${tap('event_intro', contact.id)}`] : [];
     return { text: [`${words.invite} ${lead.name}`, link, ...contactLine, `${words.limit} · ${contact.limit}`, `${words.expires} · ${contact.expiresAt.toISOString()}`,
-      words.bind, `/event-bind ${contact.id} <code>`, `/event-supplier ${contact.id}`, ...introduction].join('\n') };
+      words.bind, `${tap('event_bind', contact.id)}`, `${tap('event_supplier', contact.id)}`, ...introduction].join('\n') };
   }
   if (command.kind !== 'counter' && command.kind !== 'bind' && first !== undefined) return { text: words.missing };
   const contact = await store.get(identity, id);
@@ -332,7 +333,7 @@ export async function eventSupplierCommand(event: ChannelEvent, options: Options
   } else {
     const amountMinor = parseKztMinor(second ?? '');
     if (!amountMinor || !first || !validCounter(contact, brief, first, now)) return {
-      text: contact.replies.length ? `${words.quote}\n/event-supplier ${contact.id}` : words.quote,
+      text: contact.replies.length ? `${words.quote}\n${tap('event_supplier', contact.id)}` : words.quote,
     };
     if (amountMinor > Math.min(contact.capMinor, brief.budgetKzt * 100)) return { text: words.over };
     const clock = localClock(brief.timezone);
@@ -340,8 +341,8 @@ export async function eventSupplierCommand(event: ChannelEvent, options: Options
     draft = { kind: 'counter' as const, amountMinor, quoteId: first, replyRevision: contact.replies.length,
       text: `${words.counterText}\n${money(amountMinor, language)}\n${brief.city} · ${range}\n${brief.deliverables}` };
   }
-  const reply = `/supplier-reply ${contact.token}`;
-  const text = `${draft.text}\n\n${words.structuredReply}\n${reply} QUOTE KZT ${supplierQuoteFields}\n\n${reply} <reply>\n/supplier-stop ${contact.token}`;
+  const reply = `/supplier_reply ${contact.token}`;
+  const text = `${draft.text}\n\n${words.structuredReply}\n${reply} QUOTE KZT ${supplierQuoteFields}\n\n${reply} <reply>\n/supplier_stop ${contact.token}`;
   await options.checkLease();
   if (!await options.isActive()) return { text: agentMessages(language).inactive };
   const prepared = await store.prepare(identity, id, { ...draft, text, briefVersion: brief.version, scopeKey: contact.scopeKey });

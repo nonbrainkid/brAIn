@@ -28,9 +28,9 @@ type PageResult = { kind: 'verified' | 'different'; page: PublishedNote }
 
 const publicationCommand = /^\/(note-notion(?:-setup)?)(?:@\w+)?(?=\s|$)/iu;
 const selectedIds = z.array(z.uuid()).min(1).max(4);
-const publishUsage = '/note-notion <ID> [<ID> …]\nВыбери до 4 заметок из /notes.';
+const publishUsage = '/note_notion <ID> [<ID> …]\nВыбери до 4 заметок из /notes.';
 const connectHint = 'Подключи Notion через /connect, затем повтори команду.';
-const prepareHint = 'Сначала отправь /note-notion-setup. Команда добавит в подключённую базу brAIn Notes поле Tags.';
+const prepareHint = 'Сначала отправь /note_notion_setup. Команда добавит в подключённую базу brAIn Notes поле Tags.';
 
 class SelectionChanged extends NotionPublicationError {
   constructor() { super('definite'); }
@@ -163,7 +163,7 @@ async function publishNotes(notes: readonly SecondBrainNote[], links: NoteExport
   }
   lines.push(...linkIssues);
   if (verifiedPages !== notes.length || verifiedLinks !== links.length) {
-    lines.push('Повтори /note-notion с теми же ID, чтобы проверить результат и продолжить после явного отказа.');
+    lines.push('Повтори /note_notion с теми же ID, чтобы проверить результат и продолжить после явного отказа.');
   }
   const starts: number[] = [];
   let at = 0;
@@ -195,7 +195,7 @@ export async function noteNotionCommand(event: ChannelEvent, options: Options): 
   }
 
   if (setup) {
-    if (args.length) return { text: '/note-notion-setup' };
+    if (args.length) return { text: '/note_notion_setup' };
     await options.checkAccess();
     const destination = await options.connect(options.checkAccess);
     if (!destination) return { text: connectHint };

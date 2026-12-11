@@ -94,7 +94,7 @@ function world(initial: Partial<{
       style: async () => state.noteStyle,
       run: async (event) => {
         const match = event.input.kind === 'text' ? /^\/note-style (verbatim|clean|polished)$/u.exec(event.input.text) : null;
-        assert.ok(match, 'the existing /note-style command is what runs');
+        assert.ok(match, 'the existing /note_style command is what runs');
         log.push(`note-style:${match[1]}`);
         state.noteStyle = match[1] as typeof state.noteStyle;
         return { text: 'Режим заметок' };
@@ -534,7 +534,7 @@ test('the notes line shows the style, its buttons reuse /note-style and the old 
   const screen = await w.run(textEvent('/settings'));
   assert.match(screen.text, /Заметки — режим: чистка \(без слов-паразитов\)\./u);
   assert.ok(screen.buttons?.some(({ text }) => text === '✓ Заметки: чистка'));
-  for (const pointer of ['/reminders', '/meet', '/reminder 15', '/briefing 08:30', '/timezone Asia/Almaty', '/language ru', '/note-style']) {
+  for (const pointer of ['/reminders', '/meet', '/reminder 15', '/briefing 08:30', '/timezone Asia/Almaty', '/language ru', '/note_style']) {
     assert.ok(screen.text.includes(pointer), pointer);
   }
   const changed = await w.run(press(w.buttonFor(screen, /Заметки: дословно/u).data));

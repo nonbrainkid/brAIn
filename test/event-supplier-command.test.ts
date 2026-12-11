@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { shortId, tap } from '../src/commands.js';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
@@ -225,7 +226,7 @@ test('an opted-in supplier gets a private binding code and the owner binds the e
   const link = await eventSupplierCommand(message(`/event-contact ${briefId} ${provider.id} 2`, owner, 'organizer-link'), configuration);
   assert.ok(link?.text);
   assert.ok(link.text.includes(token));
-  assert.ok(link.text.includes(contactId));
+  assert.ok(link.text.includes(shortId(contactId)));
   assert.match(link.text, /t\.me\/FixtureSuppliersBot\?start=supplier_/u);
   assert.equal(flow.creates.length, 1);
   const grant = flow.creates[0];
@@ -249,7 +250,7 @@ test('an opted-in supplier gets a private binding code and the owner binds the e
   assert.match(view.text, /2/u);
   const joined = await eventSupplierCommand(click(consent, supplier), guest);
   assert.ok(joined?.text.includes(code));
-  assert.ok(joined?.text.includes(`/supplier-stop ${token}`));
+  assert.ok(joined?.text.includes(`/supplier_stop ${token}`));
   assert.deepEqual(flow.sends, []);
 
   const waiting = await eventSupplierCommand(message(`/event-supplier ${contactId}`), configuration);
@@ -273,8 +274,8 @@ test('a request approval sends the exact preview to the bound recipient once', a
   assert.ok(preview.text.includes(attempt.text));
   assert.ok(preview.text.includes(supplier.senderId));
   for (const detail of ['Almaty', '2026-12-03', '18:00', '20:00', deliverables]) assert.ok(attempt.text.includes(detail), detail);
-  assert.ok(attempt.text.includes(`/supplier-reply ${token} QUOTE KZT ${supplierQuoteFields}`));
-  assert.ok(attempt.text.endsWith(`/supplier-reply ${token} <reply>\n/supplier-stop ${token}`));
+  assert.ok(attempt.text.includes(`/supplier_reply ${token} QUOTE KZT ${supplierQuoteFields}`));
+  assert.ok(attempt.text.endsWith(`/supplier_reply ${token} <reply>\n/supplier_stop ${token}`));
   assert.doesNotMatch(attempt.text, /80[,\s]?000|Internal event label|A1B2C3D4/u);
   assert.deepEqual(flow.sends, []);
 
@@ -395,7 +396,7 @@ test('counteroffers use the exact latest quote and an amount within the grant an
   const approvedCounter = exact.read().attempts[0];
   assert.ok(approvedCounter);
   assert.equal(approvedCounter.amountMinor, 7_290_005);
-  assert.ok(approvedCounter.text.includes(`/supplier-reply ${token} QUOTE KZT ${supplierQuoteFields}`));
+  assert.ok(approvedCounter.text.includes(`/supplier_reply ${token} QUOTE KZT ${supplierQuoteFields}`));
   assert.ok(exactPreview?.text.endsWith(approvedCounter.text));
   assert.doesNotMatch(approvedCounter.text, /73[,\s]?000|95[,\s]?000|Internal event label/u);
   await eventSupplierCommand(click(exactApproval), exact.configuration);
@@ -465,7 +466,7 @@ test('a bound supplier can record a private reply without authorizing new action
   const status = await eventSupplierCommand(message(`/event-supplier ${contactId}`), flow.configuration);
   assert.ok(status);
   assert.ok(status.text.includes(evidence));
-  assert.ok(status.text.includes(`/event-quote-reply ${contactId} 1 |`));
+  assert.ok(status.text.includes(`/event_quote_reply ${contactId} 1 |`));
   assert.equal(flow.sends.length, 0);
   assert.equal(flow.read().capMinor, 8_000_000);
 });
@@ -478,8 +479,8 @@ test('supplier quote replies keep their evidence and expose both organizer revie
   assert.deepEqual(read().replies, [{ text: content, observedAt: now.toISOString() }]);
   const status = await eventSupplierCommand(message(`/event-supplier ${contactId}`), configuration);
   assert.ok(status && status.text.includes(content));
-  assert.ok(status.text.split('\n').includes(`/event-quote-reply ${contactId} 1`));
-  assert.ok(status.text.split('\n').includes(`/event-quote-reply ${contactId} 1 ${supplierQuoteFields}`));
+  assert.ok(status.text.split('\n').includes(`/event_quote_reply ${contactId} 1`));
+  assert.ok(status.text.split('\n').includes(`/event_quote_reply ${contactId} 1 ${supplierQuoteFields}`));
   assert.deepEqual(sends, []);
   assert.deepEqual(read().attempts, []);
 });
@@ -494,7 +495,7 @@ test('localized quote guidance fits the stored outbound message with a full brie
     const stored = read().attempts[0];
     assert.ok(stored);
     assert.match(stored.text, guide);
-    assert.ok(stored.text.includes(`/supplier-reply ${token} QUOTE KZT ${supplierQuoteFields}`));
+    assert.ok(stored.text.includes(`/supplier_reply ${token} QUOTE KZT ${supplierQuoteFields}`));
     assert.ok(stored.text.includes(fullBrief.deliverables!));
     assert.ok(stored.text.length <= 2_200);
     assert.ok(preview.text.length <= 4_096);

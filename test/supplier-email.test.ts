@@ -209,14 +209,14 @@ test('recipient: only an address the owner typed for a lead of the brief; nothin
 test('missing Gmail scope asks to grant it and creates no draft; a scope lost before the tap keeps the draft', async () => {
   const none = setup({ scopes: [] });
   const reply = await supplierEmailCommand(text(`/event-email ${briefId} ${leadA.id} ${addressA}`), none.options);
-  assert.match(reply!.text, /\/google-gmail/u);
+  assert.match(reply!.text, /\/google_gmail/u);
   assert.equal(none.store.requests.size, 0);
 
   const ctx = setup();
   const drafted = await draft(ctx);
   ctx.scopes.length = 0;
   const lost = await supplierEmailCommand(tap(button(drafted, 'Отправить')), ctx.options);
-  assert.match(lost!.text, /\/google-gmail/u);
+  assert.match(lost!.text, /\/google_gmail/u);
   assert.equal(ctx.sends.length, 0);
   assert.equal([...ctx.store.requests.values()][0]!.state, 'draft');
 });
@@ -224,8 +224,8 @@ test('missing Gmail scope asks to grant it and creates no draft; a scope lost be
 test('send errors: definite rejection is "failed", an uncertain one is "unknown" and is never retried', async () => {
   const cases: Array<[() => Promise<never>, RegExp, string]> = [
     [async () => { throw new GoogleApiError(400); }, /Gmail отклонил/u, 'failed'],
-    [async () => { throw new GoogleApiError(403, 'scope'); }, /\/google-gmail/u, 'failed'],
-    [async () => { throw new GoogleApiError(401, 'unlinked'); }, /\/google-gmail/u, 'failed'],
+    [async () => { throw new GoogleApiError(403, 'scope'); }, /\/google_gmail/u, 'failed'],
+    [async () => { throw new GoogleApiError(401, 'unlinked'); }, /\/google_gmail/u, 'failed'],
     [async () => { throw new GoogleApiError(503); }, /Отправленные/u, 'unknown'],
     [async () => { throw new GoogleApiError(429); }, /Отправленные/u, 'unknown'],
     [async () => { throw new GoogleApiError(0); }, /Отправленные/u, 'unknown'],
@@ -333,7 +333,7 @@ test('prompt injection in a reply cannot change the recipient, send, or create a
     const before = JSON.stringify([...ctx.store.requests.values()].map(({ to, state, subject, body }) => [to, state, subject, body]));
     const review = await supplierEmailCommand(text('/event-email-reply', owner, { forwardedQuoteText: hostile }), ctx.options);
     assert.match(review!.text, /Внимание: в тексте есть фразы, похожие на инструкции/u);
-    assert.doesNotMatch(review!.text, /(^|\s)\/event-email-edit|(^|\s)\/google-disconnect/u, 'commands inside the email are defanged');
+    assert.doesNotMatch(review!.text, /(^|\s)\/event_email_edit|(^|\s)\/google_disconnect/u, 'commands inside the email are defanged');
     assert.doesNotMatch(review!.text.split('Исходный текст')[0]!, /attacker@evil/u, 'extracted fields never carry addresses');
     for (const data of review!.buttons ?? []) {
       const outcome = await supplierEmailCommand(tap(data.data), ctx.options);
@@ -354,7 +354,7 @@ test('a reply with an unclear price is attached but never auto-recorded', async 
   await sendRequest(ctx);
   const review = await supplierEmailCommand(text('/event-email-reply', owner, { forwardedQuoteText: replyA }), ctx.options);
   assert.equal(review!.buttons, undefined);
-  assert.match(review!.text, /\/event-quote/u);
+  assert.match(review!.text, /\/event_quote/u);
   const noModel = setup();
   await sendRequest(noModel);
   assert.match((await supplierEmailCommand(text('/event-email-reply', owner, { forwardedQuoteText: replyA }), noModel.options))!.text, /автоматическое чтение условий недоступно/u);
@@ -371,7 +371,7 @@ test('Gmail reply reader: off by default; with the flag it needs the restricted 
 
   const noScope = setup({ extract: async () => terms, thread, flags: { readRepliesEnabled: true } });
   const sent = await sendRequest(noScope);
-  assert.match((await supplierEmailCommand(text(`/event-email-check ${sent.id}`), noScope.options))!.text, /\/google-gmail-read/u);
+  assert.match((await supplierEmailCommand(text(`/event-email-check ${sent.id}`), noScope.options))!.text, /\/google_gmail_read/u);
 
   const on = setup({ extract: async () => terms, thread, flags: { readRepliesEnabled: true }, scopes: [GOOGLE_GMAIL_SEND_SCOPE, GOOGLE_GMAIL_READONLY_SCOPE] });
   const ok = await sendRequest(on);

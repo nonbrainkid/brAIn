@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { noteCommand } from '../src/assistant-notes.js';
@@ -47,8 +48,8 @@ test('the note work route is private, does not handle a different command, and r
   assert.deepEqual(parseNoteWork(button), { kind: 'help', noteId });
   assert.deepEqual(parseNoteWork({ ...button, provenance: 'forwarded' }), { kind: 'invalid' });
   assert.equal(parseNoteWork({ ...button, chatId: 'group' }), null);
-  assert.match(noteWorkUsage(noteId), new RegExp(`^/note-work ${noteId} \\|`));
-  assert.match(noteWorkUsage(), /^\/note-work <ID заметки>/u);
+  assert.match(noteWorkUsage(noteId), new RegExp(`^/note_work ${noteId} \\|`));
+  assert.match(noteWorkUsage(), /^\/note_work <ID заметки>/u);
 });
 
 test('malformed dates, clocks, titles and fields cannot create a plan', () => {

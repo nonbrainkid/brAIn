@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -154,10 +155,10 @@ test('the decline button reuses the existing move command for that meeting and o
     checkLease: async () => {}, isActive: async () => true, language: async () => 'ru' as const,
     suggest: async () => [{ date: '2026-11-25', time: '09:00' }] };
   const reply = await rsvpRescheduleCommand(button(`rv:${id}`), options);
-  assert.match(reply?.text ?? '', new RegExp(`/meet-group-move ${id} 2026-11-25 09:00`, 'u'));
+  assert.match(reply?.text ?? '', new RegExp(`/meet_group_move ${id} 2026-11-25 09:00`, 'u'));
   const single = await rsvpRescheduleCommand(button(`rv:${id}`), { ...options,
     store: { get: async () => ({ ...watch, kind: 'single' as const }) }, suggest: async () => [] });
-  assert.match(single?.text ?? '', new RegExp(`/meet-move ${id} YYYY-MM-DD HH:MM`, 'u'));
+  assert.match(single?.text ?? '', new RegExp(`${tap('meet_move', id)}`, 'u'));
   assert.equal(await rsvpRescheduleCommand({ ...button(`rv:${id}`), senderId: '502', chatId: '502' }, options).then((r) => r?.text), 'Эта встреча больше не отслеживается. Перенеси её обычной командой.');
   assert.equal(await rsvpRescheduleCommand({ ...button(`rv:${id}`), chatId: '-100' }, options), null);
   assert.equal(await rsvpRescheduleCommand({ ...button(`rv:${id}`), provenance: 'forwarded' }, options), null);

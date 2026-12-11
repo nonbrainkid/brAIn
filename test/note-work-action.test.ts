@@ -115,7 +115,7 @@ test('a private authored plan previews the source and exact dates, then verifies
   assert.equal(preview.text, ['Add this to your schedule?',
     '• the task “Finish the slides” in Google Tasks, due Friday 21 March',
     '• time for “Finish the slides” in Google Calendar: Wednesday 19 March, 16:30–18:00'].join('\n'));
-  assert.doesNotMatch(preview.text, /\/note-show/u);
+  assert.doesNotMatch(preview.text, /\/note_show/u);
   assert.deepEqual(preview.buttons?.at(-1), { text: 'Source note', data: `n:s:${source.noteId}` });
   assert.equal(f.writes.length, 0);
   assert.deepEqual(f.action?.noteWork, { ...source, timezone: zone });
@@ -126,7 +126,7 @@ test('a private authored plan previews the source and exact dates, then verifies
   assert.deepEqual(f.writes.map(({ key, input }) => [key, input.kind, input.body]), [[`${actionId}:0`, 'task', null], [`${actionId}:1`, 'meeting', null]]);
   assert.equal(f.writes[1]?.input.privateEvent, true);
   assert.deepEqual(f.reads, [`${actionId}:0`, `${actionId}:1`]);
-  assert.match(receipt.text, new RegExp(`/note-work-remind ${actionId} 1 19:00`));
+  assert.match(receipt.text, new RegExp(`/note_work_remind ${actionId} 1 19:00`));
   assert.doesNotMatch(receipt.text, /unverified-response|private body/u);
   const replay = await f.click();
   assert.deepEqual(replay, receipt);
@@ -174,9 +174,9 @@ test('a lost task response is reconciled read-only after erasure, with no source
   assert.equal(f.action?.noteWork, null);
   assert.equal(f.action?.results[0]?.stage, 'applied');
   assert.equal(f.writes.length, 1);
-  assert.doesNotMatch(recovered.text, /\/note-show/u);
+  assert.doesNotMatch(recovered.text, /\/note_show/u);
   assert.ok(!recovered.buttons?.some(({ data }) => data.startsWith('n:s:')));
-  assert.match(recovered.text, /\/note-work-remind/u);
+  assert.match(recovered.text, /\/note_work_remind/u);
   await f.click(`u:${actionId}:0`);
   assert.equal(f.archived.length, 1);
 });
@@ -188,7 +188,7 @@ test('a definitive Calendar rate rejection preserves the verified task and allow
   const partial = await f.click();
   assert.deepEqual(f.action?.results.map(({ stage }) => stage), ['applied', 'prepared']);
   assert.match(partial.text, /Google temporarily rejected this change/u);
-  assert.match(partial.text, /\/note-work-remind/u);
+  assert.match(partial.text, /\/note_work_remind/u);
   assert.ok(partial.buttons?.some(({ data }) => data === `u:${actionId}:0`));
   assert.ok(partial.buttons?.some(({ data }) => data === `c:${actionId}`));
 

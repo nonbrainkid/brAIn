@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -130,7 +131,7 @@ if (nativeUrl) {
       const show = request('90', { kind: 'decision', callbackId: 'note-show', data: recalled.buttons![0]!.data });
       const shown = await noteCommand(show, noteCommands);
       assert.ok(shown?.text.includes(body));
-      assert.ok(shown?.text.includes('/note-original ' + saved!.id));
+      assert.ok(shown?.text.includes(tap('note_original', saved!.id)));
       assert.ok(!shown?.text.includes(source));
       const original = request('91', { kind: 'decision', callbackId: 'note-original', data: shown!.buttons![0]!.data });
       assert.ok((await noteCommand(original, noteCommands))?.text.includes(transcript));
@@ -172,7 +173,7 @@ if (nativeUrl) {
       const tags = request('14', { kind: 'text', text: '/note-tags ' + second.id + ' Demo, Expo' });
       assert.match((await noteCommand(tags, noteCommands))?.text ?? '', /Теги · Demo · Expo/);
       const tagsSearch = request('15', { kind: 'text', text: '/notes Expo' });
-      assert.ok((await noteCommand(tagsSearch, noteCommands))?.text.includes(second.id));
+      assert.ok((await noteCommand(tagsSearch, noteCommands))?.text.includes(tap('note_show', second.id)));
       const clear = request('16', { kind: 'text', text: '/note-tags ' + second.id + ' clear' });
       assert.match((await noteCommand(clear, noteCommands))?.text ?? '', /Теги удалены/);
       assert.match((await noteCommand(tagsSearch, noteCommands))?.text ?? '', /не найдены/);

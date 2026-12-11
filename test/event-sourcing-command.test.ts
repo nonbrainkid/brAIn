@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
@@ -101,7 +102,7 @@ test('a complete brief retains exact timing, scope and replay identity', async (
   const command = message(`/event-brief ${fields}`, owner, '1001');
   const first = await eventSourcingCommand(command, config);
   assert.ok(first?.text);
-  assert.ok(first.text.includes(id));
+  assert.ok(first.text.includes(tap('event_show', id)));
   assert.ok(first.text.includes(title));
   assert.deepEqual(await eventSourcingCommand(command, config), first);
   assert.deepEqual([...created.keys()], ['1001']);
@@ -184,7 +185,7 @@ test('scouting sends only city and role and presents evidence without a quote or
   const saved = await eventSourcingCommand(message(`/event-show ${id}`), config);
   assert.ok(saved);
   assert.ok(saved.text.includes(lead.sourceUrl));
-  assert.ok(saved.text.includes(`/event-status ${id}`));
+  assert.ok(saved.text.includes(`${tap('event_status', id)}`));
   assert.deepEqual(saved.buttons, [{ text: 'Event status', data: `es:${id}` }]);
   assert.equal(lookups, 1);
 });
@@ -204,7 +205,7 @@ test('natural English, Russian and Kazakh scouting shows cited leads without sav
   ] as const) {
     const reply = await eventSourcingCommand(message(phrase), { ...config, settings: async () => ({ timezone, language }) });
     assert.ok(reply?.text);
-    for (const visible of [lead.name, lead.sourceUrl, lead.observedOn, '/event-brief']) assert.ok(reply.text.includes(visible));
+    for (const visible of [lead.name, lead.sourceUrl, lead.observedOn, '/event_brief']) assert.ok(reply.text.includes(visible));
     assert.ok(!reply.text.includes(lead.id));
   }
   assert.equal(lookups, 3);

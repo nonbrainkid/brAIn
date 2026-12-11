@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
@@ -81,7 +82,7 @@ for (const state of ['preview', 'offered', 'accepted', 'writing'] as const) {
       return undefined;
     };
     const reply = await eventBookingRescheduleCommand(message(`/event-move ${bookingId} 2026-12-05 18:00`), options);
-    assert.ok(reply?.text.includes(ownerStatus));
+    assert.ok(reply?.text.includes(tap('event_move_status', bookingId)));
     assert.equal(reply?.buttons?.length ?? 0, 0);
     assert.equal(adapterCalls, 0);
     assert.equal(booking.reschedule.state, state);

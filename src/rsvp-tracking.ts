@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
 import { GoogleApiError, type GoogleRsvpStatus, type GoogleWorkspace } from './google-api.js';
+import { tap } from './commands.js';
 import { privacySubject } from './telegram-privacy.js';
 import type { BotLanguage } from './telegram-profiles.js';
 
@@ -329,13 +330,14 @@ export async function rsvpRescheduleCommand(event: ChannelEvent, options: Resche
   const watch = await options.store.get({ accountId: event.accountId, senderId: event.senderId }, match[1]!.toLowerCase());
   const messages = copy[language];
   if (!watch) return { text: messages.gone };
-  const command = watch.kind === 'group' ? '/meet-group-move' : '/meet-move';
+  const name = watch.kind === 'group' ? 'meet_group_move' : 'meet_move';
+  const command = `/${name}`;
   const slots = await options.suggest?.(watch).catch(() => []) ?? [];
   const lines = [messages.help(watch.title)];
   if (slots.length) {
     lines.push(messages.suggestions, ...slots.map(({ date, time }) => `${command} ${watch.meetingId} ${date} ${time}`));
   } else {
-    lines.push(messages.none, `${command} ${watch.meetingId} YYYY-MM-DD HH:MM`);
+    lines.push(messages.none, tap(name, watch.meetingId));
   }
   return { text: lines.join('\n') };
 }

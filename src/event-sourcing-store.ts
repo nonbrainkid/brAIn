@@ -130,6 +130,18 @@ export class EventSourcingStore {
     });
   }
 
+  /** Ids that start with a short id from a tapped command, among this requester's own records only. At most `limit`. */
+  async idsByPrefix(identity: EventSourcingIdentity, prefix: string, limit = 7): Promise<string[]> {
+    if (!/^[0-9a-f]{8,12}$/u.test(prefix)) return [];
+    const { rows } = await this.pool.query<{ id: string }>(`
+      SELECT id FROM event_sourcing_briefs
+      WHERE owner_subject_key = $1 AND sealed_payload IS NOT NULL AND expires_at > statement_timestamp()
+        AND replace(id::text, '-', '') LIKE $2
+      ORDER BY created_at DESC, id LIMIT $3
+    `, [this.#subject(identity), `${prefix}%`, limit]);
+    return rows.map((row) => row.id);
+  }
+
   async get(identity: EventSourcingIdentity, id: string): Promise<EventSourcingBrief | null> {
     if (!z.uuid().safeParse(id).success) return null;
     const { rows: [row] } = await this.pool.query<Row>(`

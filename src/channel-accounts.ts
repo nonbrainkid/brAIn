@@ -484,7 +484,7 @@ export class ChannelAccounts {
 
   /**
    * Erases guest identities: unlinked, no access ever granted (no subscription or pilot invitation of their own account) and
-   * no message for guestRetentionDays. Each goes through the same erasure as /delete-my-data for its synthetic sender
+   * no message for guestRetentionDays. Each goes through the same erasure as /delete_my_data for its synthetic sender
    * (all per-user stores, queued messages, link codes, and the receipt an offline restore replays). Returns how many.
    */
   async purgeGuests(): Promise<number> {

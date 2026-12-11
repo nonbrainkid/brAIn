@@ -199,7 +199,7 @@ test('it records exact minor units and a pasted original once per source event',
   assert.deepEqual(terms, validTerms);
   assert.equal(observedAt, now.toISOString());
   assert.equal(scopeKey, quoteScopeKey(brief()));
-  assert.ok(confirmation.text.includes(`/event-quote-source ${id} ${quoteId}`));
+  assert.ok(confirmation.text.includes(`/event_quote_source ${id} ${quoteId}`));
 
   await eventQuoteCommand(event, flow.options);
   assert.equal(flow.recorded.size, 1);
@@ -215,7 +215,7 @@ test('it records exact minor units and a pasted original once per source event',
   assert.ok(later?.text.includes(laterId));
   const replay = await eventQuoteCommand(event, flow.options);
   assert.ok(replay?.text);
-  assert.ok(replay.text.includes(`/event-quote-source ${id} ${quoteId}`));
+  assert.ok(replay.text.includes(`/event_quote_source ${id} ${quoteId}`));
   assert.ok(!replay.text.includes(laterId));
 });
 

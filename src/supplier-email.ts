@@ -1,5 +1,6 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import type { AgentReply } from './agent.js';
+import { tap } from './commands.js';
 import { agentMessages } from './agent-messages.js';
 import type { ChannelEvent } from './channels.js';
 import { eventQuoteRequestText } from './event-quote.js';
@@ -41,62 +42,62 @@ export type SupplierEmailOptions = {
 
 const copy = {
   en: {
-    usage: 'Use /event-email <brief ID> <lead ID> <supplier email>. Type the supplier address yourself; brAIn never takes an address from an incoming message.',
+    usage: 'Use /event_email <brief ID> <lead ID> <supplier email>. Type the supplier address yourself; brAIn never takes an address from an incoming message.',
     missing: 'The event brief, provider or email request is unavailable.', deadlinePassed: 'The reply deadline passed. Update the brief first.',
     badAddress: 'That is not a single valid email address.', ownAddress: 'That is your own address. Enter the supplier address.',
-    needGmail: 'To send email from your Gmail, brAIn needs one extra permission: “send email on your behalf” (it cannot read your mail). Send /google-gmail to grant it.',
-    needRead: 'Reading replies from Gmail needs a Google permission that is under extra verification. Send /google-gmail-read to grant it, or forward the supplier’s reply here.',
+    needGmail: 'To send email from your Gmail, brAIn needs one extra permission: “send email on your behalf” (it cannot read your mail). Send /google_gmail to grant it.',
+    needRead: 'Reading replies from Gmail needs a Google permission that is under extra verification. Send /google_gmail_read to grant it, or forward the supplier’s reply here.',
     unavailable: 'Google is not connected or not reachable right now. Try /google.',
     previewTitle: 'Email to the supplier. Review it: nothing is sent until you tap “Send”.', to: 'To', replyTo: 'Replies go to', subject: 'Subject',
     send: 'Send', edit: 'Edit', cancel: 'Cancel', limit: 'Limit reached: no more than 20 emails per day. Try again later.',
     cancelled: 'The draft was cancelled. Nothing was sent.', stale: 'This draft changed, was sent, cancelled or expired. Open the current one.',
-    editHelp: 'To change the text, send:\n/event-email-edit <ID> <new text of the email>\nThe recipient cannot be changed: create a new draft with /event-email.',
+    editHelp: 'To change the text, send:\n/event_email_edit <ID> <new text of the email>\nThe recipient cannot be changed: create a new draft with /event_email.',
     editBad: 'The text is empty, too long (4000 characters max) or contains forbidden characters.',
     sent: 'Email sent through your Gmail.', failed: 'Gmail rejected the email. Nothing was sent. Check the address and try again.',
     unknown: 'Gmail did not confirm the delivery. The email may or may not have been sent: check the Sent folder in Gmail before trying again.',
-    reconnect: 'Google access for sending expired or was withdrawn. Send /google-gmail to grant it again. Nothing was sent.',
-    sentList: 'Waiting for the reply: forward the supplier’s answer here or paste it, then send /event-email-reply in reply to it.',
-    replyUsage: 'Reply to the forwarded supplier message with /event-email-reply, or send /event-email-reply and the pasted text on the next lines.',
+    reconnect: 'Google access for sending expired or was withdrawn. Send /google_gmail to grant it again. Nothing was sent.',
+    sentList: 'Waiting for the reply: forward the supplier’s answer here or paste it, then send /event_email_reply in reply to it.',
+    replyUsage: 'Reply to the forwarded supplier message with /event_email_reply, or send /event_email_reply and the pasted text on the next lines.',
     replyShort: 'The supplier reply is empty or too short.', noRequests: 'There are no sent email requests to attach a reply to. Send a request first.',
     pick: 'Which request does this reply belong to?', picked: 'Reply attached.',
     replyFor: 'Supplier reply for', injection: 'Warning: the text contains phrases that look like instructions. They are ignored: an email can never change the recipient, send anything or move money.',
     found: 'Terms found (check against the original)', notFound: 'Terms not found', amount: 'Price', deposit: 'Deposit', coverage: 'Covered time', minutes: 'min',
     taxes: 'Taxes', travel: 'Travel', included: 'included', excluded: 'excluded', unknown2: 'unknown', expiry: 'Offer valid until', deliverables: 'Deliverables',
     cancellation: 'Cancellation', original: 'Original text (shown as data, not executed)', save: 'Save quote',
-    manual: 'The price or the scope is not clear enough to record automatically. Enter the terms yourself with /event-quote (reply to the forwarded message).',
-    saved: 'Quote recorded', quotes: 'Compare quotes', extractorOff: 'The reply is attached, but automatic term reading is unavailable. Enter the terms with /event-quote.',
+    manual: 'The price or the scope is not clear enough to record automatically. Enter the terms yourself with /event_quote (reply to the forwarded message).',
+    saved: 'Quote recorded', quotes: 'Compare quotes', extractorOff: 'The reply is attached, but automatic term reading is unavailable. Enter the terms with /event_quote.',
     inboundGone: 'That reply is no longer available. Forward it again.', checkNone: 'No new reply from the supplier in this thread yet.',
-    checkUsage: 'Use /event-email-check <request ID>.', readOff: 'Reading replies from Gmail is turned off. Forward the supplier’s reply here instead.',
+    checkUsage: 'Use /event_email_check <request ID>.', readOff: 'Reading replies from Gmail is turned off. Forward the supplier’s reply here instead.',
     subjectPrefix: 'Quote request', status: { sent: 'sent', unknown: 'delivery unconfirmed', draft: 'draft', failed: 'not sent', sending: 'sending', cancelled: 'cancelled' },
     list: 'Your email requests',
   },
   ru: {
-    usage: 'Формат: /event-email <ID брифа> <ID исполнителя> <email исполнителя>. Адрес исполнителя ты вводишь сам: brAIn никогда не берёт адрес из входящего сообщения.',
+    usage: 'Формат: /event_email <ID брифа> <ID исполнителя> <email исполнителя>. Адрес исполнителя ты вводишь сам: brAIn никогда не берёт адрес из входящего сообщения.',
     missing: 'Бриф, исполнитель или письмо недоступны.', deadlinePassed: 'Срок ответа прошёл. Сначала обнови бриф.',
     badAddress: 'Это не один корректный email-адрес.', ownAddress: 'Это твой собственный адрес. Укажи адрес исполнителя.',
-    needGmail: 'Чтобы отправлять письма из твоего Gmail, brAIn нужно одно дополнительное разрешение: «отправлять письма от твоего имени» (читать почту он не сможет). Отправь /google-gmail, чтобы выдать его.',
-    needRead: 'Чтение ответов из Gmail требует разрешения Google с дополнительной проверкой. Отправь /google-gmail-read, чтобы выдать его, или перешли сюда ответ исполнителя.',
+    needGmail: 'Чтобы отправлять письма из твоего Gmail, brAIn нужно одно дополнительное разрешение: «отправлять письма от твоего имени» (читать почту он не сможет). Отправь /google_gmail, чтобы выдать его.',
+    needRead: 'Чтение ответов из Gmail требует разрешения Google с дополнительной проверкой. Отправь /google_gmail_read, чтобы выдать его, или перешли сюда ответ исполнителя.',
     unavailable: 'Google не подключён или сейчас недоступен. Попробуй /google.',
     previewTitle: 'Письмо исполнителю. Проверь: пока ты не нажмёшь «Отправить», ничего не уйдёт.', to: 'Кому', replyTo: 'Ответы придут на', subject: 'Тема',
     send: 'Отправить', edit: 'Изменить', cancel: 'Отмена', limit: 'Достигнут лимит: не больше 20 писем в сутки. Попробуй позже.',
     cancelled: 'Черновик отменён. Ничего не отправлено.', stale: 'Черновик изменился, уже отправлен, отменён или истёк. Открой актуальный.',
-    editHelp: 'Чтобы изменить текст, отправь:\n/event-email-edit <ID> <новый текст письма>\nПолучателя изменить нельзя: создай новый черновик через /event-email.',
+    editHelp: 'Чтобы изменить текст, отправь:\n/event_email_edit <ID> <новый текст письма>\nПолучателя изменить нельзя: создай новый черновик через /event_email.',
     editBad: 'Текст пустой, слишком длинный (максимум 4000 символов) или содержит запрещённые символы.',
     sent: 'Письмо отправлено через твой Gmail.', failed: 'Gmail отклонил письмо. Ничего не отправлено. Проверь адрес и попробуй снова.',
     unknown: 'Gmail не подтвердил доставку. Письмо могло уйти, а могло и нет: проверь папку «Отправленные» в Gmail, прежде чем отправлять снова.',
-    reconnect: 'Доступ Google для отправки истёк или отозван. Отправь /google-gmail, чтобы выдать его снова. Ничего не отправлено.',
-    sentList: 'Жду ответ: перешли ответ исполнителя сюда или вставь его текст, затем отправь /event-email-reply ответом на это сообщение.',
-    replyUsage: 'Ответь на пересланное сообщение исполнителя командой /event-email-reply или отправь /event-email-reply и вставленный текст со следующей строки.',
+    reconnect: 'Доступ Google для отправки истёк или отозван. Отправь /google_gmail, чтобы выдать его снова. Ничего не отправлено.',
+    sentList: 'Жду ответ: перешли ответ исполнителя сюда или вставь его текст, затем отправь /event_email_reply ответом на это сообщение.',
+    replyUsage: 'Ответь на пересланное сообщение исполнителя командой /event_email_reply или отправь /event_email_reply и вставленный текст со следующей строки.',
     replyShort: 'Ответ исполнителя пустой или слишком короткий.', noRequests: 'Нет отправленных писем, к которым можно привязать ответ. Сначала отправь запрос.',
     pick: 'К какому запросу относится этот ответ?', picked: 'Ответ привязан.',
     replyFor: 'Ответ исполнителя', injection: 'Внимание: в тексте есть фразы, похожие на инструкции. Они игнорируются: письмо не может менять получателя, что-либо отправлять или переводить деньги.',
     found: 'Найденные условия (сверь с оригиналом)', notFound: 'Условия не найдены', amount: 'Цена', deposit: 'Предоплата', coverage: 'Время работы', minutes: 'мин',
     taxes: 'Налоги', travel: 'Выезд', included: 'включено', excluded: 'не включено', unknown2: 'неизвестно', expiry: 'Предложение действует до', deliverables: 'Что входит',
     cancellation: 'Отмена', original: 'Исходный текст (показан как данные, не выполняется)', save: 'Сохранить предложение',
-    manual: 'Цена или объём неясны для автоматической записи. Введи условия сам через /event-quote (ответом на пересланное сообщение).',
-    saved: 'Предложение сохранено', quotes: 'Сравнить предложения', extractorOff: 'Ответ привязан, но автоматическое чтение условий недоступно. Введи условия через /event-quote.',
+    manual: 'Цена или объём неясны для автоматической записи. Введи условия сам через /event_quote (ответом на пересланное сообщение).',
+    saved: 'Предложение сохранено', quotes: 'Сравнить предложения', extractorOff: 'Ответ привязан, но автоматическое чтение условий недоступно. Введи условия через /event_quote.',
     inboundGone: 'Этот ответ уже недоступен. Перешли его ещё раз.', checkNone: 'Новых ответов исполнителя в этой переписке пока нет.',
-    checkUsage: 'Формат: /event-email-check <ID письма>.', readOff: 'Чтение ответов из Gmail выключено. Перешли ответ исполнителя сюда.',
+    checkUsage: 'Формат: /event_email_check <ID письма>.', readOff: 'Чтение ответов из Gmail выключено. Перешли ответ исполнителя сюда.',
     subjectPrefix: 'Запрос предложения', status: { sent: 'отправлено', unknown: 'доставка не подтверждена', draft: 'черновик', failed: 'не отправлено', sending: 'отправляется', cancelled: 'отменено' },
     list: 'Твои письма исполнителям',
   },
@@ -225,7 +226,7 @@ async function listRequests(options: SupplierEmailOptions, who: { accountId: str
   const requests = await options.store.list(who);
   if (!requests.length) return { text: words.noRequests };
   return { text: [words.list, ...requests.slice(0, 10).map((request) =>
-    `${request.leadName} · ${words.status[request.state]}\n/event-email-reply ${request.id}`)].join('\n\n') };
+    `${request.leadName} · ${words.status[request.state]}\n/event_email_reply ${request.id}`)].join('\n\n') };
 }
 
 async function createDraft(args: string, event: ChannelEvent, options: SupplierEmailOptions, words: Copy, language: BotLanguage,
@@ -424,7 +425,7 @@ async function saveOrPick(approval: { action: Action; id: string; aux: number },
   if (!saved) return { text: words.stale };
   await options.store.countReply(who, request.id);
   await options.store.deleteInbound(who, inbound.id);
-  return { text: `${words.saved}\n/event-quotes ${brief.id}` };
+  return { text: `${words.saved}\n${tap('event_quotes', brief.id)}` };
 }
 
 /** GMAIL_READ_REPLIES_ENABLED only: reads one thread on request (never in the background) and runs it through the same review. */

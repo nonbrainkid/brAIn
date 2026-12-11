@@ -1,7 +1,7 @@
 /**
  * Telegram side of the voice agent (docs/VOICE.md), run by the worker:
- * - /call-me and «позвони мне»: brAIn calls the owner's VERIFIED number (request_contact) for a spoken conversation;
- * - /call-to and «позвони в … +7… и узнай …»: a card with the masked number, the goal and the exact opening; nothing is
+ * - /call_me and «позвони мне»: brAIn calls the owner's VERIFIED number (request_contact) for a spoken conversation;
+ * - /call_to and «позвони в … +7… и узнай …»: a card with the masked number, the goal and the exact opening; nothing is
  *   dialled until the owner presses a button (1 hour);
  * - the buttons of a screened call: call back (a new card), block, unblock, ignore;
  * - the Telegram summary after every call.
@@ -32,7 +32,7 @@ const copy = {
     duplicate: 'По этому запросу уже звоню.',
     placeFailed: 'Не получилось позвонить. Попробуйте позже.',
     unavailable: 'Звонки сейчас недоступны.',
-    thirdUsage: 'Напишите так: /call-to +7 701 123 45 67 узнай, свободен ли зал на 14 декабря на 30 человек и сколько стоит. Можно добавить «язык: en».',
+    thirdUsage: 'Напишите так: /call_to +7 701 123 45 67 узнай, свободен ли зал на 14 декабря на 30 человек и сколько стоит. Можно добавить «язык: en».',
     denied: (reason: NumberDenial, prefixes: string) => ({
       invalid: 'Не получилось прочитать номер. Напишите его полностью, например +7 701 123 45 67.',
       emergency: 'Экстренные и служебные номера (112, 101–104 и другие короткие) brAIn не набирает. Если нужна помощь — звоните сами.',
@@ -42,11 +42,11 @@ const copy = {
       'own-line': 'Это номер самого brAIn.',
     })[reason],
     typedOnly: 'Номер для звонка напишите текстом в этом же сообщении: из голосового, истории или заметок я его не беру.',
-    needName: 'Как вас представить собеседнику? Отправьте /voice-name и имя, например: /voice-name Егор. Потом повторите запрос.',
+    needName: 'Как вас представить собеседнику? Отправьте /voice_name и имя, например: /voice_name Егор. Потом повторите запрос.',
     badName: 'Имя — только буквы, пробел или дефис, до 30 символов.',
     nameSaved: (name: string) => `Буду представлять вас так: «${name}».`,
-    nameShow: (name: string | null) => name ? `Представляю вас так: «${name}». Изменить: /voice-name Имя. Удалить: /voice-name -`
-      : 'Имя для звонков не задано. Задать: /voice-name Имя.',
+    nameShow: (name: string | null) => name ? `Представляю вас так: «${name}». Изменить: /voice_name Имя. Удалить: /voice_name -`
+      : 'Имя для звонков не задано. Задать: /voice_name Имя.',
     nameDeleted: 'Имя для звонков удалено.',
     kazakhGoal: 'Голос звонка — русский или английский: казахского голоса у телефонии пока нет. Напишите, что узнать, по-русски.',
     languageMismatch: 'Напишите, что узнать, на том языке, на котором говорить с собеседником (русский или английский).',
@@ -92,7 +92,7 @@ const copy = {
     duplicate: 'I’m already calling for this request.',
     placeFailed: 'I couldn’t place the call. Try again later.',
     unavailable: 'Calls are not available right now.',
-    thirdUsage: 'Write it like this: /call-to +7 701 123 45 67 ask whether the hall is free on December 14 for 30 people and how much it costs. You can add “language: ru”.',
+    thirdUsage: 'Write it like this: /call_to +7 701 123 45 67 ask whether the hall is free on December 14 for 30 people and how much it costs. You can add “language: ru”.',
     denied: (reason: NumberDenial, prefixes: string) => ({
       invalid: 'I couldn’t read the number. Write it in full, for example +7 701 123 45 67.',
       emergency: 'brAIn never dials emergency or service numbers (112, 101–104 and other short numbers). If you need help, call them yourself.',
@@ -102,11 +102,11 @@ const copy = {
       'own-line': 'That is brAIn’s own number.',
     })[reason],
     typedOnly: 'Type the number in this same message: I don’t take numbers from voice notes, history or notes.',
-    needName: 'How should I introduce you? Send /voice-name and a first name, for example: /voice-name Egor. Then repeat the request.',
+    needName: 'How should I introduce you? Send /voice_name and a first name, for example: /voice_name Egor. Then repeat the request.',
     badName: 'A name can only have letters, a space or a hyphen, up to 30 characters.',
     nameSaved: (name: string) => `I’ll introduce you as “${name}”.`,
-    nameShow: (name: string | null) => name ? `I introduce you as “${name}”. Change: /voice-name Name. Delete: /voice-name -`
-      : 'No name for calls yet. Set one: /voice-name Name.',
+    nameShow: (name: string | null) => name ? `I introduce you as “${name}”. Change: /voice_name Name. Delete: /voice_name -`
+      : 'No name for calls yet. Set one: /voice_name Name.',
     nameDeleted: 'The name for calls is deleted.',
     kazakhGoal: 'Calls speak Russian or English: there is no Kazakh phone voice yet. Write what to ask in Russian or English.',
     languageMismatch: 'Write what to ask in the language I should speak with them (Russian or English).',
@@ -158,7 +158,7 @@ export interface VoiceCommandOptions {
   identity: { accountId: string; senderId: string };
   settings: VoiceAgentSettings;
   store: VoiceCommandStore;
-  /** The owner's number verified through Telegram's request_contact (contact.user_id === sender). The only number /call-me dials. */
+  /** The owner's number verified through Telegram's request_contact (contact.user_id === sender). The only number /call_me dials. */
   verifiedNumber(): Promise<string | undefined>;
   starter: VoiceCallStarter | null;
   /** Lease and access check; throws SubscriptionInactiveError for a lapsed owner. Called before anything is dialled. */
@@ -423,7 +423,7 @@ const summaryCopy = {
     outcome: (outcome: string | null) => ({ completed: 'разговор состоялся', voicemail: 'ответил автоответчик, сообщение не оставлял',
       busy: 'занято', 'no-answer': 'не ответили' } as Record<string, string>)[outcome ?? ''] ?? 'звонок не прошёл',
     live: (minutes: number, turns: number, confirmed: number) => `📞 Разговор с brAIn завершён: ${minutes} мин., ваших реплик: ${turns}, подтверждено голосом: ${confirmed}.${confirmed ? ' Подтверждённые действия — в сообщениях выше, там же кнопки отмены.' : ''}`,
-    liveMissed: (outcome: string) => `📞 Не дозвонился до вас: ${outcome}. Повторить: /call-me`,
+    liveMissed: (outcome: string) => `📞 Не дозвонился до вас: ${outcome}. Повторить: /call_me`,
     livePinFailed: '📞 На звонок brAIn ответили, но код из Telegram не назвали или назвали неверно: звонок завершён. Ничего не читалось и не выполнялось. Если трубку брали не вы, ваш телефон мог попасть к другому человеку.',
     third: (target: string, outcome: string, minutes: number) => `📞 Звонок на ${target}: ${outcome}, ${minutes} мин.`,
     goal: (goal: string) => `Цель: ${goal}`,
@@ -441,7 +441,7 @@ const summaryCopy = {
     outcome: (outcome: string | null) => ({ completed: 'the call took place', voicemail: 'an answering machine picked up, no message left',
       busy: 'busy', 'no-answer': 'no answer' } as Record<string, string>)[outcome ?? ''] ?? 'the call did not go through',
     live: (minutes: number, turns: number, confirmed: number) => `📞 Your call with brAIn has ended: ${minutes} min, your turns: ${turns}, confirmed by voice: ${confirmed}.${confirmed ? ' The confirmed actions, with undo buttons, are in the messages above.' : ''}`,
-    liveMissed: (outcome: string) => `📞 I couldn’t reach you: ${outcome}. Try again: /call-me`,
+    liveMissed: (outcome: string) => `📞 I couldn’t reach you: ${outcome}. Try again: /call_me`,
     livePinFailed: '📞 Someone answered the brAIn call but did not give the code from Telegram, or gave a wrong one: the call was ended. Nothing was read and nothing was done. If it was not you who picked up, your phone may be in someone else’s hands.',
     third: (target: string, outcome: string, minutes: number) => `📞 Call to ${target}: ${outcome}, ${minutes} min.`,
     goal: (goal: string) => `Goal: ${goal}`,

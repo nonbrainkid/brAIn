@@ -2,7 +2,7 @@ import type { AgentReply } from './agent.js';
 import { parseCallRequest, type CallLanguage } from './call-rules.js';
 import { defaultCallDelayMinutes, maskPhone, maxCallsPerDay, normalizePhone, type CallSettings } from './call-store.js';
 
-export const callContactCommand = '/calls-contact';
+export const callContactCommand = '/calls-contact'; // internal-command: never printed
 
 const copy = {
   en: {

@@ -84,7 +84,7 @@ test('issue alert claims once and sends only a private report command to the opt
     await dispatch.dispatch(owner, delivery);
     assert.equal(reads, 1);
     assert.deepEqual(requests, [{ chatId: owner.senderId,
-      text: `Your supplier reported an issue with the booking.\n/event-issue-view ${booking.id} ${issueId}` }]);
+      text: `Your supplier reported an issue with the booking.\n/event_issue_view ${booking.id} ${issueId}` }]);
     assert.deepEqual(await row(), { state: 'sent', attempts: 1, message_id: '51', next_attempt_at: null });
   });
 });

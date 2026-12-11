@@ -127,7 +127,7 @@ test('setting up Tags requires a separate explicit request', async () => {
   const f = fixture();
   f.setSchema('missing');
   const needsSetup = await noteNotionCommand(message(request), f.options);
-  assert.match(needsSetup!.text, /\/note-notion-setup/u);
+  assert.match(needsSetup!.text, /\/note_notion_setup/u);
   assert.deepEqual(f.requests, ['schema']);
   assert.match((await noteNotionCommand(message('/note-notion-setup@FixtureBot'), f.options))!.text, /Поле Tags готово/u);
   assert.deepEqual(f.requests, ['schema', 'prepare']);

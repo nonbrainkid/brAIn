@@ -75,6 +75,7 @@ import { NotionWorkspaceError } from './notion-mcp.js';
 import { configuredNotionOnboarding } from './notion-oauth.js';
 import { createNotionBudgetedFetch } from './notion-request-budget.js';
 import { formatReminderSchedule, OneOffReminders, oneOffReminderCommand } from './one-off-reminders.js';
+import { finishTappedCommand } from './short-ids.js';
 import { PilotHeartbeat } from './pilot-health.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { TelegramNotion, workspaceKey } from './telegram-notion.js';
@@ -201,8 +202,9 @@ type TelegramReply = AgentReply & Pick<NoteExportReply, 'document' | 'beforeDocu
   & { emergencyHelp?: true; measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void>; edit?: true; followUp?: AgentReply };
 const retryScheduled = Symbol('retry scheduled');
 
-async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Promise<TelegramReply | typeof retryScheduled | null> {
-  const text = event.input.kind === 'text' && event.provenance === 'direct' ? event.input.text.trim() : '';
+async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLease): Promise<TelegramReply | typeof retryScheduled | null> {
+  let event = received;
+  let text = event.input.kind === 'text' && event.provenance === 'direct' ? event.input.text.trim() : '';
   // A photo is never an answer to a note-work prompt: it is only captured as a note.
   const naturalNoteWork = event.noteWorkPromptMessageId !== undefined && !text.startsWith('/') && !isPhotoInput(event);
   const isStart = /^\/start(?:@[\w_]+)?(?:\s|$)/u.test(text);
@@ -230,6 +232,24 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   const erasedAt = await privacy.erasedAt(identity);
   if (erasedAt && Date.parse(event.receivedAt) <= erasedAt.getTime()) return null;
   const subject = privacySubject(key, 'telegram', telegramAccount, event.senderId);
+  // A tapped command carries a short id and a command that needs text only gets a prompt. Both run only for someone with access,
+  // and every lookup is limited to this requester's own records.
+  const tapped = await finishTappedCommand(event, {
+    language: async () => (await profiles.get(identity)).language ?? event.languageHint ?? 'ru',
+    active: isActive,
+    resolvers: {
+      note: (prefix, limit) => secondBrain.idsByPrefix(subject, prefix, limit),
+      reminder: (prefix, limit) => oneOffReminders.idsByPrefix(subject, prefix, limit),
+      brief: (prefix, limit) => eventSourcing.idsByPrefix(identity, prefix, limit),
+      contact: (prefix, limit) => eventSuppliers.idsByPrefix(identity, prefix, limit),
+      booking: (prefix, limit) => eventBookings.idsByPrefix(identity, prefix, limit),
+      meeting: (prefix, limit) => meetingCoordination.idsByPrefix(identity, prefix, limit),
+      group: (prefix, limit) => groupMeetings.idsByPrefix(identity, prefix, limit),
+    },
+  });
+  if ('reply' in tapped) return tapped.reply;
+  event = tapped.event;
+  text = event.input.kind === 'text' && event.provenance === 'direct' ? event.input.text.trim() : '';
   if (/^\/delete-my-data(?:@[\w_]+)?$/u.test(text)) {
     await lease.check();
     const pending = await privacy.begin(event);
@@ -242,9 +262,9 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       await notion.drop(identity);
       return { text: 'Your brAIn data was removed. Published Notion, Google and GitHub copies remain in those services. You can revoke the brAIn grants in each account’s settings.' };
     }
-    return { text: 'That confirmation is no longer available. Send /delete-my-data to start again.' };
+    return { text: 'That confirmation is no longer available. Send /delete_my_data to start again.' };
   }
-  // One account across Telegram and WhatsApp: /link-whatsapp, the Yes/No confirmation, /unlink-whatsapp, /notify-via.
+  // One account across Telegram and WhatsApp: /link_whatsapp, the Yes/No confirmation, /unlink_whatsapp, /notify_via.
   const linkReply = await channelLinkCommand(event, {
     accounts: channelAccounts, enabled: whatsappCloud.enabled, checkLease: () => lease.check(),
     ...(whatsappCloud.enabled && whatsappCloud.displayNumber ? { displayNumber: whatsappCloud.displayNumber } : {}),
@@ -320,7 +340,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     throw error;
   });
   if (callReply) return callReply;
-  // The voice agent: /call-me, /call-to and their phrases, the call card buttons and the screened-call buttons.
+  // The voice agent: /call_me, /call_to and their phrases, the call card buttons and the screened-call buttons.
   const voiceOptions: VoiceCommandOptions | null = voiceAgent.enabled && voiceStore ? {
     key, subject, identity, settings: voiceAgent, store: voiceStore, starter: voiceStarter, checkAccess,
     verifiedNumber: async () => (await callStore.get(subject)).phone,
@@ -575,7 +595,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     botUsername: process.env.TELEGRAM_BOT_USERNAME?.trim(), send: (chatId, message) => telegram.sendTextWithReceipt(chatId, message),
   });
   if (supplierReply) return supplierReply;
-  // Bounded automatic negotiation (/event-auto, «стоп переговоры»); off unless NEGOTIATION_AUTOSEND_ENABLED=true.
+  // Bounded automatic negotiation (/event_auto, «стоп переговоры»); off unless NEGOTIATION_AUTOSEND_ENABLED=true.
   const negotiationOptions: NegotiationOptions = { enabled: negotiationEnabled, gmail, store: negotiations, emails: supplierEmails,
     briefs: eventSourcing, approvalKey: key, google: () => bookingGoogle(identity), isActive: isMember, checkLease: () => lease.check(),
     settings: sourcingSettings };
@@ -678,7 +698,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   });
   if (noteLinksReply) return noteLinksReply;
   if (event.provenance === 'forwarded' && event.input.kind === 'text' && /^\/event-(?:brief|edit|link|email(?:-edit|-reply|-check)?|quote(?:-reply)?)(?:@\w+)?(?=\s|$)/iu.test(event.input.text.trim())) {
-    return { text: 'Send the event command directly in this private chat. To attach a forwarded quote, reply to that message with /event-quote and its terms.' };
+    return { text: 'Send the event command directly in this private chat. To attach a forwarded quote, reply to that message with /event_quote and its terms.' };
   }
   const sourcingOptions = {
     store: eventSourcing, suppliers: eventSuppliers, isActive: isMember, checkLease: () => lease.check(), settings: sourcingSettings,
@@ -815,7 +835,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       const prompt = await clarifications.claimNoteWorkPrompt(ownerEvent);
       if (!prompt) return { text: 'Этот запрос уже использован или истёк. Открой карточку через /notes и начни новый план.' };
       if (prompt.timezone !== timezone || !await currentNoteWorkSource(prompt)) return { text: missingSource };
-      const draftEvent: InboxJob['event'] = { ...event, input: { kind: 'text', text: '/note-work' } };
+      const draftEvent: InboxJob['event'] = { ...event, input: { kind: 'text', text: '/note-work' } }; // internal-command: never printed
       const previous = await journal.find(noteWorkEvent);
       if (previous?.noteWork !== undefined) return noteWorkAgent.proposeNoteWork(draftEvent, account, prompt, []);
       const typedFallback = { text: `Сейчас не могу разобрать этот ответ. Можно собрать план командой.\n\n${noteWorkUsage(prompt.noteId)}` };
@@ -939,15 +959,15 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   if (isStart || /^\/help(?:@[\w_]+)?$/u.test(text)) {
     return { text: [
       'Напиши или надиктуй встречу, задачу или заметку. Для встречи укажи дату и время.',
-      'Заметки · /note <текст> · /notes · /note-correct · /note-forget · /note-style · /note-rewrite · /note-tags',
+      'Заметки · /note <текст> · /notes · /note_correct · /note_forget · /note_style · /note_rewrite · /note_tags',
       'Из заметки в Google · открой /notes и нажми «Задача и рабочий блок».',
-      'Связанные заметки · /note-links <ID> · /note-link <ID> <ID> · /note-unlink <ID> <ID>',
-      'Скачать заметки · /note-export <ID> [ещё ID] [--original]',
-      'Копии в Notion · /note-notion-setup · /note-notion <ID> [ещё ID]',
-      'Приватный GitHub · /note-github',
+      'Связанные заметки · /note_links <ID> · /note_link <ID> <ID> · /note_unlink <ID> <ID>',
+      'Скачать заметки · /note_export <ID> [ещё ID] [--original]',
+      'Копии в Notion · /note_notion_setup · /note_notion <ID> [ещё ID]',
+      'Приватный GitHub · /note_github',
       'Мои подключения и правила · /settings',
       'Разовое напоминание · /remind YYYY-MM-DD HH:MM <текст> · /reminders',
-      ...(google ? ['Дедлайн задачи · «Напомни о ней за день до дедлайна в 19:00» после /tasks · /remind-task 1 19:00 #1'] : []),
+      ...(google ? ['Дедлайн задачи · «Напомни о ней за день до дедлайна в 19:00» после /tasks · /remind_task 1 19:00 #1'] : []),
       'Свободные окна · «Когда я свободен завтра?» · /free YYYY-MM-DD HH:MM-HH:MM минуты',
       'Предложить время встречи · /meet YYYY-MM-DD HH:MM-HH:MM минуты название',
       'Подрядчики · «найди фотографа в Алматы» или «найди видеографа в Алматы» · Брифы /events',

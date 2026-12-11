@@ -19,7 +19,7 @@ export const GOOGLE_FREEBUSY_SCOPE = 'https://www.googleapis.com/auth/calendar.f
 export const GOOGLE_OPTIONAL_SCOPES = [GOOGLE_FREEBUSY_SCOPE] as const;
 /**
  * Gmail scopes are never part of the default request. They are added by incremental authorization
- * (include_granted_scopes) only when the person first asks to send an email (/google-gmail).
+ * (include_granted_scopes) only when the person first asks to send an email (/google_gmail).
  *  - gmail.send: Sensitive. Sends, cannot read anything. Enough for this feature.
  *  - userinfo.email: Non-sensitive. Only the person's own address, for the Reply-To header and the preview.
  *  - gmail.readonly: Restricted (needs a CASA assessment). Requested only when GMAIL_READ_REPLIES_ENABLED=true.

@@ -52,7 +52,7 @@ test('WhatsApp keeps a saved note reachable by turning its Telegram buttons back
   ] });
   assert.equal(text, [
     'Saved your note “Expo plan”.', '', 'Send one of these commands:',
-    `Open note: /note-show ${token}`, `Original: /note-original ${token}`, `Undo: /undo ${token}:0`,
+    `Open note: /note_show ${token}`, `Original: /note_original ${token}`, `Undo: /undo ${token}:0`,
   ].join('\n'));
 });
 

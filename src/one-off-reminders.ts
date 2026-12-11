@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
@@ -132,17 +133,17 @@ const copy = {
 const speech = {
   en: {
     scheduled: (when: string, message: string) => `Okay, I’ll remind you ${when}: ${message}`,
-    cancelHint: (id: string) => `To cancel it, send /remind-cancel ${id}`,
+    cancelHint: (id: string) => `To cancel it, send ${tap('remind_cancel', id)}`,
     delivered: (message: string) => `Reminder: ${message}`,
   },
   ru: {
     scheduled: (when: string, message: string) => `Хорошо, напомню ${when}: ${message}`,
-    cancelHint: (id: string) => `Если передумаете, отправьте /remind-cancel ${id}`,
+    cancelHint: (id: string) => `Если передумаете, отправьте ${tap('remind_cancel', id)}`,
     delivered: (message: string) => `Напоминаю: ${message}`,
   },
   kk: {
     scheduled: (when: string, message: string) => `Жарайды, еске саламын — ${when}: ${message}`,
-    cancelHint: (id: string) => `Тоқтату үшін /remind-cancel ${id} жіберіңіз.`,
+    cancelHint: (id: string) => `Тоқтату үшін ${tap('remind_cancel', id)} жіберіңіз.`,
     delivered: (message: string) => `Еске саламын: ${message}`,
   },
 } satisfies Record<BotLanguage, Record<string, (...args: string[]) => string>>;
@@ -370,6 +371,17 @@ export class OneOffReminders {
     return `ra:${id}:${this.#ackSignature(subject, id)}`;
   }
 
+  /** Ids that start with a short id from a tapped command, among this requester's own records only. At most `limit`. */
+  async idsByPrefix(subject: string, prefix: string, limit = 7): Promise<string[]> {
+    if (!/^[0-9a-f]{8,12}$/u.test(prefix)) return [];
+    const { rows } = await this.pool.query<{ id: string }>(`
+      SELECT id FROM one_off_reminders
+      WHERE subject_key = $1 AND state IN ('pending', 'cancelled') AND replace(id::text, '-', '') LIKE $2
+      ORDER BY scheduled_at, id LIMIT $3
+    `, [subject, `${prefix}%`, limit]);
+    return rows.map((row) => row.id);
+  }
+
   async cancel(subject: string, id: string): Promise<boolean> {
     const updated = await this.pool.query(`
       UPDATE one_off_reminders SET state = 'cancelled' WHERE subject_key = $1 AND id = $2
@@ -570,7 +582,7 @@ export async function oneOffReminderCommand(event: ChannelEvent, options: {
   }
   if (command.kind === 'list') {
     const [reminders, recent] = await Promise.all([store.pending(subject, now), store.recent(subject, now)]);
-    const items = reminders.map((reminder) => `• ${display(reminder)} · ${reminder.message}\n/remind-cancel ${reminder.id}`);
+    const items = reminders.map((reminder) => `• ${display(reminder)} · ${reminder.message}\n${tap('remind_cancel', reminder.id)}`);
     let text = items.length ? [messages.list, ...items].join('\n\n') : messages.empty;
     let heading = `\n\n${messages.recent}`;
     let needsRecovery = false;
@@ -590,7 +602,7 @@ export async function oneOffReminderCommand(event: ChannelEvent, options: {
     return { text };
   }
   if (command.kind === 'cancel') {
-    if (!z.uuid().safeParse(command.id).success) return { text: '/remind-cancel <ID> · /reminders' };
+    if (!z.uuid().safeParse(command.id).success) return { text: '/remind_cancel <ID> · /reminders' };
     await options.checkAccess();
     return { text: await store.cancel(subject, command.id) ? messages.cancelled : messages.unavailable };
   }

@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import type { AgentReply } from './agent.js';
 import type { ModelUsage } from './agent-contracts.js';
@@ -52,7 +53,7 @@ export type PhotoNoteOptions = {
 };
 
 function receipt(language: Language, note: { id: string; title: string }): AgentReply {
-  return { text: `${agentMessages(language).added} · ${note.title}\n/note-show ${note.id}` };
+  return { text: `${agentMessages(language).added} · ${note.title}\n${tap('note_show', note.id)}` };
 }
 
 export function isPhotoInput(event: ChannelEvent): boolean {

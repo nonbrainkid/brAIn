@@ -96,11 +96,11 @@ test('voting offers optional address sharing to the guest and invalid addresses 
   };
   const reply = await meetingCoordinationCommand(message(`/slot-vote ${token} 1`, guest), config);
   assert.ok(reply);
-  assert.ok(reply.text.includes(`/slot-email ${token} name@example.com`));
+  assert.ok(reply.text.includes(`/slot_email ${token} name@example.com`));
   assert.match(reply.text, /organizer.*see your email.*Google Calendar/iu);
   const declined = await meetingCoordinationCommand(message(`/slot-vote ${token} no`, guest), config);
   assert.ok(declined?.text);
-  assert.doesNotMatch(declined.text, /\/slot-email/u);
+  assert.doesNotMatch(declined.text, /\/slot_email/u);
 
   for (const text of [
     `/slot-email ${token} not-an-email`, `/slot-email ${token} ${email},other@example.invalid`,
@@ -360,5 +360,5 @@ test('a lost dispatch response is reconciled by provider readback without anothe
   config.google = async () => assert.fail('A verified invitation uses its stored receipt');
   const persisted = await meetingCoordinationCommand(message(status), config);
   assert.match(persisted?.text ?? '', /Google Calendar.*recorded/iu);
-  assert.match(persisted?.text ?? '', /\/meet-move/u);
+  assert.match(persisted?.text ?? '', /\/meet_move/u);
 });

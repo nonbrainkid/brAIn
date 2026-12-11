@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { randomUUID } from 'node:crypto';
 import { workspaceEvent, type ActionData, type Journal, type JournalAction, type Mutation, type MutationResult, type NoteWorkSource } from './action-journal.js';
 import type { ConversationTurn, Entry, EntryChanges, EntryInput, ModelUsage, NotificationPreference, Plan, Planner, PlannerInput, SingleWritePlan, Workspace } from './agent-contracts.js';
@@ -894,13 +895,13 @@ export class BrainAgent {
       const citations = sources.flatMap<{ text: string; id?: string }>((entry) => {
         if (!entry) return [];
         const id = savedNoteId(entry);
-        return id ? [{ text: `/note-show ${id}`, id }] : entry.url ? [{ text: entry.url }] : [];
+        return id ? [{ text: `${tap('note_show', id)}`, id }] : entry.url ? [{ text: entry.url }] : [];
       }).slice(0, 3);
       const label = { ru: 'Источник', kk: 'Дереккөз', en: 'Source' }[account.language ?? 'en'];
       const telegram = event.provider === 'telegram';
       const buttons = telegram ? citations.flatMap(({ id }, index) => id
         ? [{ text: `${label} · ${index + 1}`, data: `n:s:${id}` }] : []) : [];
-      // Telegram opens a source note with its button, so only other channels need the typed /note-show line.
+      // Telegram opens a source note with its button, so only other channels need the typed /note_show line.
       const shown = citations.flatMap((citation, index) => telegram && citation.id ? [] : [{ ...citation, index }]);
       const heading = shown.some(({ id }) => id) ? `\n${label}\n` : '';
       // Telegram shows a source URL as a tappable label instead of the raw address.
@@ -2059,7 +2060,7 @@ export class BrainAgent {
       return {
         text,
         buttons: [{ text: messages.confirmButton, data: `c:${action.id}` }, { text: messages.declineButton, data: `d:${action.id}` },
-          // The note card opens through its existing button instead of a typed /note-show command.
+          // The note card opens through its existing button instead of a typed /note_show command.
           ...(action.noteWork ? [{ text: workCopy.source, data: `n:s:${action.noteWork.noteId.toLowerCase()}` }] : [])],
       };
     }
@@ -2111,7 +2112,7 @@ export class BrainAgent {
       if (result.stage !== 'applied' || !result.after) return messages.unverified(title, mutationStorage(mutation));
       const noteId = savedNoteId(result.after)?.toLowerCase();
       if (noteId) {
-        // The saved note opens through the note card's existing buttons instead of typed /note-show and /note-original commands.
+        // The saved note opens through the note card's existing buttons instead of typed /note_show and /note_original commands.
         const single = action.results.length === 1;
         buttons.push({ text: single ? messages.openNoteButton : messages.noteItemButton(index + 1), data: `n:s:${noteId}` });
         if (single) {
@@ -2148,7 +2149,7 @@ export class BrainAgent {
       if (action.noteWork) buttons.push({ text: workCopy.source, data: `n:s:${action.noteWork.noteId.toLowerCase()}` });
       if (action.results.some(({ stage, after }) => stage === 'applied' && after?.kind === 'task'
         && after.storageLabel === 'Google Tasks' && after.status === 'open' && after.lastEditedAt)) {
-        lines.push(workCopy.remind, `/note-work-remind ${action.id} 1 19:00`);
+        lines.push(workCopy.remind, `/note_work_remind ${action.id} 1 19:00`);
       }
       if (action.results.some(({ stage, blockedBy }) => stage === 'prepared'
         && (blockedBy === 'provider-unavailable' || blockedBy === 'availability-unavailable'))) {

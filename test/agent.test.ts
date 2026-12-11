@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { tap } from '../src/commands.js';
 import type { ActionData, Journal, JournalAction } from '../src/action-journal.js';
 import type { Entry, EntryChanges, EntryInput, Plan, PlannerInput, RecordKind, Workspace } from '../src/agent-contracts.js';
 import { NotionWorkspaceError } from '../src/agent-contracts.js';
@@ -570,7 +571,7 @@ test('a stale, deleted, or archived saved-note citation withholds the answer and
     };
     const reply = await run.send(event('stale-note-answer', { kind: 'text', text: 'Сколько слайдов для Expo?' }), { workspace });
     assert.match(reply.text, /Заметка изменилась.*Повтори вопрос/u);
-    assert.doesNotMatch(reply.text, /three slides|note-show/u);
+    assert.doesNotMatch(reply.text, /three slides|note_show/u);
     assert.equal(reply.buttons, undefined);
     assert.equal(run.journal.size, 0);
   }
@@ -620,7 +621,7 @@ test('a channel without buttons still gets the typed source command for a saved 
   const whatsapp: ChannelEvent = { ...event('whatsapp-note-answer', { kind: 'text', text: 'How many slides for Expo?' }),
     provider: 'whatsapp' };
   const answer = await agent.respond(whatsapp, { workspace, timezone }, async () => assert.fail('This request is text'));
-  assert.equal(answer.text, `Send three slides if demo ready\n\nSource\n/note-show ${savedNote.id.slice(6)}`);
+  assert.equal(answer.text, `Send three slides if demo ready\n\nSource\n${tap('note_show', savedNote.id.slice(6))}`);
   assert.equal(answer.buttons, undefined);
 });
 

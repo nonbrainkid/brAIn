@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -48,7 +49,7 @@ const copy = {
     memoryFiltered: 'Times outside your remembered preferences (days off, working hours) were left out.',
     allChecked: 'Everyone’s free time was checked in Google, so no links are needed. These times work for all of you; create the event with the usual request.',
     tooManyColleagues: 'Give at most 5 e-mail addresses, and no more than the number of guests.',
-    usage: 'Start with /meet-group 2 YYYY-MM-DD 09:00-12:00 30 Team meeting. Give the guest count (2–5), date, time window, minutes, and a title.',
+    usage: 'Start with /meet_group 2 YYYY-MM-DD 09:00-12:00 30 Team meeting. Give the guest count (2–5), date, time window, minutes, and a title.',
     guestCount: 'How many guests should get links? Repeat the request with 2–5 guests, excluding yourself.',
     guestCountPrompt: 'How many guests should get links? Reply to this message with a number from 2 to 5, excluding yourself.',
     guestCountAnswer: 'Reply to the original question with a short text answer, like “three” or “3”.',
@@ -92,7 +93,7 @@ const copy = {
     memoryFiltered: 'Время вне твоих сохранённых предпочтений (выходные, рабочие часы) я не предлагал.',
     allChecked: 'Свободное время всех я проверил в Google, ссылки не нужны. Эти времена подходят всем; создай встречу обычным запросом.',
     tooManyColleagues: 'Укажи не больше 5 адресов и не больше, чем гостей.',
-    usage: 'Отправь /meet-group 2 ГГГГ-ММ-ДД 09:00-12:00 30 Встреча команды. Укажи число участников (2–5), дату, окно, длительность в минутах и название.',
+    usage: 'Отправь /meet_group 2 ГГГГ-ММ-ДД 09:00-12:00 30 Встреча команды. Укажи число участников (2–5), дату, окно, длительность в минутах и название.',
     guestCount: 'Скольким гостям нужны ссылки? Повтори запрос и укажи от 2 до 5 гостей, без учёта себя.',
     guestCountPrompt: 'Скольким гостям нужны ссылки? Ответь на это сообщение числом от 2 до 5, без учёта себя.',
     guestCountAnswer: 'Ответь на исходный вопрос коротким текстом, например «трое» или «3».',
@@ -136,7 +137,7 @@ const copy = {
     memoryFiltered: 'Сақталған қалауларыңнан тыс уақыттар (демалыс, жұмыс сағаттары) ұсынылмады.',
     allChecked: 'Барлығының бос уақытын Google-да тексердім, сілтеме қажет емес. Бұл уақыттар бәріне қолайлы; кездесуді әдеттегі сұраумен жаса.',
     tooManyColleagues: '5 мекенжайдан артық емес және қонақ санынан көп емес етіп көрсет.',
-    usage: '/meet-group 2 ЖЖЖЖ-АА-КК 09:00-12:00 30 Топ кездесуі пәрменін жібер. Қонақ санын (2–5), күнді, уақыт аралығын, ұзақтығын минутпен және атауын көрсет.',
+    usage: '/meet_group 2 ЖЖЖЖ-АА-КК 09:00-12:00 30 Топ кездесуі пәрменін жібер. Қонақ санын (2–5), күнді, уақыт аралығын, ұзақтығын минутпен және атауын көрсет.',
     guestCount: 'Сілтеме неше қонаққа керек? Өзіңді қоспай, 2–5 қонақ санын айтып, сұрауды қайтала.',
     guestCountPrompt: 'Сілтеме неше қонаққа керек? Өзіңді қоспай, осы хабарламаға 2 мен 5 аралығындағы санмен жауап бер.',
     guestCountAnswer: 'Бастапқы сұраққа «үш» немесе «3» сияқты қысқа мәтінмен жауап бер.',
@@ -183,8 +184,8 @@ type GroupAvailability = NonNullable<ReturnType<typeof groupCalendarAvailability
 type Command = { kind: 'create' | 'guest-count' | 'status' | 'close' | 'book' | 'view' | 'vote' | 'voice-replay' | 'voice-command'; args: string;
   availability?: GroupAvailability };
 const textCommands = {
-  '/meet-group': 'create', '/meet-group-status': 'status', '/meet-group-close': 'close',
-  '/meet-group-book': 'book', '/meet-group-view': 'view', '/meet-group-vote': 'vote',
+  '/meet_group': 'create', '/meet_group_status': 'status', '/meet_group_close': 'close',
+  '/meet_group_book': 'book', '/meet_group_view': 'view', '/meet_group_vote': 'vote',
 } as const;
 
 function parseCommand(event: ChannelEvent, transcript?: string): Command | null {
@@ -211,18 +212,18 @@ function parseCommand(event: ChannelEvent, transcript?: string): Command | null 
   const deepLink = /^\/start(?:@\w+)?\s+group_(.*)$/iu.exec(text);
   if (deepLink) return { kind: 'view', args: deepLink[1]! };
   const command = /^(\/meet-group(?:-(?:status|close|book|view|vote))?)(?:@\w+)?(?=\s|$)/iu.exec(text);
-  if (command) return { kind: textCommands[command[1]!.toLowerCase() as keyof typeof textCommands], args: text.slice(command[0].length).trim() };
+  if (command) return { kind: textCommands[command[1]!.toLowerCase().replaceAll('-', '_') as keyof typeof textCommands], args: text.slice(command[0].length).trim() };
   const availability = groupCalendarAvailabilityIntent(text);
   return availability ? { kind: 'create', args: '', availability } : null;
 }
 
 function statusCommand(id: string): string {
-  return `/meet-group-status ${id}`;
+  return `${tap('meet_group_status', id)}`;
 }
 
 function shareLink(token: string, username?: string): string {
   return username && /^[A-Za-z][A-Za-z0-9_]{4,31}$/u.test(username)
-    ? `https://t.me/${username}?start=group_${token}` : `/meet-group-view ${token}`;
+    ? `https://t.me/${username}?start=group_${token}` : `/meet_group_view ${token}`;
 }
 
 function unanimous(proposal: GroupMeeting, slot: number): boolean {
@@ -245,19 +246,19 @@ function ownerReply(proposal: GroupMeeting, messages: Copy, username?: string): 
     // The Calendar event is the tappable title; its raw URL is never printed.
     const heading = titleLinkLine(`${label} · `, title, '', proposal.booking.url);
     return joinReplyLines([heading, formatSlot(selected, timezone), ...(typeof heading === 'string' ? [proposal.booking.id] : []),
-      `/meet-group-invite ${id}`, `/meet-group-change ${id}`, statusCommand(id)]);
+      `${tap('meet_group_invite', id)}`, `${tap('meet_group_change', id)}`, statusCommand(id)]);
   }
   const candidates = slots.map((_slot, index) => index).filter((index) => unanimous(proposal, index));
   const lines = [title, `${messages.responses} · ${proposal.replied}/${proposal.size}`,
     ...slots.map((slot, index) => `${index + 1}. ${formatSlot(slot, timezone)} · ${proposal.availableBySlot[index]}/${proposal.size}`)];
   if (candidates.length) {
-    lines.push('', messages.privateHold, ...candidates.map((index) => `/meet-group-book ${id} ${index + 1} ${proposal.version}`));
+    lines.push('', messages.privateHold, ...candidates.map((index) => tap('meet_group_book', id, index + 1, proposal.version)));
   } else if (proposal.replied === proposal.size) {
     lines.push('', messages.noOverlap);
   }
   const expires = localMinute(localClock(timezone), proposal.expiresAt.getTime()).replace('T', ' ');
   lines.push('', messages.shared, ...proposal.tokens.map((token, index) => `${index + 1}. ${shareLink(token, username)}`),
-    `${messages.expires} ${expires} ${timezone}`, '', statusCommand(id), `/meet-group-close ${id}`);
+    `${messages.expires} ${expires} ${timezone}`, '', statusCommand(id), `${tap('meet_group_close', id)}`);
   return { text: lines.join('\n'), ...(candidates.length ? { buttons: candidates.map((index) => ({
     text: `${messages.book} ${index + 1}`, data: `mgb:${id}:${index + 1}:${proposal.version}`,
   })) } : {}) };
@@ -276,9 +277,9 @@ function guestReply(guest: GroupMeetingGuestView, token: string, messages: Copy)
     const lines = [title, label, formatSlot(slot, timezone)];
     if (guest.invitationStatus) {
       lines.push(messages[guest.invitationStatus]);
-      if (guest.invitationStatus === 'consented' && Date.parse(slot.start) > Date.now()) lines.push(`/meet-group-withdraw ${token}`);
+      if (guest.invitationStatus === 'consented' && Date.parse(slot.start) > Date.now()) lines.push(`/meet_group_withdraw ${token}`);
     } else if (Date.parse(slot.start) > Date.now()) {
-      lines.push(messages.inviteConsent, `/meet-group-email ${token} name@example.com`);
+      lines.push(messages.inviteConsent, `/meet_group_email ${token} name@example.com`);
     }
     return { text: lines.join('\n') };
   }
@@ -289,7 +290,7 @@ function guestReply(guest: GroupMeetingGuestView, token: string, messages: Copy)
     lines.push(`${messages.answer} · ${selection}`);
   }
   const sample = slots.length > 1 ? '1,2' : '1';
-  lines.push('', `${messages.textVote} /meet-group-vote ${token} ${sample}`);
+  lines.push('', `${messages.textVote} /meet_group_vote ${token} ${sample}`);
   const buttons = availabilityChoices.filter((choices) => Number(choices.at(-1)) <= slots.length)
     .map((choices) => ({ text: choices.replaceAll(',', ' + '), data: `mgv:${token}:${choices}` }));
   buttons.push({ text: messages.none, data: `mgv:${token}:no` });

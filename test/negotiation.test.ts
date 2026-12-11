@@ -266,7 +266,7 @@ test('a mandate is only a proposal until the owner taps; the tap starts the firs
   const confirmed = await negotiationCommand(tap(button(summary, 'Включить автопереговоры')), t.options());
   assert.match(confirmed!.text, /Напишу 2 подрядчикам/u);
   assert.equal(await negotiationCommand(tap(button(summary, 'Включить автопереговоры')), t.options()).then((r) => r?.text),
-    'Эта кнопка уже недействительна. Отправь /event-auto ещё раз.', 'a second tap is stale');
+    'Эта кнопка уже недействительна. Отправь /event_auto ещё раз.', 'a second tap is stale');
   await t.run();
   assert.equal(t.sends.length, 2);
   const first = mail(t.sends[0]!.raw);
@@ -329,7 +329,7 @@ test('only the listed suppliers at addresses the owner typed; every limit of the
   assert.match(await error(`/event-auto ${briefId}\nstudio-a ${address['studio-a']}\nпотолок: 100000\nсрок: 2026-12-21 10:00`), /раньше начала/u);
   assert.match(await error(`/event-auto ${briefId}\nstudio-a ${address['studio-a']}\nпотолок: 100000\nканал: telegram`), /только из твоего Gmail/u);
   t.scopes.delete(GOOGLE_GMAIL_SEND_SCOPE);
-  assert.match(await error(mandateText()), /\/google-gmail/u);
+  assert.match(await error(mandateText()), /\/google_gmail/u);
   t.scopes.add(GOOGLE_GMAIL_SEND_SCOPE);
   assert.equal(t.store.rows.size, 0);
 
@@ -430,7 +430,7 @@ test('follow-ups: one reminder after N hours in the same thread, at most two, th
   reader.advance(25);
   await reader.run();
   assert.equal(reader.sends.length, 1);
-  assert.match(reader.notices.at(-1)!.text, /уже есть ответ в Gmail: \/event-email-check/u);
+  assert.match(reader.notices.at(-1)!.text, /уже есть ответ в Gmail: \/event_email_check/u);
 });
 
 test('counter-offers stay between the floor and the ceiling, at most two rounds, then the owner decides', async () => {
@@ -504,7 +504,7 @@ test('a fitting offer pauses everything and asks the owner with a comparison; bo
   const fit = await forward(t, 'studio-a', 'Наша цена 140 000 тенге, налоги и выезд включены, предоплата 30 000 тенге.', terms(140_000, { depositKzt: 30_000 }));
   assert.match(fit.text, /✅ «Studio A»: 140\s000 ₸ — укладывается в мандат \(потолок 150\s000 ₸\)\. Я поставила автопереговоры на паузу и ничего не подтверждаю/u);
   assert.match(fit.text, /Предложения по мандату:\n• Studio A · 140\s000 ₸ · в пределах потолка · условия нужно уточнить · предоплата 30\s000 ₸ · подходит\n• Studio B · 180\s000 ₸ · выше потолка/u);
-  assert.match(fit.text, /\/event-quotes 6a1f3c2e/u);
+  assert.match(fit.text, /\/event_quotes 6a1f3c2e/u);
   assert.deepEqual(fit.buttons?.map(({ text: shown }) => shown), ['Сохранить предложение', 'Продолжить переговоры', 'Стоп']);
   const [mandate] = await t.store.list(owner, ['paused']);
   assert.equal(mandate?.pausedReason, 'fit');
@@ -625,7 +625,7 @@ test('another user cannot confirm, resume, stop or read the owner\'s mandate', a
   const t = setup();
   const summary = await negotiationCommand(text(mandateText()), t.options());
   const confirm = button(summary, 'Включить автопереговоры');
-  assert.equal((await negotiationCommand(tap(confirm, stranger), t.options()))!.text, 'Эта кнопка уже недействительна. Отправь /event-auto ещё раз.');
+  assert.equal((await negotiationCommand(tap(confirm, stranger), t.options()))!.text, 'Эта кнопка уже недействительна. Отправь /event_auto ещё раз.');
   assert.equal((await t.store.list(owner, ['proposed'])).length, 1, 'still only proposed');
   const forged = confirm.slice(0, -2) + (confirm.endsWith('AA') ? 'AB' : 'AA');
   assert.match((await negotiationCommand(tap(forged), t.options()))!.text, /недействительна/u);

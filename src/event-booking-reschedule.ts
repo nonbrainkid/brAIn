@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
 import { bookingChangeCallback, formatBookingSlot, matchesBookingCalendarEvent, parseBookingChange } from './event-booking-change-chat.js';
@@ -154,7 +155,7 @@ function moveResult(booking: MoveBooking, result: Outcome, supplier: boolean): A
   const time = result === 'verified'
     ? { start: booking.reschedule.toStart, end: booking.reschedule.toEnd }
     : bookingSlot(booking);
-  const status = supplier ? `/supplier-booking ${booking.id}` : `/event-move-status ${booking.id}`;
+  const status = supplier ? `${tap('supplier_booking', booking.id)}` : `${tap('event_move_status', booking.id)}`;
   const calendar = supplier && result === 'reconnect'
     ? 'The organizer needs to check their Calendar access.' : calendarCopy[result];
   return { text: ['Reschedule accepted by both parties.', calendar,
@@ -169,7 +170,7 @@ async function ownerView(booking: MoveBooking, owner: EventBookingIdentity, opti
   if (request.state === 'declined' || request.state === 'withdrawn') return { text: `Reschedule proposal ${request.state}. The verified booking time stays in place.` };
   if (Date.parse(request.expiresAt) <= (options.now ?? new Date()).getTime()) return { text: 'This reschedule proposal expired. Enter a new time to try again.' };
   const withdraw = button(booking, 'w', 'Withdraw proposal');
-  if (request.state === 'offered') return { text: `Share this command with the booked supplier. Only their original private account can respond.\n\n/supplier-move ${booking.id} ${request.id}\n\n/event-move-status ${booking.id}`,
+  if (request.state === 'offered') return { text: `Share this command with the booked supplier. Only their original private account can respond.\n\n/supplier_move ${booking.id} ${request.id}\n\n${tap('event_move_status', booking.id)}`,
     buttons: [withdraw] };
   return { text: `Review booking reschedule\n\n${proposedTimes(booking)}\n\nIf the supplier agrees, brAIn will recheck availability and move the original private Calendar event.\nReply by ${request.expiresAt}.`,
     buttons: [button(booking, 'o', 'Approve reschedule request'), withdraw] };
@@ -198,7 +199,7 @@ async function prepare(booking: EventBooking, owner: EventBookingIdentity, local
     const live = (state === 'preview' || state === 'offered') && Date.parse(expiresAt) > now.getTime();
     if (live || state === 'accepted' || state === 'writing') {
       if (Date.parse(booking.reschedule.toStart) !== start) {
-        return { text: `A different reschedule proposal is already open. Review its status before choosing another time.\n/event-move-status ${booking.id}` };
+        return { text: `A different reschedule proposal is already open. Review its status before choosing another time.\n${tap('event_move_status', booking.id)}` };
       }
       return ownerView(booking, owner, options);
     }
@@ -207,7 +208,7 @@ async function prepare(booking: EventBooking, owner: EventBookingIdentity, local
   const cancellation = booking.cancellation;
   if (cancellation && !['declined', 'withdrawn', 'unapplied'].includes(cancellation.state)
     && (['accepted', 'writing', 'cancelled'].includes(cancellation.state) || Date.parse(cancellation.expiresAt) > now.getTime())) {
-    return { text: `Review the current cancellation before requesting another change.\n/event-cancel-status ${booking.id}` };
+    return { text: `Review the current cancellation before requesting another change.\n${tap('event_cancel_status', booking.id)}` };
   }
   const next = { start: new Date(start).toISOString(), end: new Date(start + Date.parse(original.end) - originalStart).toISOString() };
   try {
@@ -228,7 +229,7 @@ async function prepare(booking: EventBooking, owner: EventBookingIdentity, local
 export async function eventBookingRescheduleCommand(event: ChannelEvent, options: Options): Promise<AgentReply | null> {
   const command = parseBookingChange(event, 'move');
   if (!command) return null;
-  if (command === 'invalid') return { text: 'Use /event-move <booking ID> YYYY-MM-DD HH:MM.' };
+  if (command === 'invalid') return { text: 'Use /event_move <booking ID> YYYY-MM-DD HH:MM.' };
   const actor = { accountId: event.accountId, senderId: event.senderId };
   const { action, bookingId, requestId } = command;
   const supplier = action === 'supplier-view' || action === 'accept' || action === 'decline';

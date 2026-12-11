@@ -100,7 +100,7 @@ test('optional model tags must match whole authored phrases and cannot block a n
   assert.equal(saved.body, body);
   assert.equal(saved.source, source);
   assert.equal(noteTagsSchema.safeParse(['1', '2', '3', '4', '5']).success, false);
-  assert.equal(noteTagsSchema.safeParse(['/delete-my-data']).success, false);
+  assert.equal(noteTagsSchema.safeParse(['/delete_my_data']).success, false);
 });
 
 test('direct audio keeps the literal transcript and separate cleaned note in mixed languages', async () => {

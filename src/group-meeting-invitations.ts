@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -111,7 +112,7 @@ function receipt(snapshot: GroupInvitationSnapshot, message: string, version?: n
   const current = proposal.calendarChange?.current;
   const date = current && !('cancelled' in current) ? current
     : proposal.selectedSlot === undefined ? undefined : proposal.slots[proposal.selectedSlot];
-  const followUp = attempt?.stage === 'verified' ? [`/meet-group-move ${proposal.id} YYYY-MM-DD HH:MM`, `/meet-group-cancel ${proposal.id}`] : [];
+  const followUp = attempt?.stage === 'verified' ? [`${tap('meet_group_move', proposal.id)}`, `${tap('meet_group_cancel', proposal.id)}`] : [];
   return { text: [message, proposal.title, ...(date ? [formatSlot(date, proposal.timezone)] : []), ...recipients, ...followUp].join('\n'),
     ...(version !== undefined && buttonText ? { buttons: [{ text: buttonText, data: `mgi:${proposal.id}:${version}` }] } : {}) };
 }
@@ -130,18 +131,18 @@ export async function groupMeetingInvitationCommand(event: ChannelEvent, options
     if (!capability || !token.test(capability) || extra !== undefined || (command.kind === 'withdraw' ? address !== undefined
       : !parsed.success || address?.toLowerCase() === 'name@example.com')) return { text: messages.guestUnavailable };
     const update = await store.setInvitationConsent(identity, capability, command.kind === 'withdraw' ? null : parsed.data!, event.receivedAt);
-    return { text: update === 'saved' ? `${messages.saved}\n/meet-group-withdraw ${capability}`
+    return { text: update === 'saved' ? `${messages.saved}\n/meet_group_withdraw ${capability}`
       : update === 'unavailable' ? messages.guestUnavailable : messages[update] };
   }
 
   if (!await isActive()) return { text: agentMessages(language).inactive };
   if (!z.uuid().safeParse(command.args).success) return { text: messages.unavailable };
   const id = command.args;
-  const status = (text: string) => ({ text: `${text}\n/meet-group-invite ${id}` });
+  const status = (text: string) => ({ text: `${text}\n${tap('meet_group_invite', id)}` });
   const current = await store.readInvitation(identity, id);
   if (!current || current.proposal.state !== 'booked') return { text: messages.unavailable };
   const verifiedTime = current.proposal.calendarChange?.current;
-  if (verifiedTime && 'cancelled' in verifiedTime) return { text: `${messages.unavailable}\n/meet-group-change ${id}` };
+  if (verifiedTime && 'cancelled' in verifiedTime) return { text: `${messages.unavailable}\n${tap('meet_group_change', id)}` };
   const { approval } = command;
   const attempt = current.attempt;
   if (approval !== undefined && approval !== attempt?.approvalVersion) return status(messages.stale);

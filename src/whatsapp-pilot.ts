@@ -15,6 +15,8 @@ import { ConversationMemory } from './conversation-memory.js';
 import type { ChannelEvent, ChannelSender } from './channels.js';
 import { databasePool, inboxKey, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
+import { normalizeCommandText } from './commands.js';
+import { finishTappedCommand } from './short-ids.js';
 import { googleConnectionCommand, googleTaskListCommand, recordGoogleTaskListRead } from './google-commands.js';
 import { configuredGoogleOnboarding } from './google-oauth.js';
 import { Inbox, type InboxJob } from './inbox.js';
@@ -78,7 +80,7 @@ export async function resolveWhatsAppShortUndo(event: ChannelEvent, journal: Pic
 export function renderWhatsAppReply(reply: AgentReply): string {
   const lines = (reply.buttons ?? []).flatMap((button) => {
     const note = noteButton.exec(button.data);
-    if (note) return [`${button.text}: /note-${note[1] === 'o' ? 'original' : 'show'} ${note[2]}`];
+    if (note) return [`${button.text}: /note_${note[1] === 'o' ? 'original' : 'show'} ${note[2]}`];
     const memory = memoryButtonCommand(button.data);
     if (memory) return [`${button.text}: ${memory}`];
     const match = outgoingDecision.exec(button.data);
@@ -344,9 +346,15 @@ async function main(useWaha: boolean): Promise<void> {
       let webhook: ReturnType<typeof makeWahaWebhook> | undefined;
       try {
         if (waha) webhook = makeWahaWebhook({ ...waha, accountId, acceptedAt, enqueue: (event) => inbox.enqueue(event) });
-        const replyFor = async (event: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply> => {
+        const replyFor = async (received: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply> => {
           await checkLease();
           if (!await isActive()) return { text: 'Your brAIn access is inactive.' };
+          // The same single normalisation as Telegram: any accepted spelling of a command, and a tapped short id of the sender's own note.
+          const typed = received.input.kind === 'text' ? { ...received, input: { kind: 'text' as const, text: normalizeCommandText(received.input.text) } } : received;
+          const tapped = await finishTappedCommand(typed, { language: async () => received.languageHint ?? 'en', active: isActive, prompts: false,
+            resolvers: { note: (prefix, limit) => secondBrain.idsByPrefix(privacySubject(key, 'whatsapp', accountId, received.senderId), prefix, limit) } });
+          if ('reply' in tapped) return tapped.reply;
+          const event = tapped.event;
           const checkAccess = async () => {
             await checkLease();
             if (!await isActive()) throw new SubscriptionInactiveError();

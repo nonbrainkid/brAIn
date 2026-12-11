@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -100,7 +101,7 @@ test('a signed status button prepares only the exact booking and does not synchr
   assert.notEqual(run.read()?.calendarState, 'verified');
   const counts = [run.sent.length, run.created.length, run.lookedUp.length];
   const replay = await eventBookingCommand(click(data), run.options);
-  assert.match(replay?.text ?? '', new RegExp(`/event-booking ${bookingId}`, 'u'));
+  assert.match(replay?.text ?? '', new RegExp(`${tap('event_booking', bookingId)}`, 'u'));
   assert.equal(replay?.buttons, undefined);
   assert.deepEqual([run.sent.length, run.created.length, run.lookedUp.length], counts);
 });
@@ -160,8 +161,8 @@ test('booking status shows last verified time after the reviewed cancellation ve
   const status = await eventBookingCommand(message(statusCommand), options);
   assert.match(status?.text ?? '', /Calendar event changed since verification/u);
   assert.match(status?.text ?? '', /Last verified time[^\n]*18:00/u);
-  assert.ok(status?.text.includes(`/event-cancel-status ${bookingId}`));
-  assert.doesNotMatch(status?.text ?? '', /\/event-replace/u);
+  assert.ok(status?.text.includes(`${tap('event_cancel_status', bookingId)}`));
+  assert.doesNotMatch(status?.text ?? '', /\/event_replace/u);
 });
 
 function fixture(overrides: { brief?: Partial<Brief>; contact?: Partial<Contact> } = {}) {
@@ -403,18 +404,18 @@ test('organizer reviews and resolves one exact report while a newer supplier iss
   assert.match((await eventBookingCommand(first, options))?.text ?? '', /^Booking issue recorded for review\./u);
   assert.equal(read()?.issues?.length, 1);
   const firstId = read()!.issues![0]!.id;
-  assert.ok((await eventBookingCommand(first, options))?.text.endsWith(`/supplier-issue-view ${bookingId} ${firstId}`));
+  assert.ok((await eventBookingCommand(first, options))?.text.endsWith(`/supplier_issue_view ${bookingId} ${firstId}`));
   assert.equal(read()?.issues?.length, 1);
 
   const status = await eventBookingCommand(message(statusCommand), options);
-  assert.ok(status?.text.includes(`/event-issues ${bookingId}`));
-  assert.ok(!status?.text.includes(`/event-complete ${bookingId}`));
+  assert.ok(status?.text.includes(`${tap('event_issues', bookingId)}`));
+  assert.ok(!status?.text.includes(`${tap('event_complete', bookingId)}`));
   assert.doesNotMatch(status?.text ?? '', /https?:/u);
   {
     assert.deepEqual(status!.links!.map((link) => link.url), ['https://calendar.google.com/calendar/event?eid=fixture']);
     assert.equal(status!.text.slice(status!.links![0]!.offset, status!.links![0]!.offset + status!.links![0]!.length), 'Open event');
   }
-  assert.ok((await eventBookingCommand(message(supplierViewCommand, supplier), options))?.text.includes(`/supplier-issues ${bookingId}`));
+  assert.ok((await eventBookingCommand(message(supplierViewCommand, supplier), options))?.text.includes(tap('supplier_issues', bookingId)));
   const oldCommand = await eventBookingCommand(message(`/event-resolve ${bookingId}`), options);
   assert.match(oldCommand?.text ?? '', /Open booking issues · 1/u);
   assert.equal(oldCommand?.buttons, undefined);
@@ -491,20 +492,21 @@ test('the supplier can open every retained issue from one bounded list', async (
   assert.ok(result && result.text.length <= 4096);
   assert.match(result.text, /Open booking issues · 5/u);
   assert.match(result.text, /Earlier resolved issues/u);
-  for (const { id } of issues) assert.ok(result.text.includes(`/supplier-issue-view ${bookingId} ${id}`));
+  for (const { id } of issues) assert.ok(result.text.includes(`/supplier_issue_view ${bookingId} ${id}`));
 });
 
 test('only the private organizer can explicitly opt into future supplier issue alerts', async () => {
   const { options, issueAlertChecks } = fixture();
   const command = `/event-issue-alerts ${bookingId}`;
+  const tapped = tap('event_issue_alerts', bookingId);
   await eventBookingCommand(message(previewCommand), options);
   assert.equal((await eventBookingCommand(message(`${command} on`), options))?.text, 'This booking issue is unavailable.');
   await eventBookingCommand(click(approvalData), options);
   await eventBookingCommand(click(acceptData, supplier), options);
-  assert.ok((await eventBookingCommand(message(statusCommand), options))?.text.includes(command));
-  assert.ok((await eventBookingCommand(message(`/event-issues ${bookingId}`), options))?.text.includes(command));
-  assert.ok(!(await eventBookingCommand(message(supplierViewCommand, supplier), options))?.text.includes(command));
-  assert.ok(!(await eventBookingCommand(message(`/supplier-issues ${bookingId}`, supplier), options))?.text.includes(command));
+  assert.ok((await eventBookingCommand(message(statusCommand), options))?.text.includes(tapped));
+  assert.ok((await eventBookingCommand(message(`/event-issues ${bookingId}`), options))?.text.includes(tapped));
+  assert.ok(!(await eventBookingCommand(message(supplierViewCommand, supplier), options))?.text.includes(tapped));
+  assert.ok(!(await eventBookingCommand(message(`/supplier-issues ${bookingId}`, supplier), options))?.text.includes(tapped));
   options.google = async () => assert.fail('An alert preference must never access Calendar');
   options.send = async () => assert.fail('An alert preference must never send a Telegram push');
   options.isActive = async () => true;
@@ -512,19 +514,19 @@ test('only the private organizer can explicitly opt into future supplier issue a
   const initial = await eventBookingCommand(message(command), options);
   assert.match(initial?.text ?? '', /^Supplier issue alerts · off\n/u);
   assert.match(initial?.text ?? '', /each new report from the booked supplier/u);
-  assert.ok(initial?.text.endsWith(`${command} on`));
+  assert.ok(initial?.text.endsWith(tap('event_issue_alerts', bookingId, 'on')));
   assert.deepEqual(issueAlertChecks, [undefined]);
   for (const identity of [supplier, stranger, { ...owner, accountId: 'different-bot' }]) {
     assert.equal((await eventBookingCommand(message(`${command} on`, identity), options))?.text, 'This booking issue is unavailable.');
   }
   for (const invalid of [`${command} yes`, `${command} on off`, '/event-issue-alerts', '/event-issue-alerts not-a-uuid off']) {
-    assert.equal((await eventBookingCommand(message(invalid), options))?.text, '/event-issue-alerts <booking ID> [on|off]');
+    assert.equal((await eventBookingCommand(message(invalid), options))?.text, '/event_issue_alerts <booking ID> [on|off]');
   }
   assert.deepEqual(issueAlertChecks, [undefined]);
 
   const enabled = await eventBookingCommand(message(`/event-issue-alerts@brAInBot ${bookingId.toUpperCase()} ON`), options);
   assert.match(enabled?.text ?? '', /^Supplier issue alerts · on\n/u);
-  assert.ok(enabled?.text.endsWith(`${command} off`));
+  assert.ok(enabled?.text.endsWith(tap('event_issue_alerts', bookingId, 'off')));
   options.settings = async () => ({ timezone, language: 'ru' });
   assert.match((await eventBookingCommand(message(`${command} off`), options))?.text ?? '', /^Оповещения о проблемах от исполнителя · выключены\n/u);
   assert.deepEqual(issueAlertChecks, [undefined, true, false]);
@@ -553,7 +555,7 @@ test('organizer sees the delivery outcome and can turn off alerts for a complete
   const sent = await eventBookingCommand(message(command), options);
   assert.match(sent?.text ?? '', /^Supplier issue alerts · off\n/u);
   assert.match(sent?.text ?? '', /Latest alert · accepted by Telegram/u);
-  assert.ok(!sent?.text.includes(`${command} on`));
+  assert.ok(!sent?.text.includes(tap('event_issue_alerts', bookingId, 'on')));
   assert.equal((await eventBookingCommand(message(`${command} on`), options))?.text, 'This booking issue is unavailable.');
   latest = 'uncertain';
   assert.match((await eventBookingCommand(message(`${command} off`), options))?.text ?? '', /Latest alert · Telegram acceptance unknown/u);
@@ -568,8 +570,8 @@ test('a new reply supersedes an approval until the organizer records matching ev
   setContact({ replies: [reply] });
 
   const stale = await eventBookingCommand(click(approval), options);
-  assert.match(stale?.text ?? '', new RegExp(`/event-supplier ${contactId}`, 'u'));
-  assert.match(stale?.text ?? '', new RegExp(`/event-book-stop ${bookingId}`, 'u'));
+  assert.match(stale?.text ?? '', new RegExp(`${tap('event_supplier', contactId)}`, 'u'));
+  assert.match(stale?.text ?? '', new RegExp(`${tap('event_book_stop', bookingId)}`, 'u'));
   assert.equal(stale?.buttons, undefined);
   assert.equal((await eventBookingCommand(message(statusCommand), options))?.buttons, undefined);
   assert.equal(sent.length, 0);

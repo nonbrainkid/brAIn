@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { bookingSlot, type BookingExecutionReminderOutcome, type BookingExecutionRole, type EventBooking,
   type EventBookingIdentity, type EventBookingStore } from './event-booking-store.js';
 import { rateLimitDelay } from './reminders.js';
@@ -39,8 +40,8 @@ function deliveryTarget(booking: EventBooking, owner: EventBookingIdentity, book
 async function deliver(role: BookingExecutionRole, booking: EventBooking, target: { recipient: string; deadline: number },
   language: BotLanguage, options: ReminderOptions): Promise<BookingExecutionReminderOutcome> {
   const due = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short', timeZone: booking.timezone }).format(target.deadline);
-  const command = role === 'owner' ? '/event-ready' : '/supplier-delivered';
-  const text = `${copy[language][role]} · ${due} · ${booking.timezone}\n${command} ${booking.id}`;
+  const command = tap(role === 'owner' ? 'event_ready' : 'supplier_delivered', booking.id);
+  const text = `${copy[language][role]} · ${due} · ${booking.timezone}\n${command}`;
   try {
     const { messageId } = await options.send(target.recipient, text);
     if (Number.isSafeInteger(messageId) && messageId > 0) return { state: 'sent', messageId };

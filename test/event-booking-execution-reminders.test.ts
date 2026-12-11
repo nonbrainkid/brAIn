@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dispatchBookingExecutionReminders } from '../src/event-booking-execution-reminders.js';
@@ -89,9 +90,9 @@ test('sends each role only its own localized deadline after a final claim read',
   assert.deepEqual(messages.map(({ chatId }) => chatId), ['123', '456']);
   const [preparation, delivery] = messages.map(({ text }) => text);
   assert.match(preparation!, /Срок подготовки[^\n]+08:00[^\n]+Asia\/Almaty/u);
-  assert.match(preparation!, new RegExp(`\\n/event-ready ${bookingId}$`, 'u'));
+  assert.match(preparation!, new RegExp(`\\n${tap('event_ready', bookingId)}$`, 'u'));
   assert.match(delivery!, /нәтижесін тапсыру[^\n]+11:00[^\n]+Asia\/Almaty/u);
-  assert.match(delivery!, new RegExp(`\\n/supplier-delivered ${bookingId}$`, 'u'));
+  assert.match(delivery!, new RegExp(`\\n${tap('supplier_delivered', bookingId)}$`, 'u'));
   assert.doesNotMatch(messages.map(({ text }) => text).join('\n'), /Private|private|https:|456|123/u);
   assert.deepEqual(results, [{ role: 'owner', outcome: { state: 'sent', messageId: 1 } },
     { role: 'supplier', outcome: { state: 'sent', messageId: 2 } }]);

@@ -143,7 +143,7 @@ test('an inactive user can locally disconnect without reading the repository or 
   f.inactive();
   await assert.rejects(noteGitHubCommand(event('/note-github'), f.options), SubscriptionInactiveError);
   await assert.rejects(noteGitHubCommand(event(connect), f.options), SubscriptionInactiveError);
-  assert.equal((await noteGitHubCommand(event(disconnect + ' extra'), f.options))!.text, disconnect);
+  assert.equal((await noteGitHubCommand(event(disconnect + ' extra'), f.options))!.text, '/note_github_disconnect');
   assert.match((await noteGitHubCommand(event(disconnect, { provenance: 'forwarded' }), f.options))!.text, /напрямую/u);
   assert.match((await noteGitHubCommand(event(disconnect + '@FixtureBot'), f.options))!.text, /отключена/u);
   assert.equal(f.disabled, 1);

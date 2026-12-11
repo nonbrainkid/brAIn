@@ -47,8 +47,8 @@ test('local note fallback shows up to three current private source links in a Ru
     note('four', 'Смета ярмарки ещё раз'),
   ]);
   const reply = await noteRecallFallback(event('Что я записал про Смету ярмарки?'), options);
-  assert.match(reply?.text ?? '', /Смета ярмарки  Аванс\n\/note-show one/u);
-  assert.deepEqual(reply?.text.match(/\/note-show \S+/gu), ['/note-show one', '/note-show two', '/note-show three']);
+  assert.match(reply?.text ?? '', /Смета ярмарки  Аванс\n\/note_show one/u);
+  assert.deepEqual(reply?.text.match(/\/note_show \S+/gu), ['/note_show one', '/note_show two', '/note_show three']);
   assert.doesNotMatch(reply?.text ?? '', /Private|Никогда|фестиваля/u);
   assert.deepEqual(options.calls, ['access', 'recall смету ярмарки 20', 'access', 'get one', 'get two', 'get three', 'access']);
 });
@@ -62,16 +62,16 @@ test('local note fallback recognizes English and Kazakh and rejects mismatched c
   ];
   const en = await noteRecallFallback(event('Find my saved notes about the Orion A-1 receipt'), localStore(docs));
   assert.match(en?.text ?? '', /These saved notes match your search words/u);
-  assert.deepEqual(en?.text.match(/\/note-show \S+/gu), ['/note-show right']);
+  assert.deepEqual(en?.text.match(/\/note_show \S+/gu), ['/note_show right']);
   const kk = await noteRecallFallback(event('Жәрмеңке сметасы туралы не жаздым?'), localStore(docs));
   assert.match(kk?.text ?? '', /сақталған жазбалар/u);
-  assert.deepEqual(kk?.text.match(/\/note-show \S+/gu), ['/note-show kazakh']);
+  assert.deepEqual(kk?.text.match(/\/note_show \S+/gu), ['/note_show kazakh']);
 });
 
 test('single-digit version anchors keep nearby versions out of fallback results', async () => {
   const options = localStore([note('other', 'Review version 3'), note('expected', 'Review version 2')]);
   const reply = await noteRecallFallback(event('What did I note about version 2?'), options);
-  assert.deepEqual(reply?.text.match(/\/note-show \S+/gu), ['/note-show expected']);
+  assert.deepEqual(reply?.text.match(/\/note_show \S+/gu), ['/note_show expected']);
   assert.ok(options.calls.includes('recall version 2 20'));
 });
 
@@ -79,9 +79,9 @@ test('a current uncorrected capture can support a match, and a correction exclud
   const noteWithCode = note('code', 'Sensor placement', { source: 'Mount the unit labelled ZX-428.', body: 'Mount the unit.' });
   const request = event('What did I note about ZX-428?');
   const originalMatch = await noteRecallFallback(request, localStore([noteWithCode]));
-  assert.match(originalMatch?.text ?? '', /\/note-show code\n\/note-original code/u);
+  assert.match(originalMatch?.text ?? '', /\/note_show code\n\/note_original code/u);
   const cleanedMatch = await noteRecallFallback(request, localStore([{ ...noteWithCode, body: 'Mount the unit labelled ZX-428.' }]));
-  assert.doesNotMatch(cleanedMatch?.text ?? '', /\/note-original/u);
+  assert.doesNotMatch(cleanedMatch?.text ?? '', /\/note_original/u);
   const corrected = { ...noteWithCode, correctedSource: 'Mount the spare unit.', body: 'Mount the spare unit.' };
   const reply = await noteRecallFallback(request, localStore([corrected]));
   assert.equal(reply?.text, 'No saved notes matched those words. Open /notes to browse your notes.');
@@ -92,7 +92,7 @@ test('note fallback rechecks the version and authorization before returning a so
   const revised = { ...current, lastEditedAt: '2026-11-22T10:00:08Z' };
   const request = event('What do my notes say about the budget?');
   const stale = localStore([current], [revised]);
-  assert.doesNotMatch((await noteRecallFallback(request, stale))?.text ?? '', /\/note-show/u);
+  assert.doesNotMatch((await noteRecallFallback(request, stale))?.text ?? '', /\/note_show/u);
   const options = localStore([current]);
   let reads = 0;
   await assert.rejects(noteRecallFallback(request, {
@@ -108,7 +108,7 @@ test('note fallback rechecks the version and authorization before returning a so
 test('note fallback labels a title with only formatting characters', async () => {
   const options = localStore([note('one', '\u200F\r\n', { body: 'Budget estimate' })]);
   const reply = await noteRecallFallback(event('What did I note about the budget?'), options);
-  assert.match(reply?.text ?? '', /Untitled note\n\/note-show one/u);
+  assert.match(reply?.text ?? '', /Untitled note\n\/note_show one/u);
 });
 
 test('outage lookup skips forwarded, group, quoted, broad and combined requests before any access', async () => {

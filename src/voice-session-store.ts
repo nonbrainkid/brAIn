@@ -29,12 +29,12 @@ export type VoiceSession = {
   pending: PendingConfirmation | null; transcriptOptIn: boolean; maxSeconds: number; turns: number; emptyTurns: number;
   answeredSeq: number; abandonedSeq: number; confirmedActions: number; outcome: string | null; durationSeconds: number | null;
   createdAt: Date; answeredAt: Date | null; endedAt: Date | null;
-  /** The owner's one-time code of /call-me was accepted: only then does the call read data or run actions. */
+  /** The owner's one-time code of /call_me was accepted: only then does the call read data or run actions. */
   pinAccepted: boolean;
 };
 
 export const draftLifetimeMs = 60 * 60_000;
-/** The /call-me code: 4 digits, valid for 10 minutes from the request, 3 answers at most, accepted once. */
+/** The /call_me code: 4 digits, valid for 10 minutes from the request, 3 answers at most, accepted once. */
 export const pinLifetimeMs = 10 * 60_000;
 export const maxPinAttempts = 3;
 export type PinVerdict = 'ok' | 'wrong' | 'locked' | 'denied';
@@ -207,7 +207,7 @@ export class VoiceSessionStore {
     return result.rowCount === 1;
   }
 
-  /** The owner's own call from Telegram (/call-me). Counted from the start. `pin` is the 4-digit code sent to the owner in Telegram. */
+  /** The owner's own call from Telegram (/call_me). Counted from the start. `pin` is the 4-digit code sent to the owner in Telegram. */
   async createLive(subject: string, owner: VoiceOwner, brief: LiveBrief, now: Date, maxSeconds: number, caps: VoiceCaps,
     id: string = randomUUID(), pin?: string): Promise<{ ok: true; id: string } | { ok: false; reason: CapDenial | 'duplicate' }> {
     const owned = subjectKey.parse(subject);

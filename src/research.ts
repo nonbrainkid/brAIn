@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { AgentReply } from './agent.js';
+import { tap } from './commands.js';
 import type { Entry, ModelUsage, ResearchPlan, UserMemoryFact, Workspace } from './agent-contracts.js';
 import type { ChannelEvent } from './channels.js';
 import { localDate, savedNoteId } from './assistant-workspace.js';
@@ -336,7 +337,7 @@ export async function briefFromOwnData(subject: BriefSubject, context: BriefCont
     for (const entry of [...notes.values()].slice(0, maxBriefNotes)) {
       const id = savedNoteId(entry);
       const text = excerpt(entry.body);
-      lines.push(`• ${entry.title.slice(0, 80)}${text ? ` — ${text}` : ''}${id ? ` (/note-show ${id})` : ''}`);
+      lines.push(`• ${entry.title.slice(0, 80)}${text ? ` — ${text}` : ''}${id ? ` (${tap('note_show', id)})` : ''}`);
     }
   }
 

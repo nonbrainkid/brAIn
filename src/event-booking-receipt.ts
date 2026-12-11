@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { bookingSlot, type EventBooking, type EventBookingIdentity, type EventBookingStore } from './event-booking-store.js';
@@ -32,9 +33,9 @@ function textFor(booking: EventBooking, language: BotLanguage): string {
   const time = `${booking.eventTitle} · ${format.format(new Date(bookingSlot(booking).start))} · ${booking.timezone}`;
   if (booking.cancellation && ['accepted', 'writing', 'cancelled'].includes(booking.cancellation.state)) {
     const heading = booking.cancellation.state === 'cancelled' ? words.cancelled : words.cancelling;
-    return [heading, time, `/event-cancel-status ${booking.id}`].join('\n');
+    return [heading, time, `${tap('event_cancel_status', booking.id)}`].join('\n');
   }
-  return [words.heading, time, booking.calendarState === 'verified' ? words.verified : words.check, `/event-booking ${booking.id}`].join('\n');
+  return [words.heading, time, booking.calendarState === 'verified' ? words.verified : words.check, `${tap('event_booking', booking.id)}`].join('\n');
 }
 
 export class EventBookingReceipts {

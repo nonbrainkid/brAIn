@@ -119,7 +119,7 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
 }
 
 /**
- * Erases one WhatsApp-only (synthetic) account exactly like /delete-my-data erases an account: every per-user store, its
+ * Erases one WhatsApp-only (synthetic) account exactly like /delete_my_data erases an account: every per-user store, its
  * queued messages and link codes, and the receipt that lets an offline restore replay the erasure. Also used by the
  * retention of guest identities (channel-accounts.ts).
  */

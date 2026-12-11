@@ -38,7 +38,7 @@ const dueAlert = `
 `;
 
 async function deliver(owner: EventBookingIdentity, alert: Alert, delivery: Delivery): Promise<DeliveryOutcome> {
-  const text = `${copy[delivery.language ?? 'en']}\n/event-issue-view ${alert.booking_id} ${alert.issue_id}`;
+  const text = `${copy[delivery.language ?? 'en']}\n/event_issue_view ${alert.booking_id} ${alert.issue_id}`;
   try {
     const { messageId } = await delivery.send(owner.senderId, text);
     if (Number.isSafeInteger(messageId) && messageId > 0) return { state: 'sent', messageId: String(messageId) };

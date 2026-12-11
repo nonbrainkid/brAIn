@@ -293,16 +293,16 @@ test('linking: the owner confirms in Telegram, then WhatsApp is the same account
     assert.equal(h.routed.at(-1)?.senderId, before.senderId);
 
     const confirmed = await h.press(owner, prompt.yes);
-    assert.equal(confirmed?.text, 'Готово: WhatsApp +7 7•• ••• •• 12 привязан. Там доступны ваши заметки, задачи, память и подключения. Отвязать: /unlink-whatsapp');
+    assert.equal(confirmed?.text, 'Готово: WhatsApp +7 7•• ••• •• 12 привязан. Там доступны ваши заметки, задачи, память и подключения. Отвязать: /unlink_whatsapp');
     assert.equal(textOf(h.sent.at(-1)?.message), 'WhatsApp привязан к вашему аккаунту brAIn. Здесь теперь доступны ваши заметки, задачи и память.');
-    assert.equal((await h.press(owner, prompt.yes))?.text, 'Это подтверждение уже недействительно. Для нового кода отправьте /link-whatsapp.');
+    assert.equal((await h.press(owner, prompt.yes))?.text, 'Это подтверждение уже недействительно. Для нового кода отправьте /link_whatsapp.');
 
     const [answer] = await h.whatsapp(ownerPhone, 'Что ты помнишь?');
     const after = h.routed.at(-1)!;
     assert.deepEqual([after.provider, after.accountId, after.chatId, after.senderId, after.channel], ['telegram', telegramAccount, owner, owner, 'whatsapp']);
     assert.equal(textOf(answer), 'Помню: Код от домофона 4512 | Запомнил. | я не работаю по воскресеньям');
     assert.equal(textOf((await h.whatsapp(ownerPhone, '/whoami'))[0]), 'Этот WhatsApp привязан к вашему Telegram-аккаунту brAIn.');
-    assert.equal((await h.telegram(owner, '/link-whatsapp'))?.text, 'К аккаунту уже привязан WhatsApp +7 7•• ••• •• 12. Отвязать: /unlink-whatsapp');
+    assert.equal((await h.telegram(owner, '/link-whatsapp'))?.text, 'К аккаунту уже привязан WhatsApp +7 7•• ••• •• 12. Отвязать: /unlink_whatsapp');
     assert.equal(textOf((await h.whatsapp(ownerPhone, '/link'))[0]), 'Этот WhatsApp уже привязан к аккаунту brAIn. Отвязать: /unlink.');
 
     // Preferred channel for reminders and briefs: Telegram by default, WhatsApp on request.
@@ -322,7 +322,7 @@ test('linking: expired, reused and guessed codes fail, with per-code and per-sen
   quiet(t);
   await withDatabase('channel_codes', async (pool) => {
     const h = new Harness(pool);
-    const invalid = 'Код не подошёл. Проверьте его или получите новый в Telegram: /link-whatsapp.';
+    const invalid = 'Код не подошёл. Проверьте его или получите новый в Telegram: /link_whatsapp.';
     const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
     const wrongSecret = (code: string, n: number) => {
       const raw = code.replaceAll('-', '');
@@ -350,13 +350,13 @@ test('linking: expired, reused and guessed codes fail, with per-code and per-sen
     // Expiry: 10 minutes.
     const expiring = await h.issueCode();
     h.clock = new Date(Date.now() + 11 * 60_000);
-    assert.equal(textOf((await h.whatsapp(ownerPhone, expiring))[0]), 'Срок кода истёк. Получите новый в Telegram: /link-whatsapp.');
+    assert.equal(textOf((await h.whatsapp(ownerPhone, expiring))[0]), 'Срок кода истёк. Получите новый в Telegram: /link_whatsapp.');
     h.clock = new Date();
 
     // Single use: a pending code cannot be taken over, and a confirmed code is gone.
     const once = await h.issueCode();
     await h.whatsapp(ownerPhone, once);
-    assert.equal(textOf((await h.whatsapp(strangerPhone, once))[0]), 'Этот код уже использован. Получите новый в Telegram: /link-whatsapp.');
+    assert.equal(textOf((await h.whatsapp(strangerPhone, once))[0]), 'Этот код уже использован. Получите новый в Telegram: /link_whatsapp.');
     assert.equal(h.telegramSent.length, 1);
     await h.press(owner, h.lastPrompt().yes);
     assert.equal(textOf((await h.whatsapp(reuserPhone, once))[0]), invalid);
@@ -390,11 +390,11 @@ test('linking: a WhatsApp number holding a stolen code is never linked without t
     assert.equal(textOf((await h.whatsapp(attackerPhone, { kind: 'decision', callbackId: 'x', data: h.binder.bind(attackerIdentity, `wl:y:${token}`) }))[0]),
       'Привязку подтверждают только в Telegram, где был выдан код.');
     // Another Telegram user cannot confirm someone else's code.
-    assert.equal((await h.press(intruder, `wl:y:${token}`))?.text, 'Это подтверждение уже недействительно. Для нового кода отправьте /link-whatsapp.');
+    assert.equal((await h.press(intruder, `wl:y:${token}`))?.text, 'Это подтверждение уже недействительно. Для нового кода отправьте /link_whatsapp.');
     assert.equal(await h.accounts.linkedTo(owner), null);
 
     assert.equal((await h.press(owner, prompt.no))?.text, 'Привязка +7 7•• ••• •• 99 отменена. Код больше не действует.');
-    assert.equal((await h.press(owner, prompt.yes))?.text, 'Это подтверждение уже недействительно. Для нового кода отправьте /link-whatsapp.');
+    assert.equal((await h.press(owner, prompt.yes))?.text, 'Это подтверждение уже недействительно. Для нового кода отправьте /link_whatsapp.');
     assert.equal(await h.accounts.linkedTo(owner), null);
     assert.equal((await pool.query('SELECT 1 FROM channel_identities WHERE linked_subject_key IS NOT NULL')).rowCount, 0);
     assert.equal((await pool.query('SELECT 1 FROM channel_link_codes')).rowCount, 0);
@@ -419,15 +419,15 @@ test('unlink works from both channels and returns the number to its own account'
       'WhatsApp +7 7•• ••• •• 12 отвязан. Данные остались в аккаунте, а этот номер снова отдельный аккаунт.');
     await h.whatsapp(ownerPhone, 'Привет');
     assert.equal(h.routed.at(-1)?.senderId, own, 'the number is back on its own account');
-    assert.equal((await h.telegram(owner, 'отвяжи whatsapp'))?.text, 'WhatsApp не привязан. Привязать: /link-whatsapp в Telegram.');
+    assert.equal((await h.telegram(owner, 'отвяжи whatsapp'))?.text, 'WhatsApp не привязан. Привязать: /link_whatsapp в Telegram.');
 
     await h.link(ownerPhone);
     assert.equal(textOf((await h.whatsapp(ownerPhone, '/unlink'))[0]), 'Этот WhatsApp отвязан от Telegram-аккаунта. Здесь снова отдельный аккаунт brAIn.');
     assert.equal(textOf((await h.whatsapp(ownerPhone, '/unlink'))[0]),
-      'Этот WhatsApp не привязан к Telegram. Чтобы привязать, отправьте /link-whatsapp в Telegram-боте brAIn.');
+      'Этот WhatsApp не привязан к Telegram. Чтобы привязать, отправьте /link_whatsapp в Telegram-боте brAIn.');
     assert.equal(textOf((await h.whatsapp(ownerPhone, '/whoami'))[0]), `Это отдельный WhatsApp-аккаунт brAIn. Код аккаунта: ${own}`);
     assert.equal(await h.accounts.linkedTo(owner), null);
-    assert.equal((await h.telegram(owner, '/notify-via whatsapp'))?.text, 'WhatsApp не привязан. Привязать: /link-whatsapp в Telegram.');
+    assert.equal((await h.telegram(owner, '/notify-via whatsapp'))?.text, 'WhatsApp не привязан. Привязать: /link_whatsapp в Telegram.');
     assert.equal(await h.ownSender(ownerPhone), own);
   });
 });
@@ -617,7 +617,7 @@ test('a linked number that sent nothing for 90 days is a guest again and the own
     assert.notEqual(guest.senderId, owner);
     assert.equal(isChannelAccountSender(guest.senderId), true);
     assert.deepEqual(h.telegramSent.at(-1), { chatId: owner, buttons: [],
-      text: 'WhatsApp +7 7•• ••• •• 12 отвязан из-за неактивности, привяжите заново: /link-whatsapp' });
+      text: 'WhatsApp +7 7•• ••• •• 12 отвязан из-за неактивности, привяжите заново: /link_whatsapp' });
     assert.equal(h.telegramSent.length, notices + 1);
     assert.equal(await h.accounts.linkedTo(owner), null);
     await h.whatsapp(ownerPhone, 'И ещё раз');
@@ -684,7 +684,7 @@ test('another WhatsApp user id on a linked identity is a stranger: unlinked, own
     assert.notEqual(h.routed.at(-1)?.senderId, owner);
     assert.equal(h.telegramSent.length, 1);
     assert.equal(h.telegramSent[0]!.chatId, owner);
-    assert.match(h.telegramSent[0]!.text, /отвязан: с этого номера пишет другой пользователь WhatsApp.*\/link-whatsapp/u);
+    assert.match(h.telegramSent[0]!.text, /отвязан: с этого номера пишет другой пользователь WhatsApp.*\/link_whatsapp/u);
   });
 });
 
@@ -720,7 +720,7 @@ test('guest retention erases only guests that never got access and have been sil
 
     assert.equal(await h.accounts.purgeGuests(), 1);
     assert.equal((await pool.query('SELECT 1 FROM channel_identities WHERE identity_key = $1', [h.accounts.identityKey(guests.old.userId ?? guests.old.phone!)])).rowCount, 0);
-    assert.deepEqual(await h.facts.list(target.own_subject_key), [], 'the guest’s data went through the /delete-my-data path');
+    assert.deepEqual(await h.facts.list(target.own_subject_key), [], 'the guest’s data went through the /delete_my_data path');
     assert.equal((await pool.query('SELECT 1 FROM second_brain_embedding_budget WHERE subject_key = $1', [target.own_subject_key])).rowCount, 0);
     assert.equal((await pool.query('SELECT 1 FROM telegram_erased_subjects WHERE subject_key = $1', [target.own_subject_key])).rowCount, 1,
       'an offline restore replays the erasure');

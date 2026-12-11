@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -185,8 +186,11 @@ test('forgetting removes exact note links and original capture exchanges across 
     const workspace = { ...event, accountId: JSON.stringify([event.accountId, 'another-workspace']) };
     await store.save({ ...workspace, eventId: 'later-note-link', receivedAt: later }, 'Show some recalled content',
       `Source link\n/note-original ${note.id} 2`);
+    // The tappable form carries only the short id, and forgetting must remove it as well.
+    await store.save({ ...workspace, eventId: 'later-tapped-link', receivedAt: later }, 'Show recalled content once more',
+      `Source link\n${tap('note_original', note.id, 2)}`);
     await store.save({ ...workspace, eventId: 'later-repeated-text', receivedAt: later }, note.source, 'User mentioned it independently');
-    await store.save({ ...workspace, eventId: 'similar-link', receivedAt: later }, 'Unrelated item', `/note-show ${note.id}-extra`);
+    await store.save({ ...workspace, eventId: 'similar-link', receivedAt: later }, 'Unrelated item', `${tap('note_show', note.id)}-extra`);
     const other = { ...event, subjectKey: 'other-user', senderId: 'another-user', chatId: 'another-chat' };
     await store.save(other, '/note verbatim ' + note.source, `/note-show ${note.id}`);
     const client = await pool.connect();
@@ -201,7 +205,7 @@ test('forgetting removes exact note links and original capture exchanges across 
     const keptInWorkspace = (await store.recent({ ...workspace, eventId: 'fresh' })).map(({ text }) => text);
     assert.equal(keptInWorkspace.length, 4);
     assert.ok(keptInWorkspace.includes(note.source));
-    assert.ok(keptInWorkspace.includes(`/note-show ${note.id}-extra`));
+    assert.ok(keptInWorkspace.includes(`${tap('note_show', note.id)}-extra`));
     assert.deepEqual((await store.recent({ ...other, eventId: 'fresh-for-other' })).map(({ text }) => text),
       ['/note verbatim ' + note.source, `/note-show ${note.id}`]);
   } finally {

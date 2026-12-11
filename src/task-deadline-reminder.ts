@@ -37,7 +37,7 @@ const natural = [
 
 const copy = {
   en: {
-    usage: 'Use /remind-task 1 19:00 #1. Give 1–30 days before the due date, a 24-hour local time, and a task number from /tasks or its title in quotes.',
+    usage: 'Use /remind_task 1 19:00 #1. Give 1–30 days before the due date, a 24-hour local time, and a task number from /tasks or its title in quotes.',
     connect: 'Connect Google with /google to set a task reminder.',
     context: 'Choose a task from /tasks or give its title in quotes.',
     missing: 'I could not find that open Google task. Check /tasks or give the exact title in quotes.',
@@ -50,7 +50,7 @@ const copy = {
     untitled: 'Untitled task',
   },
   ru: {
-    usage: 'Напишите /remind-task 1 19:00 #1. Укажите от 1 до 30 дней до срока, местное время в формате ЧЧ:ММ и номер из /tasks или название в кавычках.',
+    usage: 'Напишите /remind_task 1 19:00 #1. Укажите от 1 до 30 дней до срока, местное время в формате ЧЧ:ММ и номер из /tasks или название в кавычках.',
     connect: 'Подключите Google через /google, и я смогу напомнить о задаче.',
     context: 'Выберите задачу из /tasks или укажите её название в кавычках.',
     missing: 'Не нашёл такую открытую задачу в Google Tasks. Проверьте /tasks или укажите точное название в кавычках.',
@@ -63,7 +63,7 @@ const copy = {
     untitled: 'Задача без названия',
   },
   kk: {
-    usage: '/remind-task 1 19:00 #1 деп жаз. Мерзіміне дейін 1–30 күнді, жергілікті уақытты және /tasks тізіміндегі нөмірді немесе тырнақшадағы атауды көрсет.',
+    usage: '/remind_task 1 19:00 #1 деп жаз. Мерзіміне дейін 1–30 күнді, жергілікті уақытты және /tasks тізіміндегі нөмірді немесе тырнақшадағы атауды көрсет.',
     connect: 'Тапсырмаға еске салғыш қою үшін Google-ды /google арқылы қос.',
     context: '/tasks тізімінен тапсырманы таңда немесе атауын тырнақша ішінде жаз.',
     missing: 'Google Tasks ішінде мұндай ашық тапсырма табылмады. /tasks тізімін тексер немесе нақты атауын тырнақшада жаз.',
@@ -253,7 +253,7 @@ export async function taskDeadlineReminderCommand(event: ChannelEvent, options: 
           return [taskList[i] ? (i + 1) + '. ' + title : '• ' + title, entry.scheduledAt, list].filter(Boolean).join(' · ');
         });
         await options.checkAccess();
-        return { text: [messages.choose + ' /remind-task ' + request.days + ' ' + request.time + ' #' + firstChoice, ...lines].join('\n'), taskList };
+        return { text: [messages.choose + ' /remind_task ' + request.days + ' ' + request.time + ' #' + firstChoice, ...lines].join('\n'), taskList };
       }
     }
 

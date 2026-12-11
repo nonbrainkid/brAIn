@@ -71,7 +71,7 @@ function say(text: string, language: VoiceLanguage): string {
 
 /**
  * Speaks the lines, then listens for one spoken answer that Twilio posts to action (also when nothing was said).
- * `dtmfDigits` also accepts that many keypad digits (the call code of /call-me), posted as Digits.
+ * `dtmfDigits` also accepts that many keypad digits (the call code of /call_me), posted as Digits.
  */
 export function gatherTwiml(options: { lines: readonly string[]; action: string; language: VoiceLanguage; timeoutSeconds?: number;
   dtmfDigits?: number }): string {
@@ -93,7 +93,7 @@ const digitWords = new Map<string, string>([
 ]);
 
 /**
- * The 4-digit call code of /call-me from a Gather result: keypad Digits, or recognised speech ("1 2 3 4", "1234",
+ * The 4-digit call code of /call_me from a Gather result: keypad Digits, or recognised speech ("1 2 3 4", "1234",
  * "один два три четыре"). Anything that is not exactly four digits is null: a wrong answer, never a partial match.
  */
 export function spokenCode(params: TwilioParams): string | null {

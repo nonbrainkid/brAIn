@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
@@ -20,7 +21,7 @@ type Command = { bookingId: string; role: Role } & (
   | { kind: 'alerts'; enabled?: boolean }
 );
 const uuid = z.uuid();
-const alertUsage = '/event-issue-alerts <booking ID> [on|off]';
+const alertUsage = '/event_issue_alerts <booking ID> [on|off]';
 
 const copy = {
   en: {
@@ -118,21 +119,21 @@ function parse(event: ChannelEvent): Command | 'invalid' | 'invalid-alerts' | nu
 }
 
 function prefix(role: Role): string {
-  return role === 'owner' ? '/event' : '/supplier';
+  return role === 'owner' ? 'event' : 'supplier';
 }
 
 export function bookingIssueLink(booking: EventBooking, role: Role): string {
   const count = openBookingIssueCount(booking);
   return count || booking.issues?.length
-    ? `${count ? `Open booking issues · ${count}` : 'Booking issue history'}\n${prefix(role)}-issues ${booking.id}` : '';
+    ? `${count ? `Open booking issues · ${count}` : 'Booking issue history'}\n${tap(`${prefix(role)}_issues`, booking.id)}` : '';
 }
 
 export function bookingIssueAlertsLink(bookingId: string): string {
-  return `/event-issue-alerts ${bookingId}`;
+  return `${tap('event_issue_alerts', bookingId)}`;
 }
 
 function detailLink(bookingId: string, issueId: string, role: Role): string {
-  return `${prefix(role)}-issue-view ${bookingId} ${issueId}`;
+  return `/${prefix(role)}_issue_view ${bookingId} ${issueId}`;
 }
 
 function issueView(booking: EventBooking, issue: BookingIssue, role: Role, words: Copy, review = false): AgentReply {
@@ -142,8 +143,8 @@ function issueView(booking: EventBooking, issue: BookingIssue, role: Role, words
   const text = [review ? words.review : words.title, booking.eventTitle,
     `${from} · ${issue.reportedAt ? when(issue.reportedAt) : words.unknownTime}`, '', issue.text,
     ...(issue.resolvedAt ? ['', `${words.resolvedAt} · ${when(issue.resolvedAt)}`] : []),
-    '', `${prefix(role)}-issues ${booking.id}`,
-    ...(!review && !issue.resolvedAt && role === 'owner' ? [`/event-resolve ${booking.id} ${issue.id}`] : [])].join('\n');
+    '', `${tap(`${prefix(role)}_issues`, booking.id)}`,
+    ...(!review && !issue.resolvedAt && role === 'owner' ? [`/event_resolve ${booking.id} ${issue.id}`] : [])].join('\n');
   return review ? { text, buttons: [{ text: words.approve, data: `bi:r:${booking.id}:${packBookingRequestId(issue.id)}` }] } : { text };
 }
 
@@ -168,7 +169,7 @@ function issueList(booking: EventBooking, role: Role, words: Copy): AgentReply {
     }
   }
   if (!booking.complete && booking.cancellation?.state !== 'cancelled') {
-    lines.push('', words.report, `${prefix(role)}-issue ${booking.id} ${words.details}`);
+    lines.push('', words.report, tap(`${prefix(role)}_issue`, booking.id));
   }
   if (role === 'owner') lines.push('', words.alerts.title, bookingIssueAlertsLink(booking.id));
   return { text: lines.join('\n') };
@@ -176,11 +177,10 @@ function issueList(booking: EventBooking, role: Role, words: Copy): AgentReply {
 
 function alertSettingsView(booking: EventBooking, settings: BookingIssueAlertSettings, words: Copy): AgentReply {
   const { title, on, off, latest, permission, closed, outcome } = words.alerts;
-  const command = bookingIssueAlertsLink(booking.id);
   const canEnable = !booking.complete && booking.cancellation?.state !== 'cancelled';
   return { text: [`${title} · ${settings.enabled ? on : off}`, booking.eventTitle, canEnable ? permission : closed,
     ...(settings.latest ? [`${latest} · ${outcome[settings.latest]}`] : []),
-    ...(canEnable ? [`${command} ${settings.enabled ? 'off' : 'on'}`] : [])].join('\n') };
+    ...(canEnable ? [tap('event_issue_alerts', booking.id, settings.enabled ? 'off' : 'on')] : [])].join('\n') };
 }
 
 export async function eventBookingIssueCommand(event: ChannelEvent, options: Options): Promise<AgentReply | null> {
@@ -213,10 +213,10 @@ export async function eventBookingIssueCommand(event: ChannelEvent, options: Opt
   if (command.kind === 'report') {
     const outcome = await store.reportIssue(actor, bookingId, role, command.text, event.eventId);
     if (!outcome) return { text: words.unavailable };
-    if (outcome.kind === 'limit') return { text: `${words.limit}\n${prefix(role)}-issues ${bookingId}` };
+    if (outcome.kind === 'limit') return { text: `${words.limit}\n${tap(`${prefix(role)}_issues`, bookingId)}` };
     return { text: `${outcome.issue.resolvedAt ? words.repeat : words.saved}\n${detailLink(bookingId, outcome.issue.id, role)}` };
   }
   const result = await store.resolveIssue(actor, bookingId, command.issueId);
   if (!result) return { text: words.unavailable };
-  return { text: `${result === 'resolved' ? words.marked : words.repeat}\n${prefix(role)}-issues ${bookingId}` };
+  return { text: `${result === 'resolved' ? words.marked : words.repeat}\n${tap(`${prefix(role)}_issues`, bookingId)}` };
 }

@@ -1,3 +1,4 @@
+import { normalizeCommandText, tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
@@ -48,7 +49,7 @@ test('the general Expo guide displays the actual setup path, locale, and reminde
     const reply = await expoRehearsalCommand(event('/expo'), options);
     assert.ok(reply);
     assert.match(reply.text, marker);
-    assert.match(reply.text, /\/note-style clean/u);
+    assert.match(reply.text, /\/note_style clean/u);
     assert.match(reply.text, /18 декабря send three slides, егер макет дайын болса/u);
     assert.match(reply.text, /open the source/u);
     assert.match(reply.text, /\/remind YYYY-MM-DD HH:MM <message> in Asia\/Almaty.*your phone/u);
@@ -70,18 +71,18 @@ test('the saved voice note card shows only readiness and working source and Goog
   const reply = await expoRehearsalCommand(event(`/EXPO@demoBot ${noteId.toUpperCase()}`), options);
   assert.ok(reply);
   assert.match(reply.text, /Voice note · clean · Tags 2\nTranscript saved/u);
-  assert.ok(reply.text.includes(`/note-show ${noteId}\n/note-original ${noteId}`));
+  assert.ok(reply.text.includes(`${tap('note_show', noteId)}\n${tap('note_original', noteId)}`));
   assert.ok(!reply.text.includes(original));
-  const workLine = reply.text.split('\n').find((line) => line.startsWith('/note-work'));
+  const workLine = reply.text.split('\n').find((line) => line.startsWith('/note_work'));
   assert.ok(workLine);
-  assert.equal(parseNoteWork(event(workLine.replace('YYYY-MM-DD', '2026-12-05')
-    .replace('YYYY-MM-DD HH:MM-HH:MM', '2026-12-04 10:00-11:00')))?.kind, 'plan');
+  assert.equal(parseNoteWork(event(normalizeCommandText(workLine.replace('YYYY-MM-DD', '2026-12-05')
+    .replace('YYYY-MM-DD HH:MM-HH:MM', '2026-12-04 10:00-11:00'))))?.kind, 'plan');
 
   const oldVoice = await expoRehearsalCommand(event(`/expo ${noteId}`), fixture({
     note: async () => ({ ...voiceNote, transcript: undefined, tags: undefined, mode: 'verbatim' }),
   }));
   assert.match(oldVoice?.text ?? '', /Voice note · verbatim · Tags 0\nTranscript unavailable/u);
-  assert.doesNotMatch(oldVoice?.text ?? '', /\/note-work/u);
+  assert.doesNotMatch(oldVoice?.text ?? '', /\/note_work/u);
   const textNote = await expoRehearsalCommand(event(`/expo ${noteId}`), fixture({
     note: async () => ({ ...voiceNote, format: 'text', transcript: undefined, mode: 'polished' }),
   }));

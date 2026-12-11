@@ -6,7 +6,7 @@ import { taskDeadlineReminderCommand } from './task-deadline-reminder.js';
 export const noteWorkScope = 'google-note-work';
 
 const command = /^\/note-work-remind(?:@\w+)?(?=\s|$)/iu;
-const usage = '/note-work-remind <ID плана> 1 19:00\nУкажи от 1 до 30 дней до срока задачи и местное время.';
+const usage = '/note_work_remind <ID плана> 1 19:00\nУкажи от 1 до 30 дней до срока задачи и местное время.';
 
 type ReminderOptions = Parameters<typeof taskDeadlineReminderCommand>[1] & {
   getAction(id: string): Promise<JournalAction | null>;
@@ -32,7 +32,7 @@ export async function noteWorkReminderCommand(event: ChannelEvent, options: Remi
     return { text: 'Эта задача пока недоступна из плана. Открой /tasks и выбери актуальную задачу для напоминания.' };
   }
 
-  return taskDeadlineReminderCommand({ ...event, input: { kind: 'text', text: `/remind-task ${args[2]} ${args[3]} #1` } }, {
+  return taskDeadlineReminderCommand({ ...event, input: { kind: 'text', text: `/remind-task ${args[2]} ${args[3]} #1` } }, { // internal-command: never printed
     ...options, visibleTasks: async () => [{ id: task.id, etag: task.lastEditedAt! }],
   });
 }

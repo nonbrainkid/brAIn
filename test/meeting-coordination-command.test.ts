@@ -1,3 +1,4 @@
+import { shortId } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -242,7 +243,7 @@ test('a natural meeting proposal saves only the explicit meeting title and requi
   const event = message('Подбери время для встречи Синк завтра с 14:00 до 18:00 на 30 минут', '101', 'natural-meet');
   const reply = await meetingCoordinationCommand(event, config);
   assert.match(reply?.text ?? '', /Варианты по основному Google Calendar · Синк/u);
-  assert.match(reply?.text ?? '', new RegExp(`/slot-view ${token}`, 'u'));
+  assert.match(reply?.text ?? '', new RegExp(`/slot_view ${token}`, 'u'));
   assert.deepEqual(await meetingCoordinationCommand(event, config), reply);
   assert.equal(reads, 1);
   assert.equal(writes, 1);
@@ -258,7 +259,7 @@ test('treats an unavailable or fully busy calendar as zero offered slots', async
     }));
     assert.ok(reply?.text);
     assert.equal(reply.buttons?.length ?? 0, 0);
-    assert.doesNotMatch(reply.text, /slot-vote|t\.me\//u);
+    assert.doesNotMatch(reply.text, /slot_vote|t\.me\//u);
   }
 });
 
@@ -303,7 +304,7 @@ test('offers only available organizer times and shares a proposal without writin
   assert.match(reply.text, /Asia\/Almaty/u);
   assert.doesNotMatch(reply.text, /Private Calendar title/u);
   assert.ok(reply.text.includes(`https://t.me/brain_fixture_bot?start=slot_${token}`));
-  assert.ok(reply.text.includes(meetingId));
+  assert.ok(reply.text.includes(shortId(meetingId)));
   for (const time of ['09:00', '09:45', '10:30']) assert.ok(reply.text.includes(time));
   config.google = async () => assert.fail('A repeated request must reuse the proposal without a Calendar read');
   assert.deepEqual(await meetingCoordinationCommand(message(proposalCommand, '101', '42'), config), reply);
@@ -337,7 +338,7 @@ test('an invited guest can view and vote in private chat without organizer acces
     assert.ok(reply);
     assert.ok(reply.text.includes(title));
     assert.ok(reply.text.includes(timezone));
-    assert.ok(!reply.text.includes(meetingId));
+    assert.ok(!reply.text.includes(shortId(meetingId)));
     assert.ok(!reply.text.includes('fixture-calendar-binding'));
     assert.ok(reply.buttons?.some(({ data }) => data === `mv:${token}:2`));
   }
@@ -535,7 +536,9 @@ if (nativeUrl) {
       }));
       assert.ok(preview);
       const publicToken = /\?start=slot_([A-Za-z0-9_-]{32})/u.exec(preview.text)?.[1];
-      const ownerId = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/iu.exec(preview.text)?.[0];
+      // The proposal prints a tappable command with the short id only. The owner's own store resolves it to the full id.
+      const ownerShort = /\/meet_[a-z]+_([\da-f]{8})\b/iu.exec(preview.text)?.[1];
+      const ownerId = ownerShort ? (await store.idsByPrefix(owner, ownerShort))[0] : undefined;
       assert.ok(publicToken && ownerId);
 
       const restarted = new MeetingCoordinationStore(database, key);

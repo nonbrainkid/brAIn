@@ -56,7 +56,7 @@ export function parseNoteWork(event: ChannelEvent): NoteWorkRequest | null {
 }
 
 export function noteWorkUsage(noteId = '<ID заметки>'): string {
-  return `/note-work ${noteId} | название задачи | ГГГГ-ММ-ДД | ГГГГ-ММ-ДД ЧЧ:ММ-ЧЧ:ММ\n\n`
+  return `/note_work ${noteId} | название задачи | ГГГГ-ММ-ДД | ГГГГ-ММ-ДД ЧЧ:ММ-ЧЧ:ММ\n\n`
     + 'Первая дата — срок задачи. Во второй части укажите дату, начало и конец рабочего блока в вашем часовом поясе. '
     + 'Перед записью в Google я покажу план.';
 }

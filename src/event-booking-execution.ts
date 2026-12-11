@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
@@ -21,7 +22,7 @@ type RunCommand =
   | { kind: 'remind'; bookingId: string; role: BookingExecutionRole; planId: string; enabled: boolean };
 const id = z.uuid();
 const localDateTime = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u;
-const planUsage = '/event-run-plan <booking ID> | <preparation YYYY-MM-DD HH:MM> | <delivery YYYY-MM-DD HH:MM> | <optional venue access>';
+const planUsage = '/event_run_plan <booking ID> | <preparation YYYY-MM-DD HH:MM> | <delivery YYYY-MM-DD HH:MM> | <optional venue access>';
 const unavailable = { text: 'This run sheet is unavailable. Open the current plan for the booking.' };
 const actions = { s: 'share', w: 'withdraw', a: 'accept', d: 'decline' } as const;
 
@@ -86,7 +87,7 @@ function paused(booking: EventBooking): boolean {
 }
 
 function reminderCommand(booking: EventBooking, plan: BookingExecutionPlan, role: BookingExecutionRole) {
-  return `/${role === 'owner' ? 'event' : 'supplier'}-run-remind ${booking.id} ${plan.id}`;
+  return `/${role === 'owner' ? 'event' : 'supplier'}_run_remind ${booking.id} ${plan.id}`;
 }
 
 const reminderState = {
@@ -97,7 +98,7 @@ const reminderState = {
 function withIssueSummary(reply: AgentReply, booking: EventBooking, role: BookingExecutionRole): AgentReply {
   const count = openBookingIssueCount(booking);
   return count > 0 ? { ...reply,
-    text: `${reply.text}\n\nOpen reports · ${count}\n/${role === 'owner' ? 'event' : 'supplier'}-issues ${booking.id}`,
+    text: `${reply.text}\n\nOpen reports · ${count}\n${tap(role === 'owner' ? 'event_issues' : 'supplier_issues', booking.id)}`,
   } : reply;
 }
 
@@ -109,7 +110,7 @@ function agreedView(booking: EventBooking, plan: BookingExecutionPlan, role: Boo
   const pending = role === 'owner' ? !booking.ready : !booking.delivered;
   const due = Date.parse(role === 'owner' ? plan.prepDue : plan.deliveryDue) - bookingExecutionReminderLeadMs;
   const status = state === 'pending' && (!pending || booking.complete) ? 'stopped after milestone completion' : reminderState[state];
-  const milestone = role === 'owner' ? `/event-ready ${booking.id}` : `/supplier-delivered ${booking.id}`;
+  const milestone = role === 'owner' ? `${tap('event_ready', booking.id)}` : `${tap('supplier_delivered', booking.id)}`;
   const view = [current ? 'Run sheet agreed.' : 'Agreed run sheet needs review before future reminders.',
     '', workDetails(booking, plan), '',
     `Organizer preparation · ${booking.ready ? 'recorded' : 'pending'}`,
@@ -122,7 +123,7 @@ function agreedView(booking: EventBooking, plan: BookingExecutionPlan, role: Boo
   }
   if (pending && !booking.complete && (state === 'pending' || state === 'sending')) view.push(`${command} off`);
   if (active && role === 'owner' && booking.ready && booking.delivered && openBookingIssueCount(booking) === 0) {
-    view.push(`/event-complete ${booking.id}`);
+    view.push(`${tap('event_complete', booking.id)}`);
   }
   return withIssueSummary({ text: view.join('\n') }, booking, role);
 }
@@ -141,7 +142,7 @@ function proposalView(booking: EventBooking, plan: BookingExecutionPlan, role: B
   }
   const withdraw = button(booking.id, plan.id, 'w', 'Withdraw proposal');
   if (plan.state === 'shared') {
-    return { text: `Share this command with your booked supplier. Only their private chat can respond.\n/supplier-run ${booking.id} ${plan.id}\n\n${workDetails(booking, plan)}`, buttons: [withdraw] };
+    return { text: `Share this command with your booked supplier. Only their private chat can respond.\n${tap('supplier_run', booking.id)} ${plan.id}\n\n${workDetails(booking, plan)}`, buttons: [withdraw] };
   }
   return { text: `Review event run sheet\n\n${workDetails(booking, plan)}\n\nThe supplier will see these deadlines and details.`,
     buttons: [button(booking.id, plan.id, 's', 'Approve run sheet for sharing'), withdraw] };
@@ -154,7 +155,7 @@ function planFor(booking: EventBooking, planId: string) {
 export async function eventBookingExecutionCommand(event: ChannelEvent, options: Options): Promise<AgentReply | null> {
   const command = parse(event);
   if (!command) return null;
-  if (command === 'invalid') return { text: `Use /event-run <booking ID> to open your plan. To prepare one, use:\n${planUsage}` };
+  if (command === 'invalid') return { text: `Use /event_run <booking ID> to open your plan. To prepare one, use:\n${planUsage}` };
   const actor = { accountId: event.accountId, senderId: event.senderId };
   await options.checkLease();
   const { bookingId, role } = command;
@@ -204,7 +205,7 @@ export async function eventBookingExecutionCommand(event: ChannelEvent, options:
       ...(command.venueAccess ? { venueAccess: command.venueAccess } : {}),
     });
     return updated?.execution?.proposal ? proposalView(updated, updated.execution.proposal, role, now)
-      : { text: `Preparation is due by event start and delivery within 30 days after event end. Check for an open proposal or booking change.\n/event-run ${booking.id}` };
+      : { text: `Preparation is due by event start and delivery within 30 days after event end. Check for an open proposal or booking change.\n${tap('event_run', booking.id)}` };
   }
   if (command.kind === 'remind') {
     const updated = await options.store.setExecutionReminder(actor, booking.id, command.planId, role, command.enabled);

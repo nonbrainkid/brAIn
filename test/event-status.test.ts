@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentMessages } from '../src/agent-messages.js';
@@ -75,10 +76,10 @@ test('offers separate booking review buttons and fallback commands for both curr
   const summary = result.text;
   assert.match(summary, /Event status · Short exhibit/u);
   assert.equal(summary.match(/Current quote/g)?.length, 2);
-  assert.ok(summary.includes(`/event-book ${first.id} ${firstQuote.id}`));
-  assert.ok(summary.includes(`/event-book ${second.id} ${secondQuote.id}`));
-  assert.ok(summary.includes(`/event-supplier ${first.id}`));
-  assert.ok(summary.includes(`/event-quotes ${brief.id}`));
+  assert.ok(summary.includes(`/event_book ${first.id} ${firstQuote.id}`));
+  assert.ok(summary.includes(`/event_book ${second.id} ${secondQuote.id}`));
+  assert.ok(summary.includes(`${tap('event_supplier', first.id)}`));
+  assert.ok(summary.includes(`${tap('event_quotes', brief.id)}`));
   assert.doesNotMatch(summary, /SECRET|PRIVATE-CANCELLATION|123002|123003/u);
   assert.deepEqual(result.buttons, [
     { text: 'Review booking · Provider A', data: bookingReviewButton(approvalKey, identity, current, first, firstQuote) },
@@ -97,7 +98,7 @@ test('distinguishes stale reply evidence from a quote attached to another contac
   const summary = result.text;
   assert.match(summary, /Latest reply #2\nNew reply needs quote review/u);
   assert.match(summary, /Provider B · Consent verified\nQuote belongs to another supplier contact/u);
-  assert.doesNotMatch(summary, /Current quote|\/event-book /u);
+  assert.doesNotMatch(summary, /Current quote|\/event_book /u);
   assert.equal(result.buttons, undefined);
 });
 
@@ -108,7 +109,7 @@ test('withholds booking review when consent has no remaining or certain outbound
   const result = await eventStatusCommand(context, viewFor({ current: { ...brief, quotes: [quote(4, first), quote(5, second)] },
     contacts: [first, second] }));
   assert.equal(result?.buttons, undefined);
-  assert.doesNotMatch(result?.text ?? '', /\/event-book /u);
+  assert.doesNotMatch(result?.text ?? '', /\/event_book /u);
 });
 
 test('keeps confirmed booking independent of new replies and distinguishes Calendar and delivery states', async () => {
@@ -116,24 +117,24 @@ test('keeps confirmed booking independent of new replies and distinguishes Calen
   const pending = booking(first, { issue: 'SECRET-ISSUE', calendarState: 'writing' });
   const pendingText = await status(viewFor({ contacts: [first], bookings: [pending] }));
   assert.match(pendingText, /Supplier booking confirmed · Calendar verification pending/u);
-  assert.ok(pendingText.includes(`Open reports · 1\n/event-issues ${pending.id}`));
-  assert.ok(pendingText.includes(`/event-booking ${pending.id}`));
-  assert.doesNotMatch(pendingText, /Google Calendar verified|\/event-run |SECRET/u);
+  assert.ok(pendingText.includes(`Open reports · 1\n${tap('event_issues', pending.id)}`));
+  assert.ok(pendingText.includes(`${tap('event_booking', pending.id)}`));
+  assert.doesNotMatch(pendingText, /Google Calendar verified|\/event_run |SECRET/u);
   const verified: EventBooking = { ...pending, calendarState: 'verified', calendar: { id: 'SECRET-EVENT-ID' }, ready: true,
     delivered: true, execution: { active: { id: id(16), state: 'agreed', slot: { start: brief.start, end: brief.end },
       prepDue: deadline, deliveryDue: '2030-10-06T01:00:00Z', expiresAt: deadline, venueAccess: 'SECRET-VENUE' } } };
   const verifiedText = await status(viewFor({ contacts: [first], bookings: [verified] }));
   assert.match(verifiedText, /Supplier booking confirmed · Google Calendar verified/u);
   assert.match(verifiedText, /Run sheet agreed\nPreparation · recorded\nDelivery · recorded\nOrganizer receipt · pending/u);
-  assert.ok(verifiedText.includes(`/event-run ${verified.id}`));
-  assert.ok(verifiedText.includes(`Open reports · 1\n/event-issues ${verified.id}`));
+  assert.ok(verifiedText.includes(`${tap('event_run', verified.id)}`));
+  assert.ok(verifiedText.includes(`Open reports · 1\n${tap('event_issues', verified.id)}`));
   assert.doesNotMatch(verifiedText, /SECRET/u);
   const moved: EventBooking = { ...verified, reschedule: { id: id(17), etag: 'secret', state: 'accepted', expiresAt: deadline,
     fromStart: brief.start, fromEnd: brief.end, toStart: '2030-10-05T13:00:00Z', toEnd: '2030-10-05T15:00:00Z' } };
   const movedText = await status(viewFor({ contacts: [first], bookings: [moved] }));
   assert.match(movedText, /Reschedule agreed\. Calendar verification pending\./u);
-  assert.ok(movedText.includes(`Open reports · 1\n/event-issues ${moved.id}`));
-  assert.doesNotMatch(movedText, /Google Calendar verified|\/event-run /u);
+  assert.ok(movedText.includes(`Open reports · 1\n${tap('event_issues', moved.id)}`));
+  assert.doesNotMatch(movedText, /Google Calendar verified|\/event_run /u);
   const expired = now.toISOString();
   const pausedText = await status(viewFor({ contacts: [first], bookings: [{ ...verified,
     cancellation: { id: id(18), etag: 'secret', state: 'offered', expiresAt: expired },
@@ -155,11 +156,11 @@ test('the organizer summary shows the localized count of open reports and never 
   const supplier = contact(2, 'a');
   const current = booking(supplier, { issues: reports, issue: reports[0]!.text });
   const summary = await status(viewFor({ contacts: [supplier], bookings: [current], language: 'ru' }));
-  assert.ok(summary.includes(`Открытые проблемы · 2\n/event-issues ${current.id}`));
-  assert.doesNotMatch(summary, /SECRET|\/supplier-issues/u);
+  assert.ok(summary.includes(`Открытые проблемы · 2\n${tap('event_issues', current.id)}`));
+  assert.doesNotMatch(summary, /SECRET|\/supplier_issues/u);
 
   const closed = await status(viewFor({ bookings: [{ ...current, issue: undefined, issues: [reports[2]!] }] }));
-  assert.doesNotMatch(closed, /Open reports|SECRET|\/event-issues/u);
+  assert.doesNotMatch(closed, /Open reports|SECRET|\/event_issues/u);
 });
 
 test('the private run sheets link each party to open reports before and after Calendar verification', async () => {
@@ -181,11 +182,11 @@ test('the private run sheets link each party to open reports before and after Ca
   const organizer = () => view(identity.senderId, 'event-run');
   const guest = () => view(supplier.recipientId!, 'supplier-run');
   const verify = (ownerText: string, supplierText: string) => {
-    assert.ok(ownerText.includes(`Open reports · 2\n/event-issues ${current.id}`));
-    assert.ok(supplierText.includes(`Open reports · 2\n/supplier-issues ${current.id}`));
-    assert.doesNotMatch(ownerText + supplierText, /SECRET|\/event-complete/u);
-    assert.doesNotMatch(ownerText, /\/supplier-issues/u);
-    assert.doesNotMatch(supplierText, /\/event-issues/u);
+    assert.ok(ownerText.includes(`Open reports · 2\n${tap('event_issues', current.id)}`));
+    assert.ok(supplierText.includes(`Open reports · 2\n${tap('supplier_issues', current.id)}`));
+    assert.doesNotMatch(ownerText + supplierText, /SECRET|\/event_complete/u);
+    assert.doesNotMatch(ownerText, /\/supplier_issues/u);
+    assert.doesNotMatch(supplierText, /\/event_issues/u);
   };
 
   const unverifiedOwner = await organizer();
@@ -204,15 +205,15 @@ test('the private run sheets link each party to open reports before and after Ca
   const agreed = await organizer();
   assert.match(agreed, /Run sheet agreed\./u);
   verify(agreed, await guest());
-  assert.doesNotMatch(await view('99999', 'supplier-run'), /Open reports|\/supplier-issues|SECRET/u);
+  assert.doesNotMatch(await view('99999', 'supplier-run'), /Open reports|\/supplier_issues|SECRET/u);
 
   current = { ...current, issues: undefined, issue: 'SECRET-LEGACY-REPORT' };
   assert.match(await organizer(), /Open reports · 1/u);
-  assert.doesNotMatch(await organizer(), /\/event-complete|SECRET/u);
+  assert.doesNotMatch(await organizer(), /\/event_complete|SECRET/u);
 
   current = { ...current, issue: undefined, issues: [reports[2]!] };
-  assert.ok((await organizer()).includes(`/event-complete ${current.id}`));
-  assert.doesNotMatch(await organizer(), /Open reports|\/event-issues|SECRET/u);
+  assert.ok((await organizer()).includes(`${tap('event_complete', current.id)}`));
+  assert.doesNotMatch(await organizer(), /Open reports|\/event_issues|SECRET/u);
 });
 
 test('uses explicit replacement for a verified cancellation and respects active or uncertain bookings', async () => {
@@ -226,15 +227,15 @@ test('uses explicit replacement for a verified cancellation and respects active 
   assert.equal(releasedStatus?.buttons, undefined);
   const releasedText = releasedStatus?.text ?? '';
   assert.match(releasedText, /Cancellation verified in Google Calendar/u);
-  assert.ok(releasedText.includes(`/event-replace ${released.id} ${second.id} ${quotes[1]!.id}`));
-  assert.ok(!releasedText.includes(`/event-replace ${released.id} ${first.id}`));
-  assert.doesNotMatch(releasedText, /\/event-book |\/event-run /u);
+  assert.ok(releasedText.includes(`/event_replace ${released.id} ${second.id} ${quotes[1]!.id}`));
+  assert.ok(!releasedText.includes(`/event_replace ${released.id} ${first.id}`));
+  assert.doesNotMatch(releasedText, /\/event_book |\/event_run /u);
   const uncertain = booking(first, { state: 'offered' });
   const uncertainStatus = await eventStatusCommand(context, viewFor({ current, contacts: [first, second], bookings: [uncertain] }));
   assert.equal(uncertainStatus?.buttons, undefined);
   const uncertainText = uncertainStatus?.text ?? '';
   assert.match(uncertainText, /Awaiting supplier confirmation/u);
-  assert.doesNotMatch(uncertainText, /\/event-book |\/event-replace |Google Calendar verified/u);
+  assert.doesNotMatch(uncertainText, /\/event_book |\/event_replace |Google Calendar verified/u);
 });
 
 test('validates navigation and rechecks ownership, access, and brief versions after subordinate reads', async () => {
@@ -245,7 +246,7 @@ test('validates navigation and rechecks ownership, access, and brief versions af
     assert.equal(await eventStatusCommand(event, options), null);
   }
   const bad: ChannelEvent = { ...context, input: { kind: 'text', text: '/event-status' } };
-  assert.equal(await status(options, bad), '/event-status <brief ID>');
+  assert.equal(await status(options, bad), '/event_status <brief ID>');
   let reads = 0;
   const deleted = { ...options, store: { get: async () => ++reads === 1 ? brief : null } };
   assert.equal((await eventStatusCommand(context, deleted))?.text, 'Этот бриф недоступен.');
@@ -264,9 +265,9 @@ test('preserves whole commands when the summary reaches the Telegram message lim
   const summary = await status(viewFor({ contacts, bookings, language: 'ru' }));
   assert.ok(summary.length <= 4_096);
   assert.match(summary, /Часть записей не вошла в сводку/u);
-  assert.ok(summary.includes(`/event-booking ${bookings[0]!.id}`));
+  assert.ok(summary.includes(`${tap('event_booking', bookings[0]!.id)}`));
   for (const line of summary.split('\n').filter((line) => line.startsWith('/'))) {
-    assert.match(line, /^\/[a-z-]+ [a-f0-9-]{36}$/u);
+    assert.match(line, /^\/[a-z_]+_[0-9a-f]{8}$/u);
   }
 });
 
@@ -276,7 +277,7 @@ test('caps localized review buttons and never offers a button for an omitted con
   const current = { ...brief, quotes, leads: contacts.map((supplier) => ({ ...brief.leads[0]!, id: supplier.leadId, name: supplier.leadName })) };
   const options = viewFor({ current, contacts, language: 'ru' });
   const full = await eventStatusCommand(context, options);
-  assert.ok(full?.text.includes(`/event-book ${contacts[5]!.id} ${quotes[5]!.id}`));
+  assert.ok(full?.text.includes(`/event_book ${contacts[5]!.id} ${quotes[5]!.id}`));
   assert.equal(full?.buttons?.length, 5);
   for (const button of full?.buttons ?? []) {
     assert.match(button.text, /^Проверить условия брони · Кандидат /u);
@@ -291,7 +292,7 @@ test('caps localized review buttons and never offers a button for an omitted con
   assert.match(shortened.text, /Часть записей не вошла в сводку/u);
   const visible = contacts.flatMap((supplier, index) => {
     const offer = quotes[index]!;
-    return shortened.text.includes(`/event-book ${supplier.id} ${offer.id}`)
+    return shortened.text.includes(`/event_book ${supplier.id} ${offer.id}`)
       ? [bookingReviewButton(approvalKey, identity, current, supplier, offer)] : [];
   });
   assert.ok(visible.length > 0 && visible.length < 5, `Expected one to four review rows, got ${visible.length}`);

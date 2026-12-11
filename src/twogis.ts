@@ -195,9 +195,9 @@ export function mergeTwoGisPlaces(places: readonly TwoGisPlace[], known: readonl
 }
 
 const copy = {
-  en: { title: 'From 2GIS', note: 'Public business data from 2GIS, not verified by brAIn. Check availability and price yourself. brAIn does not contact them; to save one in a brief, add its link with /event-link.', powered: 'Powered by 2GIS API · https://2gis.ru' },
-  ru: { title: 'Из 2GIS', note: 'Публичные данные 2GIS, brAIn их не проверял. Наличие и цену уточни сам. brAIn им не пишет; чтобы сохранить в бриф, добавь ссылку через /event-link.', powered: 'Работает на API 2ГИС · https://2gis.ru' },
-  kk: { title: '2GIS-тен', note: '2GIS ашық деректері, brAIn тексермеген. Бос уақыты мен бағасын өзің нақтыла. brAIn оларға жазбайды; брифке сақтау үшін сілтемені /event-link арқылы қос.', powered: '2GIS API негізінде · https://2gis.ru' },
+  en: { title: 'From 2GIS', note: 'Public business data from 2GIS, not verified by brAIn. Check availability and price yourself. brAIn does not contact them; to save one in a brief, add its link with /event_link.', powered: 'Powered by 2GIS API · https://2gis.ru' },
+  ru: { title: 'Из 2GIS', note: 'Публичные данные 2GIS, brAIn их не проверял. Наличие и цену уточни сам. brAIn им не пишет; чтобы сохранить в бриф, добавь ссылку через /event_link.', powered: 'Работает на API 2ГИС · https://2gis.ru' },
+  kk: { title: '2GIS-тен', note: '2GIS ашық деректері, brAIn тексермеген. Бос уақыты мен бағасын өзің нақтыла. brAIn оларға жазбайды; брифке сақтау үшін сілтемені /event_link арқылы қос.', powered: '2GIS API негізінде · https://2gis.ru' },
 };
 
 /** Renders places as plain text (the reply is sent without parse_mode); every field was cleaned when parsed. */

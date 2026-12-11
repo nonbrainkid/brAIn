@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import { z } from 'zod';
 import type { AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
@@ -66,10 +67,10 @@ const strings = {
     inviteNeedHold: 'Reserve the selected time on your Calendar before preparing an invitation.',
     invitePreview: 'Google Calendar will notify this address about the meeting', inviteConfirm: 'Send Calendar invitation',
     inviteVerified: 'Google Calendar recorded the invitation for',
-    invitePending: 'The invitation is awaiting verification. Use /meet-invite again to check its status.',
-    inviteStale: 'The address, approval or Calendar hold is no longer current. Use /meet-invite to review it again.',
+    invitePending: 'The invitation is awaiting verification. Use /meet_invite again to check its status.',
+    inviteStale: 'The address, approval or Calendar hold is no longer current. Use /meet_invite to review it again.',
     inviteUnavailable: 'The Calendar hold could not be checked for an invitation. Review the event in Google Calendar.',
-    moveHelp: 'Use /meet-move <meeting ID> YYYY-MM-DD HH:MM. Pick a different, unambiguous time within the next 14 days.',
+    moveHelp: 'Use /meet_move <meeting ID> YYYY-MM-DD HH:MM. Pick a different, unambiguous time within the next 14 days.',
     needInvited: 'This action is available for a meeting with a verified Calendar invitation.',
     movePreview: 'Review meeting move', cancelPreview: 'Review meeting cancellation',
     before: 'Current time', after: 'New time', notify: 'Google Calendar will notify the guest.',
@@ -104,10 +105,10 @@ const strings = {
     inviteNeedHold: 'Сначала зарезервируй выбранное время в календаре.',
     invitePreview: 'Google Calendar отправит уведомление о встрече на этот адрес', inviteConfirm: 'Отправить приглашение',
     inviteVerified: 'Google Calendar сохранил приглашение для',
-    invitePending: 'Приглашение проверяется. Повтори /meet-invite, чтобы узнать статус.',
-    inviteStale: 'Адрес, подтверждение или запись в календаре изменились либо устарели. Проверь их через /meet-invite.',
+    invitePending: 'Приглашение проверяется. Повтори /meet_invite, чтобы узнать статус.',
+    inviteStale: 'Адрес, подтверждение или запись в календаре изменились либо устарели. Проверь их через /meet_invite.',
     inviteUnavailable: 'Не удалось проверить встречу для приглашения. Проверь запись в Google Calendar.',
-    moveHelp: 'Формат /meet-move <ID встречи> ГГГГ-ММ-ДД ЧЧ:ММ. Укажи другое однозначное время в ближайшие 14 дней.',
+    moveHelp: 'Формат /meet_move <ID встречи> ГГГГ-ММ-ДД ЧЧ:ММ. Укажи другое однозначное время в ближайшие 14 дней.',
     needInvited: 'Действие доступно для встреч с проверенным приглашением Google Calendar.',
     movePreview: 'Проверь перенос встречи', cancelPreview: 'Проверь отмену встречи',
     before: 'Текущее время', after: 'Новое время', notify: 'Google Calendar уведомит участника.',
@@ -142,10 +143,10 @@ const strings = {
     inviteNeedHold: 'Алдымен таңдалған уақытты күнтізбеңде белгіле.',
     invitePreview: 'Google Calendar кездесу туралы хабарламаны осы мекенжайға жібереді', inviteConfirm: 'Шақыру жіберу',
     inviteVerified: 'Google Calendar шақыруды мына мекенжайға тіркеді',
-    invitePending: 'Шақыру тексеріліп жатыр. Күйін білу үшін /meet-invite пәрменін қайтала.',
-    inviteStale: 'Мекенжай, растау немесе күнтізбедегі жазба өзгерген не ескірген. /meet-invite арқылы қайта тексер.',
+    invitePending: 'Шақыру тексеріліп жатыр. Күйін білу үшін /meet_invite пәрменін қайтала.',
+    inviteStale: 'Мекенжай, растау немесе күнтізбедегі жазба өзгерген не ескірген. /meet_invite арқылы қайта тексер.',
     inviteUnavailable: 'Шақыру үшін кездесуді тексеру мүмкін болмады. Жазбаны Google Calendar-да тексер.',
-    moveHelp: 'Пішімі /meet-move <кездесу ID> ЖЖЖЖ-АА-КК СС:ММ. Келесі 14 күн ішінен басқа анық уақытты таңда.',
+    moveHelp: 'Пішімі /meet_move <кездесу ID> ЖЖЖЖ-АА-КК СС:ММ. Келесі 14 күн ішінен басқа анық уақытты таңда.',
     needInvited: 'Бұл әрекет Google Calendar шақыруы расталған кездесулер үшін қолжетімді.',
     movePreview: 'Кездесудің ауысуын тексер', cancelPreview: 'Кездесудің болдырылмауын тексер',
     before: 'Қазіргі уақыт', after: 'Жаңа уақыт', notify: 'Google Calendar қатысушыға хабарлайды.',
@@ -241,7 +242,7 @@ function guestStatusReply(status: MeetingGuestStatus, language: Language): Agent
 
 function acceptedReply(proposal: { selectedSlot?: number | null; slots: Slot[]; timezone: string }, copy: Copy, capability: string): AgentReply {
   const slot = proposal.selectedSlot == null ? undefined : proposal.slots[proposal.selectedSlot];
-  return { text: slot ? `${copy.guestSaved} · ${formatSlot(slot, proposal.timezone)}\n\n${copy.shareAddress}\n/slot-email ${capability} name@example.com`
+  return { text: slot ? `${copy.guestSaved} · ${formatSlot(slot, proposal.timezone)}\n\n${copy.shareAddress}\n/slot_email ${capability} name@example.com`
     : copy.guestPass };
 }
 
@@ -303,7 +304,7 @@ export function meetingAvailability(args: string, kind: 'meet' | 'free', timezon
 
 function share(proposal: MeetingProposal, username?: string) {
   return username && /^[A-Za-z][A-Za-z0-9_]{4,31}$/u.test(username)
-    ? `https://t.me/${username}?start=slot_${proposal.token}` : `/slot-view ${proposal.token}`;
+    ? `https://t.me/${username}?start=slot_${proposal.token}` : `/slot_view ${proposal.token}`;
 }
 
 function selectedSlot(proposal: MeetingProposal): Slot | undefined {
@@ -328,16 +329,16 @@ function organizerReply(proposal: MeetingProposal, copy: Copy, username?: string
     const heading = titleLinkLine(`${lifecycle?.current ? copy.moved : copy.booked} · `, proposal.title, '', booking.url);
     return joinReplyLines([heading, formatSlot(selected, timezone),
       ...(invited ? [`${copy.inviteVerified} ${invitation.email}`] : []), ...(typeof heading === 'string' ? [booking.id] : []),
-      invited ? `/meet-move ${id} YYYY-MM-DD HH:MM\n/meet-cancel ${id}` : `/meet-invite ${id}`]);
+      invited ? `${tap('meet_move', id)}\n${tap('meet_cancel', id)}` : tap('meet_invite', id)]);
   }
-  if (state === 'booking') return { text: `${copy.pending}\n/meet-book ${id}` };
+  if (state === 'booking') return { text: `${copy.pending}\n${tap('meet_book', id)}` };
   if (state === 'answered') return selected
-    ? { text: `${proposal.title}\n${copy.picked} · ${formatSlot(selected, timezone)}\n/meet-book ${id}\n/meet-cancel ${id}`,
+    ? { text: `${proposal.title}\n${copy.picked} · ${formatSlot(selected, timezone)}\n${tap('meet_book', id)}\n${tap('meet_cancel', id)}`,
       buttons: [{ text: copy.book, data: `mb:${id}` }] }
-    : { text: `${proposal.title}\n${copy.passed}\n/meet-cancel ${id}` };
+    : { text: `${proposal.title}\n${copy.passed}\n${tap('meet_cancel', id)}` };
   const expiry = localMinute(localClock(timezone), proposal.expiresAt.getTime()).replace('T', ' ');
   return { text: `${copy.proposal} · ${proposal.title}\n${formatOptions(proposal)}\n\n${copy.share}\n${share(proposal, username)}\n`
-    + `${copy.expires} ${expiry} ${timezone}\n\n${copy.waiting}\n/meet-status ${id}\n/meet-cancel ${id}` };
+    + `${copy.expires} ${expiry} ${timezone}\n\n${copy.waiting}\n${tap('meet_status', id)}\n${tap('meet_cancel', id)}` };
 }
 
 function verifiedHold(found: GoogleEvent | null, proposal: { title: string }, slot: Slot): found is GoogleEvent {
@@ -408,7 +409,7 @@ async function reserve(proposal: MeetingProposal, identity: MeetingCoordinationI
   }
 
   const found = await readMeetingHold(google, proposal, slot, operation);
-  if (!found) return { text: `${copy.pending}\n/meet-book ${id}` };
+  if (!found) return { text: `${copy.pending}\n${tap('meet_book', id)}` };
   await options.checkLease();
   const booked = await options.store.finishBooking(identity, id, { id: found.id, url: found.url });
   return booked ? organizerReply(booked, copy) : { text: copy.missing };
@@ -417,7 +418,7 @@ async function reserve(proposal: MeetingProposal, identity: MeetingCoordinationI
 async function inviteMeeting(proposal: MeetingProposal, approvalVersion: number | undefined, identity: MeetingCoordinationIdentity,
   options: Options, copy: Copy, now: Date): Promise<AgentReply> {
   const { id, invitation, booking } = proposal;
-  const command = `/meet-invite ${id}`;
+  const command = `${tap('meet_invite', id)}`;
   const stale = { text: `${copy.inviteStale}\n${command}` };
   const pending = { text: `${copy.invitePending}\n${command}` };
   const slot = proposal.selectedSlot == null ? undefined : proposal.slots[proposal.selectedSlot];
@@ -508,7 +509,7 @@ async function changeMeeting(proposal: MeetingProposal, requested: GoogleInvited
     return { text: copy.needInvited };
   }
   const attempt = meetingChange?.attempt;
-  const progress = (message: string) => ({ text: `${message}\n/meet-status ${id}` });
+  const progress = (message: string) => ({ text: `${message}\n${tap('meet_status', id)}` });
   if (approvalVersion !== undefined && approvalVersion !== attempt?.approvalVersion) return progress(copy.changeStale);
   if (approvalVersion !== undefined && attempt?.stage === 'verified') return organizerReply(proposal, copy);
 
@@ -592,7 +593,7 @@ export async function meetingCoordinationCommand(event: ChannelEvent, options: O
       : !address.success || address.data.toLowerCase() === 'name@example.com')) return { text: copy.guestUnavailable };
     await options.checkLease();
     const result = await store.setInvitationAddress(identity, capability, withdrawal ? null : address.data ?? null, event.receivedAt);
-    if (result === 'saved') return { text: `${copy.addressSaved}\n/slot-withdraw ${capability}` };
+    if (result === 'saved') return { text: `${copy.addressSaved}\n/slot_withdraw ${capability}` };
     if (result === 'withdrawn') return { text: copy.addressWithdrawn };
     return { text: result === 'locked' ? copy.addressLocked : copy.guestUnavailable };
   }

@@ -18,7 +18,7 @@ const uuid = z.uuid();
 const token = uuid.refine((value) => value === value.toLowerCase());
 const replies = {
   forgotten: 'Заметка удалена из памяти brAIn.',
-  changed: 'Заметка изменилась после запроса. Открой её через /notes и повтори /note-forget.',
+  changed: 'Заметка изменилась после запроса. Открой её через /notes и повтори /note_forget.',
   unavailable: 'Подтверждение недоступно. Проверь список заметок через /notes.',
 };
 
@@ -40,7 +40,7 @@ export async function noteForgetCommand(event: ChannelEvent, options: Options): 
   const match = command.exec(text);
   if (!match) return null;
   const id = uuid.safeParse(text.slice(match[0].length).trim());
-  if (!id.success) return { text: 'Формат /note-forget <ID заметки>. Найди ID через /notes.' };
+  if (!id.success) return { text: 'Формат /note_forget <ID заметки>. Найди ID через /notes.' };
   await checkLease();
   const preview = await store.beginForget(subject, id.data.toLowerCase());
   await checkLease();

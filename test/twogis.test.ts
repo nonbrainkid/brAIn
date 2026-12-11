@@ -175,7 +175,7 @@ test('flow: flag off leaves the reply unchanged; verified come first, 2GIS after
   const many = Array.from({ length: 9 }, (_, index) => place(`7000000${index + 1}`, `Venue ${index + 1}`));
   const withTwoGis = (await eventSourcingCommand(search('/event-search av | Almaty'),
     options(async () => [place('70000099', 'RS-Pro Rental'), ...many])))!.text;
-  assert.ok(withTwoGis.startsWith(baseline.split('\n\n/event-brief')[0]!.slice(0, 40)));
+  assert.ok(withTwoGis.startsWith(baseline.split('\n\n/event_brief')[0]!.slice(0, 40)));
   assert.ok(withTwoGis.indexOf('ML Rental') < withTwoGis.indexOf('From 2GIS'));
   assert.equal(withTwoGis.match(/^• Venue \d/gmu)?.length, 5);
   assert.doesNotMatch(withTwoGis, /• RS-Pro Rental[^\n]*\n[^\n]*\n?https:\/\/2gis/u);

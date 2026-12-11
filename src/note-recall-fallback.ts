@@ -1,3 +1,4 @@
+import { tap } from './commands.js';
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
 import { boundNoteText, type SecondBrain, type SecondBrainNote } from './second-brain.js';
@@ -111,8 +112,8 @@ export async function noteRecallFallback(event: ChannelEvent, { store, subject, 
     const evidence = matchEvidence(note, anchors, language);
     if (!evidence) return [];
     const title = boundNoteText(note.title.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').trim(), 100) || message.untitled;
-    const original = evidence === 'original' ? `\n/note-original ${note.id}` : '';
-    return [`• ${title}\n/note-show ${note.id}${original}`];
+    const original = evidence === 'original' ? `\n${tap('note_original', note.id)}` : '';
+    return [`• ${title}\n${tap('note_show', note.id)}${original}`];
   });
   return { text: hits.length ? [message.results, ...hits].join('\n\n') : message.empty };
 }

@@ -1,3 +1,4 @@
+import { tap } from '../src/commands.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -242,7 +243,7 @@ test('a brief lists the owner’s notes with references and only offers the web 
     brief({ topic: 'встреча с Айдаром из Kaspi', person: 'Айдар', organization: 'Kaspi', day: '2026-12-09' }),
     { language: 'ru', timezone: 'Asia/Almaty', now });
   assert.match(reply.text, /Что есть в твоих заметках:/u);
-  assert.match(reply.text, new RegExp(`Kaspi: договорённости.*\\(/note-show ${noteId}\\)`, 'u'));
+  assert.match(reply.text, new RegExp(`Kaspi: договорённости.*\\(${tap('note_show', noteId)}\\)`, 'u'));
   assert.match(reply.text, /«Kaspi»/u);
   assert.equal(researcher.queries.length, 0, 'no web call before the button');
   assert.deepEqual(reply.buttons?.map(({ data }) => data.startsWith('rs:w:') || data === 'rs:n'), [true, true]);
@@ -314,7 +315,7 @@ test('an automatic brief is sent once per meeting, only inside the window, and o
   };
   assert.equal(await runAutoBriefs(auto), 1);
   assert.match(sent[0]!.text, /Скоро встреча «Встреча с Kaspi Lab»/u);
-  assert.match(sent[0]!.text, /\/note-show/u);
+  assert.match(sent[0]!.text, /\/note_show/u);
   assert.match(sent[0]!.text, /«Kaspi Lab»/u);
   assert.equal(sent[0]!.buttons?.length, 2);
   assert.equal(await runAutoBriefs(auto), 0, 'a second pass does not repeat the brief');

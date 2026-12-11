@@ -140,6 +140,17 @@ export class MeetingCoordinationStore {
     return this.#proposalForSource(this.pool, owner, source);
   }
 
+  /** Ids that start with a short id from a tapped command, among this requester's own records only. At most `limit`. */
+  async idsByPrefix(identity: MeetingCoordinationIdentity, prefix: string, limit = 7): Promise<string[]> {
+    if (!/^[0-9a-f]{8,12}$/u.test(prefix)) return [];
+    const { rows } = await this.pool.query<{ id: string }>(`
+      SELECT id FROM meeting_coordination
+      WHERE owner_subject_key = $1 AND replace(id::text, '-', '') LIKE $2
+      ORDER BY expires_at DESC, id LIMIT $3
+    `, [this.#subject(identity), `${prefix}%`, limit]);
+    return rows.map((row) => row.id);
+  }
+
   async get(identity: MeetingCoordinationIdentity, id: string): Promise<MeetingProposal | null> {
     if (!z.uuid().safeParse(id).success) return null;
     const { rows: [row] } = await this.pool.query<ProposalRow>(`

@@ -43,14 +43,14 @@ DEMO_TOTAL_LIMIT=400    # all guests together per window
 - The window is half-open: it includes `FROM` and excludes `UNTIL`. The end time is shown to guests in Almaty time, so set `UNTIL` to the moment you want them to read.
 - Counters are keyed by the window start. Changing `FROM` starts fresh counters.
 - Limits are enforced in Postgres in one transaction per request (`migrations/061_demo_guest_usage.sql`), so several workers cannot overshoot. A retried job is not counted twice. Rows hold only keyed hashes, never Telegram IDs, and are deleted after 30 days.
-- A request is a guest message that can reach the model: free text, voice, `/note`, `/note-rewrite`, `/note-work`. `/start`, privacy and data commands (`/delete-my-data`, `/export`, `/whoami`), `/help`, settings, buttons and forwarded messages are not counted. Members are never limited.
+- A request is a guest message that can reach the model: free text, voice, `/note`, `/note_rewrite`, `/note_work`. `/start`, privacy and data commands (`/delete_my_data`, `/export`, `/whoami`), `/help`, settings, buttons and forwarded messages are not counted. Members are never limited.
 
 ## What a guest can and cannot do
 
-Can: use the private agent (notes, tasks, reminders, plans), get their one-off reminders delivered (also after the window), connect Google, pay with Stars to become a member, and use `/delete-my-data`, `/export` and `/whoami` during and after the window.
+Can: use the private agent (notes, tasks, reminders, plans), get their one-off reminders delivered (also after the window), connect Google, pay with Stars to become a member, and use `/delete_my_data`, `/export` and `/whoami` during and after the window.
 
 Cannot: turn on a group digest (`/digest_on` is for members only, otherwise a digest in a big group would keep spending model quota after the demo), run event sourcing, supplier, negotiation, booking and RSVP features, connect Notion, or receive briefings and renewal offers (members only). Guests never appear in Stars reports, renewal offers or refunds.
 
-Reminders for guests need a destination. While the window is open each guest event stores the Telegram ID sealed with the same AES-GCM scheme as member destinations in `demo_guest_destinations` (never in `subscription_access`, never in the clear). The row is purged 30 days after the window ends, and `/delete-my-data` removes it at once; pending reminders of a purged or erased guest are skipped silently. If a guest becomes a member, the member destination is used.
+Reminders for guests need a destination. While the window is open each guest event stores the Telegram ID sealed with the same AES-GCM scheme as member destinations in `demo_guest_destinations` (never in `subscription_access`, never in the clear). The row is purged 30 days after the window ends, and `/delete_my_data` removes it at once; pending reminders of a purged or erased guest are skipped silently. If a guest becomes a member, the member destination is used.
 
-After the window a guest gets the closed-pilot reply again, with their code to send to the owner. Their data stays until they send `/delete-my-data`.
+After the window a guest gets the closed-pilot reply again, with their code to send to the owner. Their data stays until they send `/delete_my_data`.

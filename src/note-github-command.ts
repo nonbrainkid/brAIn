@@ -99,7 +99,7 @@ async function publish(selection: NoteExportSnapshot, ids: readonly string[], de
   } catch (error) {
     if (error instanceof PublicationChanged) {
       return { text: error.reason === 'grant'
-        ? 'Разрешение на публикацию в GitHub изменилось. Проверь ветку и состояние подключения через /note-github.'
+        ? 'Разрешение на публикацию в GitHub изменилось. Проверь ветку и состояние подключения через /note_github.'
         : 'Выбранные заметки или связи изменились. Проверь ветку в GitHub и заново выбери заметки через /notes.' };
     }
     if (error instanceof GitHubNoteFileLimitError) {
@@ -119,7 +119,7 @@ export async function noteGitHubCommand(event: ChannelEvent, options: Options): 
   const args = text.slice(parsed[0].length).match(/\S+/gu) ?? [];
 
   if (command === 'note-github-disconnect') {
-    if (args.length) return { text: '/note-github-disconnect' };
+    if (args.length) return { text: '/note_github_disconnect' };
     await options.grants.disable();
     return { text: 'Публикация в GitHub отключена. Ранее сохранённые файлы доступны в репозитории и его истории.' };
   }
@@ -128,14 +128,14 @@ export async function noteGitHubCommand(event: ChannelEvent, options: Options): 
   const { destination } = options;
   if (!destination) return { text: destinationMissing };
   const target = `${destination.owner}/${destination.repo}`;
-  const connect = `/note-github-connect ${target}`;
-  const usage = `/note-github ${target} <ID> [<ID> …]\nВыбери до ${maxExportNotes} заметок через /notes.`;
+  const connect = `/note_github_connect ${target}`;
+  const usage = `/note_github ${target} <ID> [<ID> …]\nВыбери до ${maxExportNotes} заметок через /notes.`;
 
   if (command === 'note-github' && !args.length) {
     const generation = await options.grants.current();
     await options.checkAccess();
     return { text: `Приватный репозиторий · ${target}\nВетка · ${destination.branch}\n` + (generation
-      ? `Публикация разрешена в brAIn.\n${usage}\n/note-github-disconnect`
+      ? `Публикация разрешена в brAIn.\n${usage}\n/note_github_disconnect`
       : `Чтобы разрешить публикацию в этот репозиторий, отправь ${connect}.`) };
   }
 
@@ -148,7 +148,7 @@ export async function noteGitHubCommand(event: ChannelEvent, options: Options): 
       await options.createClient(options.checkAccess).read([]);
       await options.checkAccess();
       await options.grants.enable();
-      return { text: `Разрешена публикация заметок в ${target} · ${destination.branch}.\n${usage}\n/note-github-disconnect` };
+      return { text: `Разрешена публикация заметок в ${target} · ${destination.branch}.\n${usage}\n/note_github_disconnect` };
     } catch (error) {
       return providerIssue(error);
     }

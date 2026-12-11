@@ -130,7 +130,7 @@ export function parseNoteCommand(text: string): NoteCommand | null {
     if (!value) return { kind: 'style' };
     const mode = noteStyle.safeParse(value);
     return mode.success ? { kind: 'style', mode: mode.data }
-      : { kind: 'invalid', usage: '/note-style verbatim | clean | polished' };
+      : { kind: 'invalid', usage: '/note_style verbatim | clean | polished' };
   }
   if (command === 'notes') {
     const query = argument.trim();
@@ -139,14 +139,14 @@ export function parseNoteCommand(text: string): NoteCommand | null {
   if (command === 'note-show' || command === 'note-original') {
     const id = noteId.safeParse(argument.trim());
     return id.success ? { kind: 'show', id: id.data, original: command === 'note-original' }
-      : { kind: 'invalid', usage: '/' + command + ' <note ID>' };
+      : { kind: 'invalid', usage: '/' + command.replaceAll('-', '_') + ' <note ID>' };
   }
   if (command === 'note-correct') {
     const correction = /^\s*(\S+)(?:\r\n|\s)([\s\S]+)$/u.exec(argument);
     const id = noteId.safeParse(correction?.[1]);
     const body = noteText.safeParse(correction?.[2]);
     return id.success && body.success ? { kind: 'correct', id: id.data, text: body.data }
-      : { kind: 'invalid', usage: '/note-correct <ID заметки> <обновлённый текст>' };
+      : { kind: 'invalid', usage: '/note_correct <ID заметки> <обновлённый текст>' };
   }
   const modeMatch = /^\s*(?:--)?(verbatim|clean|polished)(?:\r\n|\s|$)/iu.exec(argument);
   const body = modeMatch ? argument.slice(modeMatch[0].length) : argument.replace(/^--(?:\r\n|\s)/u, '');
@@ -346,6 +346,17 @@ export class SecondBrain {
       if (!existing) throw new Error('Existing note could not be resolved');
       return this.#note(subjectKey, existing);
     });
+  }
+
+  /** Ids that start with a short id from a tapped command, among this requester's own records only. At most `limit`. */
+  async idsByPrefix(subjectKey: string, prefix: string, limit = 7): Promise<string[]> {
+    if (!/^[0-9a-f]{8,12}$/u.test(prefix)) return [];
+    const { rows } = await this.pool.query<{ id: string }>(`
+      SELECT id FROM second_brain_notes
+      WHERE subject_key = $1 AND status = 'open' AND replace(id::text, '-', '') LIKE $2
+      ORDER BY received_at DESC, id LIMIT $3
+    `, [subjectKey, `${prefix}%`, limit]);
+    return rows.map((row) => row.id);
   }
 
   async get(subjectKey: string, id: string): Promise<SecondBrainNote | null> {
@@ -789,7 +800,7 @@ export class SecondBrain {
     let discard = false;
     try {
       await client.query('BEGIN');
-      // Share the same owner lock as /delete-my-data so queued historical notes cannot reappear.
+      // Share the same owner lock as /delete_my_data so queued historical notes cannot reappear.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [subjectKey]);
       if (receivedAt) {
         const erased = await client.query(`

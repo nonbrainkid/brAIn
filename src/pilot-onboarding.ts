@@ -21,7 +21,7 @@ const copy = {
     consent: [
       'Join the brAIn pilot with this Telegram account.',
       'If you join, brAIn records the dates when it completes a note, task or calendar action and Telegram accepts the reply. The pilot report shows group-level counts and dates.',
-      'Use /delete-my-data to remove your stored data.',
+      'Use /delete_my_data to remove your stored data.',
     ],
     button: 'Join pilot',
     joined: 'Welcome to the brAIn pilot.',
@@ -37,7 +37,7 @@ const copy = {
     consent: [
       'Присоединяйтесь к пилоту brAIn с этого аккаунта Telegram.',
       'Если вы присоединитесь, brAIn будет отмечать дни, когда он сохранил заметку или выполнил действие с задачей либо календарём и Telegram принял ответ. В отчёте будут сводные числа и даты по группам.',
-      'Чтобы удалить сохранённые данные, отправьте /delete-my-data.',
+      'Чтобы удалить сохранённые данные, отправьте /delete_my_data.',
     ],
     button: 'Присоединиться',
     joined: 'Добро пожаловать в пилот brAIn.',
@@ -53,7 +53,7 @@ const copy = {
     consent: [
       'Осы Telegram аккаунтымен brAIn пилотына қосылыңыз.',
       'Қосылсаңыз, brAIn жазба сақтап немесе тапсырма не күнтізбемен жұмыс істеп, Telegram жауапты қабылдаған күндерді белгілейді. Есепте әр топ бойынша жиынтық сандар мен күндер көрсетіледі.',
-      'Сақталған деректеріңізді өшіру үшін /delete-my-data пәрменін жіберіңіз.',
+      'Сақталған деректеріңізді өшіру үшін /delete_my_data пәрменін жіберіңіз.',
     ],
     button: 'Пилотқа қосылу',
     joined: 'brAIn пилотына қош келдіңіз.',
