@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { GeminiPlanner } from '../src/gemini.js';
-import { anonymousText, digestOffText, GroupDigestService, greetingText, notMemberText } from '../src/group-digest.js';
+import { anonymousText, cooldownText, dailyLimitText, digestNotice, digestOffText, GroupDigestService, greetingText, notMemberText, privacyText } from '../src/group-digest.js';
 import { dispatchDailyDigests } from '../src/group-digest-daily.js';
 import { deleteGroupDigests, GroupDigestStore } from '../src/group-digest-store.js';
 import { extractLinks, formatGroupSummary, summaryFailedText, summaryInstructions, summaryInput, type GroupSummarizer }
@@ -49,8 +49,8 @@ async function withSchema(nativeUrl: string, run: (pool: pg.Pool) => Promise<voi
   try {
     await db.query(`CREATE SCHEMA ${schema}`);
     const sql = await readFile(new URL('../../migrations/060_telegram_group_digests.sql', import.meta.url), 'utf8');
-    await pool.query(sql);
-    await pool.query(sql); // migrations are re-applied on every run
+    const daily = await readFile(new URL('../../migrations/062_group_digest_daily_notice.sql', import.meta.url), 'utf8');
+    for (const text of [sql, daily, sql, daily]) await pool.query(text); // migrations are re-applied on every run
     await run(pool);
   } finally {
     await pool.end();
@@ -253,7 +253,7 @@ if (nativeUrl) {
       await say(aliya, '/digest_on');
       await say({ ...timur, is_bot: true } as Person, 'я бот');
       await service.handleUpdate(groupUpdate(undefined, 'сообщение без отправителя'));
-      await service.handleUpdate(groupUpdate(timur, 'канал', { sender_chat: { id: -1009 } }));
+      await service.handleUpdate(groupUpdate(timur, 'канал', { sender_chat: { id: -1009, type: 'channel', title: 'Канал' }, via_bot: { id: 5 } }));
       await service.handleUpdate({ update_id: 3, message: { message_id: 3, chat, from: timur, date: epoch(base), new_chat_members: [aliya] } });
       await service.handleUpdate({ update_id: 4, edited_message: groupUpdate(timur, 'правка').message });
       await say(timur, '/unknown_command текст');
@@ -376,10 +376,12 @@ if (nativeUrl) {
       assert.equal(sent.length, 1, 'anti-spam window');
       await service.handleUpdate(groupUpdate(anonymousAdmin, 'секретный текст', { sender_chat: { id: chat.id, type: 'supergroup' } }));
       await service.handleUpdate(groupUpdate(undefined, 'ещё секрет'));
-      await service.handleUpdate(groupUpdate(anonymousAdmin, '/summary', { sender_chat: { id: chat.id, type: 'supergroup' } }));
-      await service.idle();
+      for (const command of ['/digest_off', '/digest_optout', '/digest_optin']) {
+        await service.handleUpdate(groupUpdate(anonymousAdmin, command, { sender_chat: { id: chat.id, type: 'supergroup' } }));
+      }
       assert.equal(sent.length, 1);
-      assert.equal(await stored(pool), 0);
+      assert.equal((await pool.query('SELECT active FROM telegram_group_digests')).rows[0].active, true);
+      assert.equal(await stored(pool), 1, 'the anonymous admin text is stored as the admin; a sender-less message is not');
     });
   });
 
@@ -422,7 +424,7 @@ if (nativeUrl) {
     });
   });
 
-  test('summary replies to the trigger, limits to one per five minutes and 30 per day, and stays quiet when repeated', async () => {
+  test('summary replies to the trigger, limits to one per two minutes and 30 per day, and stays quiet when repeated', async () => {
     await withSchema(nativeUrl, async (pool) => {
       const seen = { instructions: [] as string[], content: [] as string[] };
       const { say, sent, setNow, service } = harness(pool, { llm: summarizer('Главное:\n• Алия и Тимур договорились о созвоне', seen) });
@@ -447,10 +449,10 @@ if (nativeUrl) {
       const before = sent.length;
       setNow(at(13));
       await say(timur, '/summary');
-      assert.match(sent.at(-1)!.text, /подождите несколько минут/u);
+      assert.equal(sent.at(-1)!.text, 'Следующую сводку можно запросить через 1 мин.');
       await say(timur, '/summary');
       await say(aliya, `/summary@${botName}`);
-      assert.equal(sent.length, before + 1, 'only one limit notice per window');
+      assert.equal(sent.length, before + 1, 'only one cooldown notice per 30 seconds');
       assert.equal(seen.content.length, 1);
 
       // A reply to the bot's own message also asks for a summary; a reply to a person does not.
@@ -461,15 +463,142 @@ if (nativeUrl) {
       await say(timur, 'согласен', { reply_to_message: { message_id: 2, from: aliya } });
       assert.equal(seen.content.length, 2);
 
-      for (let index = 0; index < 27; index += 1) {
-        setNow(at(60 + 6 * index));
+      for (let index = 0; index < 28; index += 1) {
+        setNow(at(60 + 3 * index));
         await say(timur, '/summary');
       }
-      assert.equal(seen.content.length, 29);
-      setNow(at(60 + 6 * 27));
+      assert.equal(seen.content.length, 30, 'the empty attempt did not count towards the daily limit');
+      const afterLimit = sent.length;
+      setNow(at(60 + 3 * 28));
       await say(timur, '/summary');
-      assert.equal(seen.content.length, 29);
+      assert.equal(seen.content.length, 30);
+      assert.equal(sent.at(-1)!.text, dailyLimitText);
       assert.match(sent.at(-1)!.text, /лимит сводок/u);
+      setNow(at(60 + 3 * 29));
+      await say(timur, '/summary');
+      assert.equal(sent.length, afterLimit + 1, 'the daily notice is posted once per day');
+      setNow(new Date(base.getTime() + 24 * 3_600_000));
+      await say(timur, '/summary');
+      assert.equal(seen.content.length, 31, 'the next day starts fresh');
+    });
+  });
+
+  test('a summary with nothing to summarize does not use up the cooldown or the daily limit', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const seen = { instructions: [] as string[], content: [] as string[] };
+      const { say, sent } = harness(pool, { llm: summarizer('Главное:\n• Итог', seen) });
+      await say(aliya, '/digest_on');
+      for (let index = 0; index < 3; index += 1) await say(timur, '/summary');
+      assert.equal(sent.length, 4);
+      assert.ok(sent.slice(1).every((item) => item.text.startsWith('За последние 24 часа я не сохранил')));
+      const row = (await pool.query('SELECT summary_last_at, summary_day_count FROM telegram_group_digests')).rows[0];
+      assert.equal(row.summary_last_at, null);
+      assert.equal(row.summary_day_count, 0);
+      await say(timur, 'Новое сообщение');
+      await say(timur, '/summary');
+      assert.equal(sent.at(-1)!.text, 'Главное:\n• Итог');
+      assert.equal(seen.content.length, 1);
+    });
+  });
+
+  test('the cooldown is two minutes, the notice shows the remaining minutes rounded up and repeats at most every 30 seconds', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const seen = { instructions: [] as string[], content: [] as string[] };
+      const { say, sent, setNow } = harness(pool, { llm: summarizer('Главное:\n• Итог', seen) });
+      const after = (seconds: number) => new Date(base.getTime() + seconds * 1000);
+      await say(aliya, '/digest_on');
+      await say(timur, 'Что-то обсудили');
+      await say(timur, '/summary');
+      assert.equal(seen.content.length, 1);
+      const count = sent.length;
+      setNow(after(30));
+      await say(timur, '/summary');
+      assert.equal(sent.at(-1)!.text, cooldownText(90_000));
+      assert.equal(sent.at(-1)!.text, 'Следующую сводку можно запросить через 2 мин.');
+      setNow(after(45));
+      await say(timur, '/summary');
+      setNow(after(59));
+      await say(timur, '/summary');
+      assert.equal(sent.length, count + 1, 'throttled inside 30 seconds');
+      setNow(after(61));
+      await say(timur, '/summary');
+      assert.equal(sent.length, count + 2);
+      assert.equal(sent.at(-1)!.text, 'Следующую сводку можно запросить через 1 мин.');
+      assert.equal(cooldownText(1), 'Следующую сводку можно запросить через 1 мин.');
+      assert.equal(cooldownText(60_001), 'Следующую сводку можно запросить через 2 мин.');
+      setNow(after(119));
+      await say(timur, '/summary');
+      assert.equal(seen.content.length, 1, 'still cooling down at 1:59');
+      setNow(after(121));
+      await say(timur, '/summary');
+      assert.equal(seen.content.length, 2, 'allowed again after two minutes');
+    });
+  });
+
+  test('channel posts forwarded into the group and anonymous admin posts are captured with their own author names', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const seen = { instructions: [] as string[], content: [] as string[] };
+      const { say, sent, service, store, setNow } = harness(pool, { llm: summarizer('Главное:\n• Итог', seen) });
+      await say(aliya, '/digest_on');
+      const telegram: Person = { id: 777000, is_bot: false, first_name: 'Telegram' };
+      const channel = { id: -1002222200001, type: 'channel', title: 'Новости клуба' };
+      const anonymousAdmin: Person = { id: 1087968824, is_bot: true, first_name: 'Group' };
+      const asGroup = { id: chat.id, type: 'supergroup', title: chat.title };
+      await service.handleUpdate(groupUpdate(telegram, 'Пост канала: встреча в четверг', { sender_chat: channel, is_automatic_forward: true }));
+      await service.handleUpdate(groupUpdate(telegram, 'Пост без названия', { sender_chat: { id: -1002222200002, type: 'channel' }, is_automatic_forward: true }));
+      await service.handleUpdate(groupUpdate(anonymousAdmin, 'Админ напоминает про взнос', { sender_chat: asGroup }));
+      await service.handleUpdate(groupUpdate(timur, 'Пишу от имени другого канала', { sender_chat: { id: -1002222200003, type: 'channel', title: 'Друзья клуба', extra: 1 } }));
+      await service.handleUpdate(groupUpdate(timur, 'Подпись к фото канала', { text: undefined, caption: 'Подпись канала', sender_chat: channel, is_automatic_forward: true }));
+      assert.equal(await stored(pool), 5);
+      const names = (await store.recent(String(chat.id), base)).messages.map((item) => item.senderName).sort();
+      assert.deepEqual(names, ['Админ группы', 'Канал', 'Канал «Друзья клуба»', 'Канал «Новости клуба»', 'Канал «Новости клуба»']);
+
+      // Real bots, bot-made messages and commands inside channel posts stay out.
+      await service.handleUpdate(groupUpdate({ id: 4242, is_bot: true, first_name: 'Бот' }, 'сообщение настоящего бота'));
+      await service.handleUpdate(groupUpdate(timur, 'через бота', { via_bot: { id: 4242 } }));
+      await service.handleUpdate(groupUpdate(telegram, '/summary', { sender_chat: channel, is_automatic_forward: true }));
+      await service.handleUpdate(groupUpdate(telegram, 'без канала', { is_automatic_forward: true }));
+      await service.idle();
+      assert.equal(await stored(pool), 5);
+      assert.equal(seen.content.length, 0);
+
+      // A mention or a reply to the bot inside a channel or anonymous post is just text.
+      const ping = `@${botName} сделай сводку`;
+      await service.handleUpdate(groupUpdate(telegram, ping, { ...mention(ping), sender_chat: channel, is_automatic_forward: true }));
+      await service.handleUpdate(groupUpdate(anonymousAdmin, ping, { ...mention(ping), sender_chat: asGroup,
+        reply_to_message: { message_id: 1, from: { id: 777, is_bot: true } } }));
+      await service.idle();
+      assert.equal(seen.content.length, 0, 'only explicit commands start a summary');
+      assert.equal(await stored(pool), 7);
+
+      // The summary input carries the channel as its author.
+      setNow(new Date(base.getTime() + 60_000));
+      await say(timur, '/summary');
+      assert.equal(seen.content.length, 1);
+      assert.ok(seen.content[0]!.includes('Канал «Новости клуба»: Пост канала: встреча в четверг'));
+      assert.ok(seen.content[0]!.includes('Админ группы: Админ напоминает про взнос'));
+      assert.equal(sent.at(-1)!.text, 'Главное:\n• Итог');
+      assert.ok(privacyText.includes('посты связанного канала') && digestNotice.includes('посты канала'));
+    });
+  });
+
+  test('an anonymous admin can ask for a summary and read the privacy text, but not use commands that need a person', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const seen = { instructions: [] as string[], content: [] as string[] };
+      const { say, sent, service } = harness(pool, { llm: summarizer('Главное:\n• Итог', seen) });
+      await say(aliya, '/digest_on');
+      await say(timur, 'Договорились на пятницу');
+      const anonymousAdmin: Person = { id: 1087968824, is_bot: true, first_name: 'Group' };
+      const asGroup = { id: chat.id, type: 'supergroup' };
+      sent.length = 0;
+      await service.handleUpdate(groupUpdate(anonymousAdmin, '/privacy', { sender_chat: asGroup }));
+      assert.equal(sent.at(-1)!.text, privacyText);
+      await service.handleUpdate(groupUpdate(anonymousAdmin, `/summary@${botName}`, { sender_chat: asGroup }));
+      await service.idle();
+      assert.equal(sent.at(-1)!.text, 'Главное:\n• Итог');
+      assert.ok(seen.content[0]!.includes('Договорились на пятницу'));
+      await service.handleUpdate(groupUpdate(anonymousAdmin, '/digest_on', { sender_chat: asGroup }));
+      assert.equal(sent.at(-1)!.text, anonymousText);
     });
   });
 

@@ -4,7 +4,8 @@ import type { Pool, PoolClient } from 'pg';
 
 export const retentionMs = 7 * 24 * 60 * 60_000;
 export const summaryWindowMs = 24 * 60 * 60_000;
-export const minSummaryGapMs = 5 * 60_000;
+export const minSummaryGapMs = 2 * 60_000;
+export const cooldownNoticeGapMs = 30_000;
 export const maxSummariesPerDay = 30;
 export const maxStoredPerDay = 3000;
 export const maxSummaryMessages = 1500;
@@ -15,7 +16,8 @@ export interface StoredGroupMessage { senderName: string; text: string; sentAt: 
 export interface RecentMessages { messages: StoredGroupMessage[]; total: number; truncated: boolean }
 export type SummaryClaim =
   | { kind: 'ok'; previous: { lastAt: Date | null; day: string | null; count: number } }
-  | { kind: 'too-soon' | 'daily-limit' | 'inactive' };
+  | { kind: 'too-soon'; retryAfterMs: number }
+  | { kind: 'daily-limit' | 'inactive' };
 export interface ActiveGroup { chatKey: string; chatId: string; ownerId: string; title: string }
 
 export class GroupDigestStore {
@@ -160,7 +162,7 @@ export class GroupDigestStore {
       const count = row.summary_day === day ? row.summary_day_count : 0;
       if (row.summary_last_at && now.getTime() - row.summary_last_at.getTime() < limits.gapMs) {
         await client.query('COMMIT');
-        return { kind: 'too-soon' };
+        return { kind: 'too-soon', retryAfterMs: limits.gapMs - (now.getTime() - row.summary_last_at.getTime()) };
       }
       if (count >= limits.perDay) {
         await client.query('COMMIT');
@@ -186,12 +188,24 @@ export class GroupDigestStore {
     `, [chatKey, previous.lastAt, previous.day, previous.count]);
   }
 
-  /** True at most once per gap, so a group that keeps asking too early is not answered every time. */
-  async claimLimitNotice(chatKey: string, now: Date, gapMs = minSummaryGapMs): Promise<boolean> {
+  /**
+   * True when the "too early" notice may be posted: at most once per gap, so a group that keeps asking is not answered
+   * every time but also does not look dead. The update is atomic, so concurrent processes cannot both win.
+   */
+  async claimCooldownNotice(chatKey: string, now: Date, gapMs = cooldownNoticeGapMs): Promise<boolean> {
     const { rowCount } = await this.pool.query(`
       UPDATE telegram_group_digests SET limit_notice_at = $2
       WHERE chat_key = $1 AND active AND (limit_notice_at IS NULL OR limit_notice_at <= $2::timestamptz - make_interval(secs => $3))
     `, [chatKey, now, gapMs / 1000]);
+    return rowCount === 1;
+  }
+
+  /** True once per UTC day: the daily-limit notice is not repeated until tomorrow. */
+  async claimDailyLimitNotice(chatKey: string, now: Date): Promise<boolean> {
+    const { rowCount } = await this.pool.query(`
+      UPDATE telegram_group_digests SET daily_notice_on = $2::date
+      WHERE chat_key = $1 AND active AND daily_notice_on IS DISTINCT FROM $2::date
+    `, [chatKey, now.toISOString().slice(0, 10)]);
     return rowCount === 1;
   }
 

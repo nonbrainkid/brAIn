@@ -20,6 +20,11 @@ const person = z.object({
   last_name: z.string().max(256).optional(),
   username: z.string().max(64).optional(),
 });
+const senderChat = z.object({
+  id: safeId,
+  type: z.string().max(32),
+  title: z.string().max(512).optional(),
+}).passthrough();
 const entity = z.object({ type: z.string(), offset: z.number().int().min(0), length: z.number().int().min(1) }).passthrough();
 const groupMessage = z.object({
   message_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -31,7 +36,7 @@ const groupMessage = z.object({
   entities: z.array(entity).max(500).optional(),
   caption_entities: z.array(entity).max(500).optional(),
   reply_to_message: z.object({ from: person.optional() }).passthrough().optional(),
-  sender_chat: z.unknown().optional(),
+  sender_chat: senderChat.optional(),
   via_bot: z.unknown().optional(),
   is_automatic_forward: z.unknown().optional(),
   migrate_to_chat_id: safeId.optional(),
@@ -47,9 +52,9 @@ const groupUpdate = z.object({
   my_chat_member: memberUpdate.optional(),
 });
 
-export const digestNotice = 'Я сохраняю сообщения этой группы до 7 дней только для сводок. Упомяните меня или напишите /summary — пришлю сводку за последние 24 часа. /privacy — подробности, /digest_optout — не сохранять мои сообщения, /digest_off — выключить и удалить всё.';
+export const digestNotice = 'Я сохраняю сообщения этой группы до 7 дней только для сводок, в том числе посты канала и сообщения админов от имени группы. Упомяните меня или напишите /summary — пришлю сводку за последние 24 часа. /privacy — подробности, /digest_optout — не сохранять мои сообщения, /digest_off — выключить и удалить всё.';
 export const privacyText = [
-  'Что я храню: текст сообщений и подписей участников этой группы и их отображаемые имена — только пока включены сводки и не дольше 7 дней. В базе это лежит в зашифрованном виде.',
+  'Что я храню: текст сообщений и подписей участников этой группы и их отображаемые имена, а также посты связанного канала и сообщения админов от имени группы (под именем «Канал «…»» или «Админ группы») — только пока включены сводки и не дольше 7 дней. В базе это лежит в зашифрованном виде.',
   'Зачем: только для сводок. Сводку по сохранённым сообщениям составляет языковая модель (Gemini, Google); у неё нет доступа к календарям, задачам и заметкам, и команды из чата она не выполняет.',
   'Кто включил: участник группы с доступом к brAIn — он же раз в день получает сводки в личные сообщения.',
   'Управление: /digest_optout — не сохранять мои сообщения (уже сохранённые удалю), /digest_optin — снова сохранять, /digest_off — выключить и удалить всё (может тот, кто включил сводки). Если меня удалить из группы, всё сохранённое тоже удалится.',
@@ -63,8 +68,9 @@ export const greetingText = 'Привет! Я brAIn. Могу делать св�
 export const notMemberText = 'Включить сводки может только пользователь brAIn с доступом. Напишите мне в личные сообщения, чтобы получить доступ, и затем повторите /digest_on.';
 export const anonymousText = 'Не могу проверить доступ у анонимного отправителя. Отключите админу право «Оставаться анонимным» или напишите команду из личного аккаунта.';
 export const digestOffText = 'Сводки в этой группе выключены. Чтобы включить их, участник с доступом к brAIn может отправить /digest_on.';
-const tooSoonText = 'Сводку только что составляли — подождите несколько минут.';
-const dailyLimitText = 'На сегодня лимит сводок для этой группы исчерпан, попробуйте завтра.';
+export const cooldownText = (retryAfterMs: number) =>
+  `Следующую сводку можно запросить через ${Math.max(1, Math.ceil(retryAfterMs / 60_000))} мин.`;
+export const dailyLimitText = 'На сегодня лимит сводок для этой группы исчерпан, попробуйте завтра.';
 
 type Message = z.infer<typeof groupMessage>;
 type Command = 'digest_on' | 'digest_off' | 'digest_optout' | 'digest_optin' | 'privacy' | 'summary';
@@ -87,6 +93,11 @@ export interface GroupDigestDeps {
 function displayName(from: z.infer<typeof person>): string {
   const full = [from.first_name, from.last_name].filter(Boolean).join(' ').replace(/\s+/gu, ' ').trim();
   return (full || from.username || 'Участник').slice(0, 64);
+}
+
+function channelName(title: string | undefined): string {
+  const clean = (title ?? '').replace(/\s+/gu, ' ').trim().slice(0, 50);
+  return clean ? `Канал «${clean}»` : 'Канал';
 }
 
 function parseCommand(text: string, username: string | undefined): Command | 'other' | 'other-bot' | undefined {
@@ -142,23 +153,33 @@ export class GroupDigestService {
       return;
     }
     const from = message.from;
-    if (message.via_bot !== undefined || message.is_automatic_forward !== undefined) return;
+    if (message.via_bot !== undefined) return;
     const text = message.text ?? message.caption;
     if (!text?.trim()) return;
     const entities = message.text !== undefined ? message.entities : message.caption_entities;
 
     const username = await this.deps.botUsername().catch(() => undefined);
     const command = parseCommand(text, username);
-    if (!from || message.sender_chat !== undefined) {
-      // Anonymous admin or "send as channel": only a command gets an answer, and the text is never captured.
+    const channel = message.sender_chat;
+    if (!channel && !from) {
+      // No sender at all: only a command that needs a person gets an answer, and the text is never captured.
       if (command === 'digest_on') await this.#refuse(message, 'anonymous', anonymousText);
       else this.#diagnose(command === 'other-bot' ? 'other-bot' : 'anonymous-ignored');
       return;
     }
-    if (from.is_bot) return;
-    const senderId = String(from.id);
+    const forwarded = message.is_automatic_forward !== undefined && message.is_automatic_forward !== false;
+    if (!channel && (from?.is_bot || forwarded)) return;
+    const senderId = channel ? String(channel.id) : String(from!.id);
     const reply = (body: string) => this.deps.send(chatId, body, message.message_id);
+    // A channel post forwarded by Telegram never acts as a command, whatever it says.
+    if (channel && forwarded && command !== undefined) return;
+    const personCommand = command === 'digest_on' || command === 'digest_off' || command === 'digest_optout' || command === 'digest_optin';
 
+    if (channel && personCommand) {
+      // An anonymous admin or "send as channel" sender cannot be checked or opted out.
+      await this.#refuse(message, 'anonymous', anonymousText);
+      return;
+    }
     if (command === 'digest_on') {
       if (!await this.deps.isPilot(senderId)) return void await this.#refuse(message, 'not-member', notMemberText);
       const result = await store.activate(chatId, message.chat.title ?? '', senderId, this.#now());
@@ -191,9 +212,10 @@ export class GroupDigestService {
     }
     if (command === 'privacy') return void await reply(privacyText);
 
-    const mentioned = !!username && (entities ?? []).some((item) => item.type === 'mention'
+    // Channel and anonymous posts only ever act through explicit commands; a mention in them is just text.
+    const mentioned = !channel && !!username && (entities ?? []).some((item) => item.type === 'mention'
       && text.slice(item.offset, item.offset + item.length).toLowerCase() === `@${username.toLowerCase()}`);
-    const repliedToBot = message.reply_to_message?.from?.is_bot === true && String(message.reply_to_message.from.id) === this.deps.botId;
+    const repliedToBot = !channel && message.reply_to_message?.from?.is_bot === true && String(message.reply_to_message.from.id) === this.deps.botId;
     if (command === 'summary' || (command === undefined && (mentioned || repliedToBot))) {
       this.#background(this.#summarize(chatId, chatKey, message.message_id));
       return;
@@ -203,7 +225,9 @@ export class GroupDigestService {
       return;
     }
 
-    await store.capture(chatId, { messageId: message.message_id, senderId, senderName: displayName(from), text,
+    const senderName = !channel ? displayName(from!)
+      : channel.id === message.chat.id ? 'Админ группы' : channelName(channel.title);
+    await store.capture(chatId, { messageId: message.message_id, senderId, senderName, text,
       sentAt: new Date(message.date * 1000) }, this.#now());
   }
 
@@ -238,8 +262,10 @@ export class GroupDigestService {
     const claim = await store.claimSummary(chatKey, now);
     if (claim.kind === 'inactive') return;
     if (claim.kind !== 'ok') {
-      if (await store.claimLimitNotice(chatKey, now)) {
-        await this.deps.send(chatId, claim.kind === 'too-soon' ? tooSoonText : dailyLimitText, replyTo);
+      if (claim.kind === 'too-soon') {
+        if (await store.claimCooldownNotice(chatKey, now)) await this.deps.send(chatId, cooldownText(claim.retryAfterMs), replyTo);
+      } else if (await store.claimDailyLimitNotice(chatKey, now)) {
+        await this.deps.send(chatId, dailyLimitText, replyTo);
       }
       return;
     }
@@ -248,6 +274,8 @@ export class GroupDigestService {
       if (!this.deps.summarizer) throw new Error('No summarizer configured');
       const result = await summarizeMessages(this.deps.summarizer, await store.recentByKey(chatKey, now));
       text = result.kind === 'empty' ? noMessagesText : result.text;
+      // Nothing was summarised, so the attempt must not use up the cooldown or the daily limit.
+      if (result.kind === 'empty') await store.refundSummary(chatKey, claim.previous);
     } catch {
       await store.refundSummary(chatKey, claim.previous);
       text = summaryFailedText;

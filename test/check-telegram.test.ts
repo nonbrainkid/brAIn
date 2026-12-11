@@ -168,7 +168,7 @@ test('the startup guard checks note links and other required columns with a read
       'voice_settings.subject_key', 'voice_settings.sealed_name',
       'telegram_group_digests.chat_key', 'telegram_group_digests.owner_subject_key', 'telegram_group_digests.sealed_chat_id',
       'telegram_group_digests.sealed_owner_id', 'telegram_group_digests.sealed_title', 'telegram_group_digests.active',
-      'telegram_group_digests.summary_last_at', 'telegram_group_digests.summary_day_count', 'telegram_group_digests.limit_notice_at',
+      'telegram_group_digests.summary_last_at', 'telegram_group_digests.summary_day_count', 'telegram_group_digests.limit_notice_at', 'telegram_group_digests.daily_notice_on',
       'telegram_group_digests.last_daily_digest_on', 'telegram_group_digests.daily_claimed_at',
       'telegram_group_messages.chat_key', 'telegram_group_messages.message_id', 'telegram_group_messages.sender_key',
       'telegram_group_messages.sealed_sender_name', 'telegram_group_messages.sealed_text', 'telegram_group_messages.sent_at',
