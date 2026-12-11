@@ -14,6 +14,8 @@ interface TelegramWebhookOptions {
   secret?: string;
   botId?: string;
   enqueue: (event: ChannelEvent) => Promise<void>;
+  /** Separate group-chat pipeline. Returns true when it consumed the update; the agent queue never sees it. */
+  group?: (update: unknown) => Promise<boolean>;
   /** Consumes payment updates before they reach the inbox. A throw answers 503 so Telegram redelivers. */
   payments?: { handle(update: unknown): Promise<boolean> };
   /** Answers emergency messages itself (EMERGENCY_HELP_ENABLED). Never throws; false continues to the inbox. */
@@ -138,6 +140,14 @@ export function makeHttp(options: TelegramWebhookOptions) {
       }
     },
   }, async (request, reply) => {
+    if (options.group) {
+      try {
+        if (await options.group(request.body)) return reply.code(204).send();
+      } catch {
+        console.error('Group digest update could not be processed');
+        return reply.code(204).send();
+      }
+    }
     if (options.emergency && await options.emergency.handle(request.body)) return reply.code(204).send();
     if (options.payments) {
       try {

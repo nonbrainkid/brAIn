@@ -294,6 +294,25 @@ export class TelegramBot implements ChannelSender {
       reply_markup: payload.reply_markup ?? { inline_keyboard: [] } });
   }
 
+  /**
+   * Plain text into a group, optionally as a reply. No entities, no parse mode and no previews:
+   * group summaries must never carry hidden link text.
+   */
+  async sendGroupText(chatId: string, text: string, replyToMessageId?: number): Promise<void> {
+    if (!/^-[1-9]\d{0,18}$/u.test(chatId) || text.length === 0 || text.length > 4096
+      || (replyToMessageId !== undefined && (!Number.isSafeInteger(replyToMessageId) || replyToMessageId < 1))) {
+      throw new TelegramBotApiError('Invalid Telegram group message', 400);
+    }
+    await this.#call('sendMessage', { chat_id: chatId, text, link_preview_options: { is_disabled: true },
+      ...(replyToMessageId === undefined ? {} : { reply_parameters: { message_id: replyToMessageId, allow_sending_without_reply: true } }) });
+  }
+
+  /** The bot's own @username, used to recognise mentions in groups. */
+  async botUsername(): Promise<string | undefined> {
+    const me = z.object({ username: z.string().regex(/^[A-Za-z0-9_]{3,64}$/u) }).safeParse(await this.#call('getMe', {}));
+    return me.success ? me.data.username : undefined;
+  }
+
   async sendTextWithReceipt(chatId: string, text: string, buttons: readonly TelegramButton[] = [],
     links?: readonly ReplyLink[]): Promise<{ messageId: number }> {
     assertPrivateRecipient(chatId);
@@ -387,7 +406,7 @@ export class TelegramBot implements ChannelSender {
     return { bytes, mimeType: 'audio/ogg' };
   }
 
-  async #call(method: 'sendMessage' | 'editMessageText' | 'sendDocument' | 'answerCallbackQuery' | 'getFile' | 'sendInvoice'
+  async #call(method: 'sendMessage' | 'editMessageText' | 'sendDocument' | 'answerCallbackQuery' | 'getFile' | 'getMe' | 'sendInvoice'
     | 'answerPreCheckoutQuery' | 'refundStarPayment', body: Record<string, unknown> | FormData,
     errorHandling: 'standard' | 'require-rejection' = 'standard'): Promise<unknown> {
     let response: Response;

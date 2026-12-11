@@ -1,11 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { databasePool, inboxKey, requireEnv } from './config.js';
+import { databasePool, inboxKey, requireEnv, telegramActiveUsers } from './config.js';
+import { configuredGroupDigest, configuredGroupSummarizer } from './group-digest-runtime.js';
 import { Inbox } from './inbox.js';
 import { PilotHeartbeat } from './pilot-health.js';
 import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { emergencyHelpEnabled, EmergencyState, EmergencyUpdates } from './emergency.js';
 import { configuredStarsUpdates } from './stars-config.js';
 import { pollTelegramBatch, TelegramPollError } from './telegram-updates.js';
+import { SubscriptionAccess } from './subscriptions.js';
 import { TelegramBot, TelegramBotApiError, telegramBotId, telegramCursorAccount } from './telegram.js';
 
 const account = requireEnv('TELEGRAM_ACCOUNT_ID');
@@ -13,6 +15,10 @@ const token = requireEnv('TELEGRAM_BOT_TOKEN');
 const cursorAccount = telegramCursorAccount(account, telegramBotId(token));
 const pool = databasePool();
 const inbox = new Inbox(pool, inboxKey());
+const active = telegramActiveUsers();
+const groupDigest = configuredGroupDigest({ pool, key: inboxKey(), token, accountId: account, bot: new TelegramBot(token),
+  subscriptions: new SubscriptionAccess(pool, inboxKey(), (identity) => active.has(identity.senderId)),
+  summarizer: configuredGroupSummarizer() });
 const starsUpdates = configuredStarsUpdates(pool, inboxKey(), account, token);
 const emergency = emergencyHelpEnabled()
   ? new EmergencyUpdates(new TelegramBot(token), new EmergencyState({ pool, key: inboxKey(), accountId: account })) : undefined;
@@ -46,6 +52,7 @@ try {
       const started = performance.now();
       try {
         const offset = await pollTelegramBatch({ token, account, offset: stored, signal: stopper.signal, emergency,
+          group: (update) => groupDigest.service.handleUpdate(update),
           payments: starsUpdates ? { handle: async (update) => { stage = 'payment handling'; return starsUpdates.handle(update); } } : undefined,
           enqueue: async (event) => {
             stage = 'durable enqueue';
@@ -86,6 +93,7 @@ try {
       }
     }
   } finally {
+    await groupDigest.service.idle().catch(() => undefined);
     connection.release(true);
   }
 } catch (error) {

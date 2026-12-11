@@ -343,6 +343,49 @@ export class GeminiPlanner implements Planner {
     throw new GeminiPlannerError('Invalid task ranking response', 502);
   }
 
+  /**
+   * Plain text in, plain text out. Used for group digests: no tools, no schema, no stored context,
+   * and the content is untrusted chat data that the instructions tell the model never to obey.
+   */
+  async summarizeText(instructions: string, content: string): Promise<string> {
+    try {
+      return await this.#summarizeText(instructions, content);
+    } catch (error) {
+      if (!this.#fallback || !(error instanceof GeminiPlannerError) || ![502, 503].includes(error.status ?? 0)) throw error;
+      return this.#fallback.#summarizeText(instructions, content);
+    }
+  }
+
+  async #summarizeText(instructions: string, content: string): Promise<string> {
+    let response: Response;
+    try {
+      response = await this.request(this.#url, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': this.key },
+        body: JSON.stringify({ store: false, systemInstruction: { parts: [{ text: instructions }] },
+          contents: [{ role: 'user', parts: [{ text: content }] }],
+          generationConfig: { maxOutputTokens: 4096, temperature: 0.2 } }),
+        redirect: 'error', signal: AbortSignal.timeout(25_000),
+      });
+    } catch {
+      throw new GeminiPlannerError('Group summary request failed', 503);
+    }
+    if (!response.ok) {
+      const { retryAfterSeconds, quota } = await readGeminiProviderError(response);
+      throw new GeminiPlannerError('Group summary was rejected', response.status, retryAfterSeconds, quota);
+    }
+    let payload: unknown;
+    try { payload = await response.json(); }
+    catch { throw new GeminiPlannerError('Invalid group summary response', 502); }
+    const parsed = z.object({ candidates: z.tuple([z.object({
+      finishReason: z.enum(['STOP', 'MAX_TOKENS']),
+      content: z.object({ parts: z.array(z.object({ text: z.string().optional(), thought: z.boolean().optional() })) }),
+    })]) }).safeParse(payload);
+    if (!parsed.success) throw new GeminiPlannerError('Invalid group summary response', 502);
+    const text = parsed.data.candidates[0].content.parts.filter((part) => !part.thought).map((part) => part.text ?? '').join('').trim();
+    if (!text) throw new GeminiPlannerError('Invalid group summary response', 502);
+    return text;
+  }
+
   async extractNoteWork(input: NoteWorkLanguageInput): Promise<NoteWorkFields> {
     const instructions = noteWorkLanguageInstructions(input);
     const { content, allowModel } = input;

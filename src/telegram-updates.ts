@@ -25,6 +25,8 @@ export async function pollTelegramBatch(options: {
   offset?: number;
   signal?: AbortSignal;
   enqueue(event: ChannelEvent): Promise<void>;
+  /** Separate pipeline for group chats. Returns true when it consumed the update. Never feeds the agent queue. */
+  group?(update: unknown): Promise<boolean>;
   /** Consumes payment updates (pre_checkout_query, successful_payment) before they reach the inbox. */
   payments?: { handle(update: unknown): Promise<boolean> };
   /** Answers emergency messages and shared locations itself (EMERGENCY_HELP_ENABLED). Never throws; false continues to the inbox. */
@@ -72,8 +74,18 @@ export async function pollTelegramBatch(options: {
 
   let next: number | undefined;
   for (const update of parsed.data.result.sort((left, right) => left.update_id - right.update_id)) {
+    let grouped = false;
+    if (options.group) {
+      try {
+        grouped = await options.group(update);
+      } catch {
+        // A failed group update must not hold back the private queue or replay it.
+        console.error('Group digest update could not be processed');
+        grouped = true;
+      }
+    }
     // A payment failure leaves the cursor in place, so Telegram delivers the update again.
-    if (!(await options.emergency?.handle(update)) && !(await options.payments?.handle(update))) {
+    if (!grouped && !(await options.emergency?.handle(update)) && !(await options.payments?.handle(update))) {
       const event = parseTelegramUpdate(update, options.account, botId);
       if (event) await options.enqueue(event);
     }

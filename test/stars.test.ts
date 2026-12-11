@@ -28,7 +28,7 @@ const start = new Date('2026-12-07T10:00:00.000Z');
 test('Stars payments are off unless the flag is exactly true, and the guest welcome is then unchanged', () => {
   assert.deepEqual(telegramStarsSettings({}), { enabled: false });
   assert.deepEqual(telegramStarsSettings({ TELEGRAM_STARS_ENABLED: 'TRUE', TELEGRAM_STARS_PRICE: '100' }), { enabled: false });
-  assert.deepEqual(telegramAllowedUpdates({ TELEGRAM_STARS_ENABLED: 'false' }), ['message', 'callback_query']);
+  assert.deepEqual(telegramAllowedUpdates({ TELEGRAM_STARS_ENABLED: 'false' }), ['message', 'callback_query', 'my_chat_member']);
   assert.ok(guestReply('en', '77', true).includes('closed pilot'));
   assert.ok(!guestReply('ru', '77', true).includes('⭐'));
   assert.ok(!guestReply('ru', '77', false).includes('⭐'));
@@ -67,7 +67,7 @@ test('polling asks for payment updates and consumes them before the inbox', asyn
       enqueue: async (event) => { enqueued.push(event.eventId); },
       payments: { handle: async (update) => { handled.push(update); return Reflect.has(update as object, 'pre_checkout_query'); } },
       request: async (_url, init) => {
-        assert.deepEqual(JSON.parse(String(init?.body)).allowed_updates, ['message', 'callback_query', 'pre_checkout_query']);
+        assert.deepEqual(JSON.parse(String(init?.body)).allowed_updates, ['message', 'callback_query', 'pre_checkout_query', 'my_chat_member']);
         return Response.json({ ok: true, result: [
           { update_id: 1, pre_checkout_query: { id: 'q' } },
           { update_id: 2, message: { chat: { id: 5, type: 'private' }, from: { id: 5 }, date: 1_800_000_000, text: 'hi' } },

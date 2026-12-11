@@ -17,6 +17,8 @@ import { EventBookingStore } from './event-booking-store.js';
 import { EventSourcingStore } from './event-sourcing-store.js';
 import { defaultGeminiModel } from './gemini.js';
 import { configuredGoogleOnboarding } from './google-oauth.js';
+import { dispatchDailyDigests } from './group-digest-daily.js';
+import { configuredGroupDigest, configuredGroupSummarizer } from './group-digest-runtime.js';
 import { configuredNotionOnboarding } from './notion-oauth.js';
 import { createNotionBudgetedFetch } from './notion-request-budget.js';
 import { geminiNegotiationDrafter, runNegotiations } from './negotiation.js';
@@ -80,6 +82,9 @@ const notifier = new ChannelNotifier(bot, whatsappCloud.enabled ? {
   binder: new WhatsAppButtonBinder(key),
   language: async (senderId) => (await profiles.get({ accountId: botAccount, senderId })).language,
 } : undefined);
+const groupSummarizer = configuredGroupSummarizer();
+const groupDigest = configuredGroupDigest({ pool, key, token: requireEnv('TELEGRAM_BOT_TOKEN'), accountId: botAccount, bot,
+  subscriptions, summarizer: groupSummarizer });
 const stopper = new AbortController();
 const stop = () => stopper.abort();
 process.once('SIGINT', stop);
@@ -125,6 +130,10 @@ try {
           await negotiations.purge().catch(() => {
             loopErrors += 1;
             console.error('Supplier negotiation retention cleanup failed');
+          });
+          await groupDigest.store.purgeExpired(new Date()).catch(() => {
+            loopErrors += 1;
+            console.error('Group digest retention cleanup failed');
           });
           purgeAt = Date.now() + 60 * 60_000;
         }
@@ -305,6 +314,18 @@ try {
             if (outcome.counted) loopErrors += 1;
             if (outcome.line) (outcome.counted ? console.error : console.warn)(outcome.line);
           }
+        }
+        if (!stopper.signal.aborted) {
+          const daily = await dispatchDailyDigests({
+            store: groupDigest.store, ...(groupSummarizer ? { summarizer: groupSummarizer } : {}), now: new Date(),
+            ownerAllowed: (ownerId) => subscriptions.isActive({ provider: 'telegram', accountId: botAccount, senderId: ownerId }),
+            timezoneOf: async (ownerId) => (await profiles.get({ accountId: botAccount, senderId: ownerId })).timezone,
+            sendPrivate: (ownerId, text) => bot.sendText(ownerId, text),
+          }).catch(() => {
+            console.error('Group digests could not be checked');
+            return { sent: 0, failed: 1 };
+          });
+          loopErrors += daily.failed;
         }
         if (!stopper.signal.aborted) await heartbeat.record(loopErrors);
         await delay(30_000, undefined, { signal: stopper.signal }).catch(() => undefined);

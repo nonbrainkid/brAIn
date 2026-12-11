@@ -101,8 +101,9 @@ export function telegramStarsSettings(env: NodeJS.ProcessEnv = process.env): Sta
 
 /** Update types the bot asks Telegram for. pre_checkout_query is requested only when Stars payments are on. */
 export function telegramAllowedUpdates(env: NodeJS.ProcessEnv = process.env): string[] {
-  return env.TELEGRAM_STARS_ENABLED?.trim() === 'true' ? ['message', 'callback_query', 'pre_checkout_query']
-    : ['message', 'callback_query'];
+  // my_chat_member tells the group digest when the bot is removed from a group.
+  return env.TELEGRAM_STARS_ENABLED?.trim() === 'true' ? ['message', 'callback_query', 'pre_checkout_query', 'my_chat_member']
+    : ['message', 'callback_query', 'my_chat_member'];
 }
 
 /**

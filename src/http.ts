@@ -2,6 +2,7 @@ import { isChannelAccountSender } from './channel-accounts.js';
 import { databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces, voiceAgentSettings,
   whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
 import { defaultGeminiModel } from './gemini.js';
+import { configuredGroupDigest, configuredGroupSummarizer } from './group-digest-runtime.js';
 import { Inbox } from './inbox.js';
 import { configuredGoogleOnboarding, type GoogleConnectionIdentity } from './google-oauth.js';
 import { googleConfirmationReply } from './google-commands.js';
@@ -56,11 +57,15 @@ const voiceBrain = voiceAgent.enabled && voiceAgent.flows.thirdParty && voiceMod
   : undefined;
 const emergency = secret && token && emergencyHelpEnabled()
   ? new EmergencyUpdates(telegram!, new EmergencyState({ pool, key, accountId })) : undefined;
+const groupDigest = secret && token && telegram
+  ? configuredGroupDigest({ pool, key, token, accountId, bot: telegram, subscriptions, summarizer: configuredGroupSummarizer() })
+  : undefined;
 const app = makeHttp({
   accountId,
   secret,
   botId: secret && token ? telegramBotId(token) : undefined,
   enqueue: (event) => inbox.enqueue(event),
+  group: groupDigest ? (update) => groupDigest.service.handleUpdate(update) : undefined,
   emergency,
   payments: secret && token ? configuredStarsUpdates(pool, key, accountId, token) : undefined,
   notion: onboarding ? {
@@ -105,7 +110,7 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  try { await app.close(); }
+  try { await app.close(); await groupDigest?.service.idle(); }
   finally {
     await releasePrivacyRuntime?.();
     await pool.end();

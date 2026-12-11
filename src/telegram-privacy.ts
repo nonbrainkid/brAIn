@@ -8,6 +8,7 @@ import { deleteEventProviderListings } from './event-provider-listings.js';
 import { deleteEventSourcing } from './event-sourcing-store.js';
 import { deleteEventSuppliers } from './event-supplier-store.js';
 import { deleteGoogleConnectionByOwnerKey, googleConnectionOwnerKey } from './google-oauth.js';
+import { deleteGroupDigests } from './group-digest-store.js';
 import { deleteGroupMeetings } from './group-meeting-store.js';
 import { deleteMeetingCoordination } from './meeting-coordination-store.js';
 import { deleteNegotiations } from './negotiation-store.js';
@@ -101,6 +102,7 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
   await client.query('DELETE FROM calendar_rsvp_watches WHERE subject_key = $1', [subjectKey]);
   await deleteMeetingCoordination(client, subjectKey);
   await deleteGroupMeetings(client, subjectKey);
+  await deleteGroupDigests(client, subjectKey);
   await deleteEventSourcing(client, subjectKey);
   await client.query('DELETE FROM supplier_email_requests WHERE owner_subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM supplier_email_inbound WHERE owner_subject_key = $1', [subjectKey]);
