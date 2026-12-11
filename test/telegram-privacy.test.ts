@@ -86,6 +86,8 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await pool.query('INSERT INTO second_brain_github_grants (subject_key, binding_key, generation) VALUES ($1,$2,$3)',
     [subject, 'a'.repeat(64), randomUUID()]);
   await pool.query('INSERT INTO telegram_profiles (owner_key, settings) VALUES ($1,$2)', [profile, { timezone: 'Asia/Almaty' }]);
+  await pool.query(`INSERT INTO demo_guest_destinations (subject_key,provider,account_id,sealed_sender,last_seen_window_start,expires_at)
+    VALUES ($1,'telegram',$2,$3,statement_timestamp(),statement_timestamp()+interval '1 day')`, [subject, accountId, synthetic]);
   await pool.query('INSERT INTO notion_actions (id,owner_key,source_key,encrypted_action,subject_key) VALUES ($1,$2,$2,$3,$4)',
     [randomUUID(), actionOwner, synthetic, subject]);
   await new ConversationMemory(pool, key).save({ ...event(identity), accountId: JSON.stringify([accountId, 'workspace']), subjectKey: subject },
@@ -196,7 +198,7 @@ if (nativeUrl) {
       }
       const keptNoteSubjects = [other, separateBot]
         .map(({ accountId, senderId }) => privacySubject(key, 'telegram', accountId, senderId)).sort();
-      for (const table of ['second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants', 'one_off_reminders',
+      for (const table of ['demo_guest_destinations', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants', 'one_off_reminders',
         'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings']) {
         const rows = (await pool.query(`SELECT subject_key FROM ${table} ORDER BY subject_key`)).rows;
         assert.deepEqual(rows.map(({ subject_key }) => subject_key), keptNoteSubjects, table);

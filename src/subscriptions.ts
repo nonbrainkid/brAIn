@@ -8,6 +8,7 @@ type Provider = ChannelEvent['provider'];
 export interface EntitlementIdentity { provider: Provider; accountId: string; senderId: string }
 export type BootstrapAccess = (identity: EntitlementIdentity) => boolean;
 export class SubscriptionInactiveError extends Error {}
+const guestRetentionMs = 30 * 24 * 60 * 60_000;
 
 export class SubscriptionAccess {
   private readonly encryptionKey: Buffer;
@@ -185,6 +186,48 @@ export class SubscriptionAccess {
       WHERE subject_key = $1 AND provider = $2 AND account_id = $3 AND active AND expires_at > statement_timestamp()
     `, [this.subject(identity), identity.provider, identity.accountId]);
     return row?.expires_at ?? null;
+  }
+
+  /** Remembers where to deliver a guest's reminders. Guests are never written to subscription_access. */
+  async rememberGuest(identity: EntitlementIdentity, window: DemoWindow, db: Pick<Pool, 'query'> = this.pool): Promise<void> {
+    if (identity.provider !== 'telegram') return;
+    const subject = this.subject(identity);
+    await db.query(`
+      INSERT INTO demo_guest_destinations (subject_key, provider, account_id, sealed_sender, last_seen_window_start, expires_at)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      ON CONFLICT (subject_key) DO UPDATE SET sealed_sender = EXCLUDED.sealed_sender, last_seen_window_start = EXCLUDED.last_seen_window_start,
+        expires_at = EXCLUDED.expires_at, updated_at = statement_timestamp()
+      WHERE demo_guest_destinations.last_seen_window_start IS DISTINCT FROM EXCLUDED.last_seen_window_start
+        OR demo_guest_destinations.expires_at IS DISTINCT FROM EXCLUDED.expires_at
+    `, [subject, identity.provider, identity.accountId, this.seal(subject, identity.senderId), window.from,
+      new Date(window.until.getTime() + guestRetentionMs)]);
+  }
+
+  /** Guests whose reminders may still be delivered, including after the window ended. Members are excluded: their destination wins. */
+  async guestSenders(accountId: string, now: Date = this.clock()): Promise<string[]> {
+    const { rows } = await this.pool.query<{ subject_key: string; sealed_sender: Buffer }>(`
+      SELECT g.subject_key, g.sealed_sender FROM demo_guest_destinations g
+      WHERE g.provider = 'telegram' AND g.account_id = $1 AND g.expires_at > $2
+        AND NOT EXISTS (SELECT 1 FROM subscription_access s WHERE s.subject_key = g.subject_key AND s.active)
+    `, [accountId, now]);
+    const senders: string[] = [];
+    for (const row of rows) {
+      const senderId = this.unseal(row.subject_key, row.sealed_sender);
+      if (this.subject({ provider: 'telegram', accountId, senderId }) !== row.subject_key) throw new Error('Invalid guest destination');
+      senders.push(senderId);
+    }
+    return senders;
+  }
+
+  async guestDestinationActive(identity: EntitlementIdentity, now: Date = this.clock()): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      'SELECT 1 FROM demo_guest_destinations WHERE subject_key = $1 AND provider = $2 AND account_id = $3 AND expires_at > $4',
+      [this.subject(identity), identity.provider, identity.accountId, now]);
+    return rowCount === 1;
+  }
+
+  async purgeGuestDestinations(now: Date = this.clock()): Promise<void> {
+    await this.pool.query('DELETE FROM demo_guest_destinations WHERE expires_at <= $1', [now]);
   }
 
   private seal(subject: string, senderId: string): Buffer {

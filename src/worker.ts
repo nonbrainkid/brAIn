@@ -607,6 +607,9 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     return guest(isStart);
   }
   if (tier === 'guest' && demoWindow) {
+    await lease.check();
+    // A sealed destination lets the reminders process deliver this guest's reminders, also after the window ends.
+    await subscriptions.rememberGuest(entitlement, demoWindow);
     const language = event.languageHint ?? 'ru';
     if (isStart) return { text: demoGuestReply(language, { kind: 'welcome', until: demoEndLabel(demoWindow, language) }) };
     if (countsAsGuestRequest(event)) {

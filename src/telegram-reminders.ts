@@ -131,6 +131,10 @@ try {
             loopErrors += 1;
             console.error('Supplier negotiation retention cleanup failed');
           });
+          await subscriptions.purgeGuestDestinations().catch(() => {
+            loopErrors += 1;
+            console.error('Demo guest destination cleanup failed');
+          });
           await groupDigest.store.purgeExpired(new Date()).catch(() => {
             loopErrors += 1;
             console.error('Group digest retention cleanup failed');
@@ -313,6 +317,40 @@ try {
             const outcome = checkLog.report(senderId, error);
             if (outcome.counted) loopErrors += 1;
             if (outcome.line) (outcome.counted ? console.error : console.warn)(outcome.line);
+          }
+        }
+        // Demo Day guests: only their one-off reminders, also after the window ended. No briefings, offers or anything else.
+        const guestSenders = await subscriptions.guestSenders(botAccount).catch(() => {
+          loopErrors += 1;
+          console.error('Demo guest reminders could not be listed');
+          return [] as string[];
+        });
+        for (const senderId of guestSenders) {
+          if (stopper.signal.aborted) break;
+          try {
+            const user = { accountId: botAccount, senderId };
+            const entitlement = { provider: 'telegram' as const, ...user };
+            if (await subscriptions.isActive(entitlement)) continue; // a member's destination wins
+            const subjectKey = privacySubject(key, 'telegram', botAccount, senderId);
+            const destinationActive = () => subscriptions.guestDestinationActive(entitlement);
+            const checkTaskAccess = async () => {
+              if (!await destinationActive()) throw new Error('Reminder destination is inactive');
+            };
+            await oneOffReminders.dispatch(subjectKey, destinationActive, async (message, buttons, links) => {
+              await notifier.sendText(senderId, message, buttons, links);
+            }, undefined, async (source) => {
+              const google = await googleOnboarding?.get(user, checkTaskAccess);
+              const verified = await verifyTaskReminderSource(source, google ?? undefined);
+              if (verified.status !== 'ready') return verified;
+              const current = await googleOnboarding?.get(user);
+              return current?.binding === source.binding ? verified : { status: 'stale' };
+            }).catch(() => {
+              loopErrors += 1;
+              console.error('Demo guest reminders could not be checked for a user');
+            });
+          } catch {
+            loopErrors += 1;
+            console.error('Demo guest reminders could not be checked for a user');
           }
         }
         if (!stopper.signal.aborted) {

@@ -21,3 +21,17 @@ CREATE TABLE IF NOT EXISTS demo_guest_events (
   created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
   PRIMARY KEY (window_start, event_key)
 );
+
+-- Where to deliver a guest's one-off reminders. The sender ID is sealed the same way as subscription_access.sealed_sender;
+-- the row is dropped 30 days after the window ends (expires_at) or at once by /delete-my-data.
+CREATE TABLE IF NOT EXISTS demo_guest_destinations (
+  subject_key text PRIMARY KEY CHECK (subject_key ~ '^[0-9a-f]{64}$'),
+  provider text NOT NULL CHECK (provider = 'telegram'),
+  account_id text NOT NULL,
+  sealed_sender bytea NOT NULL,
+  last_seen_window_start timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS demo_guest_destinations_account ON demo_guest_destinations (provider, account_id, expires_at);

@@ -112,6 +112,7 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
   await deleteEventProviderListings(client, subjectKey);
   await client.query('DELETE FROM pilot_invitations WHERE target_subject_key = $1', [subjectKey]);
   await client.query('UPDATE subscription_access SET sealed_sender = NULL WHERE subject_key = $1', [subjectKey]);
+  await client.query('DELETE FROM demo_guest_destinations WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM telegram_erasure_confirmations WHERE subject_key = $1', [subjectKey]);
   // WhatsApp identities owned by or linked to this account, their queued messages and link codes (migration 057).
   await deleteChannelIdentities(client, subjectKey, excludeInboxId);
