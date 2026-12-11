@@ -24,6 +24,15 @@ const en = {
     + `Or message the founder, Daniyal, at @code_enjoyer and send this code: ${code}`,
   guestAccessPaid: (code: string, price: number) => 'brAIn is in a pilot right now, and you don’t have access yet. '
     + `Tap the button to get 30 days for ${price} ⭐, or message the founder, Daniyal, at @code_enjoyer and send this code: ${code}`,
+  /** Demo Day: first reply to a guest who pressed Start. `until` is the end of the open window in Almaty time. */
+  demoWelcome: (until: string) => `Hello! I’m brAIn, an assistant in Telegram, and today I’m open to everyone until ${until} (Almaty time). `
+    + 'Write or talk to me the way you would to a friend, in Kazakh, Russian or English. For example:\n'
+    + '• “Remind me to call Aliya tomorrow at 10:00”\n• “Add a task: send the report by Friday”\n• “Plan my day for tomorrow”',
+  /** Demo Day: a guest used up their own requests. `code` is their Telegram sender ID. */
+  demoGuestLimit: (code: string) => 'Your Demo Day requests are used up. To keep using brAIn, '
+    + `message the founder, Daniyal, on Telegram at @code_enjoyer and send this code: ${code}`,
+  /** Demo Day: all guests together used up the shared quota. */
+  demoBusy: 'brAIn’s demo access is very busy right now. Please try again a bit later.',
   inputUnavailable: 'I couldn’t process that request right now. Try again in a moment.',
   notificationUnsupported: 'Notification preferences are available in Telegram.',
   notificationSaved: 'Notification preference saved.',
@@ -163,6 +172,12 @@ const ru: AgentMessages = {
     + `Или напишите основателю, Даниялу, @code_enjoyer и пришлите код: ${code}`,
   guestAccessPaid: (code: string, price: number) => 'Сейчас brAIn работает в пилоте, и у вас пока нет доступа. '
     + `Нажмите кнопку, чтобы получить 30 дней за ${price} ⭐, или напишите основателю, Даниялу, @code_enjoyer и пришлите код: ${code}`,
+  demoWelcome: (until: string) => `Здравствуйте! Я brAIn — ассистент в Telegram, и сегодня я открыт для всех до ${until} (время Алматы). `
+    + 'Пишите или наговаривайте мне, как другу, на казахском, русском или английском. Например:\n'
+    + '• «Напомни завтра в 10:00 позвонить Алие»\n• «Добавь задачу: отправить отчёт до пятницы»\n• «Составь план на завтра»',
+  demoGuestLimit: (code: string) => 'Ваши запросы для Demo Day закончились. Чтобы пользоваться brAIn дальше, '
+    + `напишите основателю, Даниялу, в Telegram @code_enjoyer и пришлите код: ${code}`,
+  demoBusy: 'Демо-доступ к brAIn сейчас сильно загружен. Попробуйте чуть позже.',
   inputUnavailable: 'Сейчас не удалось обработать запрос. Попробуйте ещё раз чуть позже.',
   notificationUnsupported: 'Настройки уведомлений доступны в Telegram.',
   notificationSaved: 'Настройка уведомлений сохранена.',
@@ -302,6 +317,12 @@ const kk: AgentMessages = {
     + `Немесе негізін қалаушы Даниялға @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
   guestAccessPaid: (code: string, price: number) => 'Қазір brAIn пилот режимінде жұмыс істейді, ал сізде әзірге қолжетімділік жоқ. '
     + `30 күнді ${price} ⭐ төлеп алу үшін батырманы басыңыз немесе негізін қалаушы Даниялға @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
+  demoWelcome: (until: string) => `Сәлеметсіз бе! Мен — brAIn, Telegram-дағы көмекші, бүгін мен ${until} дейін (Алматы уақыты) барлығына ашықпын. `
+    + 'Маған досыңызға жазғандай қазақша, орысша немесе ағылшынша жазыңыз не дауыспен айтыңыз. Мысалы:\n'
+    + '• «Ертең сағат 10:00-де Әлияға қоңырау шалуды еске сал»\n• «Тапсырма қос: есепті жұмаға дейін жіберу»\n• «Ертеңге жоспар құр»',
+  demoGuestLimit: (code: string) => 'Demo Day сұраулары таусылды. brAIn-ды әрі қарай пайдалану үшін '
+    + `негізін қалаушы Даниялға Telegram-да @code_enjoyer жазып, мына кодты жіберіңіз: ${code}`,
+  demoBusy: 'brAIn-ның демо қолжетімділігі қазір өте жүктелген. Сәл кейінірек қайталап көріңіз.',
   inputUnavailable: 'Сұрауды қазір өңдей алмадым. Сәл кейінірек қайта көріңіз.',
   notificationUnsupported: 'Хабарландыру баптаулары Telegram-да қолжетімді.',
   notificationSaved: 'Хабарландыру баптауы сақталды.',
@@ -432,4 +453,13 @@ export function guestReply(language: PlannerInput['replyLanguage'], code: string
   const words = messages[language ?? 'ru'];
   if (starsPrice !== undefined) return start ? words.guestWelcomePaid(code, starsPrice) : words.guestAccessPaid(code, starsPrice);
   return start ? words.guestWelcome(code) : words.guestAccess(code);
+}
+
+export type DemoGuestNotice = { kind: 'welcome'; until: string } | { kind: 'limit'; code: string } | { kind: 'busy' };
+
+/** What a Demo Day guest sees instead of the agent: the welcome, or why this request was not served. */
+export function demoGuestReply(language: PlannerInput['replyLanguage'], notice: DemoGuestNotice): string {
+  const words = messages[language ?? 'ru'];
+  return notice.kind === 'welcome' ? words.demoWelcome(notice.until)
+    : notice.kind === 'limit' ? words.demoGuestLimit(notice.code) : words.demoBusy;
 }

@@ -343,3 +343,11 @@ export function voiceAgentSettings(env: NodeJS.ProcessEnv = process.env): VoiceA
     minutes: { daily: value('VOICE_DAILY_MINUTES_CAP'), monthly: value('VOICE_MONTHLY_MINUTES_CAP') },
   };
 }
+
+/** Numeric Telegram ID of the bot owner. Unset means the owner commands in Telegram are disabled. */
+export function telegramOwnerId(env: NodeJS.ProcessEnv = process.env): string | null {
+  const value = env.TELEGRAM_OWNER_ID?.trim();
+  if (!value) return null;
+  if (!/^[1-9]\d{0,19}$/.test(value)) throw new Error('TELEGRAM_OWNER_ID must be a numeric Telegram ID');
+  return value;
+}

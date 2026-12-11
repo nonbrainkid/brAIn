@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { ChannelEvent } from './channels.js';
+import { isDemoOpen, type AccessTier, type DemoWindow } from './demo-access.js';
 import { privacySubject } from './telegram-privacy.js';
 
 type Provider = ChannelEvent['provider'];
@@ -11,7 +12,8 @@ export class SubscriptionInactiveError extends Error {}
 export class SubscriptionAccess {
   private readonly encryptionKey: Buffer;
 
-  constructor(private readonly pool: Pool, private readonly key: Buffer, private readonly bootstrap: BootstrapAccess = () => false) {
+  constructor(private readonly pool: Pool, private readonly key: Buffer, private readonly bootstrap: BootstrapAccess = () => false,
+    readonly demo: DemoWindow | null = null, private readonly clock: () => Date = () => new Date()) {
     this.encryptionKey = Buffer.from(hkdfSync('sha256', key, '', 'brAIn subscription sender v1', 32));
   }
 
@@ -25,6 +27,25 @@ export class SubscriptionAccess {
       FROM subscription_access WHERE subject_key = $1 AND provider = $2 AND account_id = $3
     `, [this.subject(identity), identity.provider, identity.accountId]);
     return rows[0]?.active ?? this.bootstrap(identity);
+  }
+
+  /**
+   * Who this is right now. Only 'member' means a real subscription; 'guest' is a Telegram sender who is not a member while the
+   * Demo Day window is open. isActive() stays members-only so payments, invites, digests and reports never see guests.
+   */
+  async tier(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<AccessTier> {
+    if (await this.isActive(identity, db)) return 'member';
+    return identity.provider === 'telegram' && isDemoOpen(this.demo, this.clock()) ? 'guest' : 'none';
+  }
+
+  /** Members and open-window guests may use the private agent. Group digests and everything paid use isActive instead. */
+  async hasAgentAccess(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<boolean> {
+    return (await this.tier(identity, db)) !== 'none';
+  }
+
+  /** The open-window guest rule without a database read, for transactions that already checked membership. */
+  guestWindowOpen(provider: Provider): boolean {
+    return provider === 'telegram' && isDemoOpen(this.demo, this.clock());
   }
 
   async canAcceptPilotInvite(identity: EntitlementIdentity, db: Pick<Pool, 'query'> = this.pool): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { demoWindowFromEnv } from './demo-access.js';
 import { isChannelAccountSender } from './channel-accounts.js';
 import { databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces, voiceAgentSettings,
   whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
@@ -33,7 +34,7 @@ const secret = process.env.TELEGRAM_WEBHOOK_SECRET ? telegramWebhookSecret() : u
 const token = onboarding || google || secret ? requireEnv('TELEGRAM_BOT_TOKEN') : undefined;
 const telegram = token ? new TelegramBot(token) : undefined;
 const active = telegramActiveUsers();
-const subscriptions = new SubscriptionAccess(pool, key, (identity) => active.has(identity.senderId));
+const subscriptions = new SubscriptionAccess(pool, key, (identity) => active.has(identity.senderId), demoWindowFromEnv());
 const manuallyLinked = telegramWorkspaces();
 const whatsappAccess = new SubscriptionAccess(pool, key, (identity) => {
   const waha = identity.accountId === `waha:${process.env.WAHA_SESSION?.trim() || 'default'}`
@@ -42,7 +43,8 @@ const whatsappAccess = new SubscriptionAccess(pool, key, (identity) => {
 });
 const googleAccess = async (identity: GoogleConnectionIdentity): Promise<boolean> => {
   if (identity.provider !== 'whatsapp') {
-    return identity.accountId === accountId && subscriptions.isActive({ ...identity, provider: 'telegram' });
+    // Demo Day guests may connect Google while the window is open; the digest, Stars and Notion paths stay members-only.
+    return identity.accountId === accountId && subscriptions.hasAgentAccess({ ...identity, provider: 'telegram' });
   }
   const matchesPilot = (identity.accountId === `waha:${process.env.WAHA_SESSION?.trim() || 'default'}`
       && identity.senderId === process.env.WAHA_TEST_CHAT_ID?.trim())

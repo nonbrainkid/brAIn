@@ -2,7 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ActionJournal, workspaceEvent } from './action-journal.js';
 import { formatActionHistory, isActionHistoryCommand } from './action-history.js';
 import { BrainAgent, type AgentReply } from './agent.js';
-import { agentMessages, guestReply } from './agent-messages.js';
+import { ownerAccessCommand } from './access-commands.js';
+import { agentMessages, demoGuestReply, guestReply } from './agent-messages.js';
 import { noteCommand, noteLinksCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
 import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { calendarAvailabilityIntent } from './calendar-availability-intent.js';
@@ -10,7 +11,8 @@ import { ClarificationStore } from './clarifications.js';
 import { emergencyHelpEnabled, EmergencyState, textEmergency } from './emergency.js';
 import { emergencyReply, emergencyWeakLine } from './emergency-reply.js';
 import { ConversationMemory } from './conversation-memory.js';
-import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, telegramActiveUsers, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { countsAsGuestRequest, demoEndLabel, demoLimitsFromEnv, demoWindowFromEnv, DemoGuestUsage } from './demo-access.js';
 import { ChannelAccounts } from './channel-accounts.js';
 import { channelLinkCommand } from './channel-link-command.js';
 import { WhatsAppButtonBinder, WhatsAppCloudClient, WhatsAppCloudError } from './whatsapp-cloud.js';
@@ -165,7 +167,11 @@ const pilotHeartbeat = new PilotHeartbeat(pool, telegramAccount, 'worker');
 const activeUsers = telegramActiveUsers();
 const eventProviderListings = new EventProviderListings(pool, key, activeUsers);
 const twoGisSearch = createTwoGisSearch(twoGisSettings());
-const subscriptions = new SubscriptionAccess(pool, key, (identity) => activeUsers.has(identity.senderId));
+const demoWindow = demoWindowFromEnv();
+const demoLimits = demoLimitsFromEnv();
+const ownerId = telegramOwnerId();
+const demoUsage = new DemoGuestUsage(pool, key);
+const subscriptions = new SubscriptionAccess(pool, key, (identity) => activeUsers.has(identity.senderId), demoWindow);
 const pilotEnrollment = new PilotEnrollmentStore(pool, key, subscriptions);
 const stars = telegramStarsSettings();
 const starPayments = configuredStarPayments(pool, key, telegramAccount, subscriptions);
@@ -200,7 +206,9 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   const isStart = /^\/start(?:@[\w_]+)?(?:\s|$)/u.test(text);
   const identity = { accountId: telegramAccount, senderId: event.senderId };
   const entitlement = { provider: 'telegram' as const, ...identity };
-  const isActive = () => subscriptions.isActive(entitlement);
+  // isMember is for paid and sensitive features (Stars, supplier outreach, bookings). isActive also lets Demo Day guests use the private agent.
+  const isMember = () => subscriptions.isActive(entitlement);
+  const isActive = () => subscriptions.hasAgentAccess(entitlement);
   if (/^\/whoami(?:@[\w_]+)?$/u.test(text)) {
     return { text: `Your Telegram sender ID is ${event.senderId}.` };
   }
@@ -273,7 +281,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   // Payment commands work before the access check: a guest has to be able to pay.
   const starsOptions = stars.enabled && starPayments ? {
     price: stars.price, periodDays: stars.periodDays, termsUrl: publicTermsUrl(), payments: starPayments,
-    access: { isActive, paidUntil: () => subscriptions.paidUntil(entitlement) },
+    access: { isActive: isMember, paidUntil: () => subscriptions.paidUntil(entitlement) },
     language: async () => (await profiles.get(identity)).language,
     timezone: async () => (await profiles.get(identity)).timezone,
     checkLease: () => lease.check(),
@@ -296,7 +304,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       SELECT active AND (expires_at IS NULL OR expires_at > statement_timestamp()) AS active
       FROM subscription_access WHERE subject_key = $1 AND provider = 'telegram' AND account_id = $2 FOR SHARE
     `, [subject, telegramAccount]);
-    if (!(access?.active ?? activeUsers.has(event.senderId))) throw new SubscriptionInactiveError();
+    if (!(access?.active ?? activeUsers.has(event.senderId)) && !subscriptions.guestWindowOpen('telegram')) throw new SubscriptionInactiveError();
     await verifyJob(client);
   };
   // Phone-call settings, the shared contact and number removal. Runs before memory so «удали мой номер» is not read as a memory request.
@@ -419,7 +427,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   if (settingsReply === 'invoice-sent') return null;
   if (settingsReply) return settingsReply;
   const providerListingReply = await eventProviderListingCommand(event, {
-    store: eventProviderListings, checkLease: () => lease.check(), isActive,
+    store: eventProviderListings, checkLease: () => lease.check(), isActive: isMember,
     language: async () => (await profiles.get(identity)).language,
     verifyJob, verifyActiveJob,
   }).catch((error: unknown) => {
@@ -477,7 +485,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     throw error;
   });
   const rsvpRescheduleReply = naturalNoteWork ? null : await rsvpRescheduleCommand(event, {
-    store: rsvpWatches, checkLease: () => lease.check(), isActive,
+    store: rsvpWatches, checkLease: () => lease.check(), isActive: isMember,
     language: async () => (await profiles.get(identity)).language ?? 'en',
     suggest: async (watch) => {
       const { timezone } = await coordinationOptions.settings();
@@ -561,19 +569,19 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
   });
   if (bookingReply) return bookingReply;
   const supplierReply = await eventSupplierCommand(event, {
-    store: eventSuppliers, briefs: eventSourcing, isActive, checkLease: () => lease.check(), settings: sourcingSettings,
+    store: eventSuppliers, briefs: eventSourcing, isActive: isMember, checkLease: () => lease.check(), settings: sourcingSettings,
     botUsername: process.env.TELEGRAM_BOT_USERNAME?.trim(), send: (chatId, message) => telegram.sendTextWithReceipt(chatId, message),
   });
   if (supplierReply) return supplierReply;
   // Bounded automatic negotiation (/event-auto, «стоп переговоры»); off unless NEGOTIATION_AUTOSEND_ENABLED=true.
   const negotiationOptions: NegotiationOptions = { enabled: negotiationEnabled, gmail, store: negotiations, emails: supplierEmails,
-    briefs: eventSourcing, approvalKey: key, google: () => bookingGoogle(identity), isActive, checkLease: () => lease.check(),
+    briefs: eventSourcing, approvalKey: key, google: () => bookingGoogle(identity), isActive: isMember, checkLease: () => lease.check(),
     settings: sourcingSettings };
   const supplierEmailReply = await supplierEmailCommand(event, {
     negotiation: (review) => negotiationReplyHook(identity, review, negotiationOptions),
     gmail, store: supplierEmails, briefs: eventSourcing, approvalKey: key, google: () => bookingGoogle(identity),
     ...(plannerKey ? { extract: geminiReplyExtractor(plannerKey, model ?? defaultGeminiModel, fetch) } : {}),
-    isActive, checkLease: () => lease.check(), settings: async () => {
+    isActive: isMember, checkLease: () => lease.check(), settings: async () => {
       const profile = await profiles.get(identity);
       return { language: profile.language, timezone: profile.timezone ?? 'Asia/Almaty' };
     },
@@ -588,9 +596,29 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     await notion.drop(identity);
     return { text: disconnected ? 'Notion disconnected. Your pages stay in Notion.' : 'There is no active Notion connection.' };
   }
-  if (!await isActive()) {
+  const ownerReply = await ownerAccessCommand(event, {
+    ownerId, accountId: telegramAccount, subscriptions, bootstrap: activeUsers, usage: demoUsage, limits: demoLimits,
+    checkLease: () => lease.check(),
+  });
+  if (ownerReply) return ownerReply;
+  const tier = await subscriptions.tier(entitlement);
+  if (tier === 'none') {
     // Telegram events reach this point only from private chats, so the code is shown only to its owner.
     return guest(isStart);
+  }
+  if (tier === 'guest' && demoWindow) {
+    const language = event.languageHint ?? 'ru';
+    if (isStart) return { text: demoGuestReply(language, { kind: 'welcome', until: demoEndLabel(demoWindow, language) }) };
+    if (countsAsGuestRequest(event)) {
+      await lease.check();
+      const outcome = await demoUsage.consume(demoWindow, subject, demoUsage.eventKey(telegramAccount, event.eventId), demoLimits);
+      if (outcome === 'guest-limit') {
+        // A guest who ran out can still pay with Stars, which makes them a member rather than a guest.
+        return { text: demoGuestReply(language, { kind: 'limit', code: event.senderId }),
+          ...(stars.enabled ? { buttons: [{ text: starsCopy(event.languageHint).payButton(stars.price), data: starsBuyData }] } : {}) };
+      }
+      if (outcome === 'total-limit') return { text: demoGuestReply(language, { kind: 'busy' }) };
+    }
   }
   const exportReply = await noteExportCommand(event, { subject, store: secondBrain, checkAccess }).catch((error: unknown) => {
     if (error instanceof SubscriptionInactiveError) return { text: agentMessages().inactive };
@@ -620,7 +648,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     return { text: 'Send the event command directly in this private chat. To attach a forwarded quote, reply to that message with /event-quote and its terms.' };
   }
   const sourcingOptions = {
-    store: eventSourcing, suppliers: eventSuppliers, isActive, checkLease: () => lease.check(), settings: sourcingSettings,
+    store: eventSourcing, suppliers: eventSuppliers, isActive: isMember, checkLease: () => lease.check(), settings: sourcingSettings,
   };
   const sourcingReply = await eventStatusCommand(event, { ...sourcingOptions, bookings: eventBookings, approvalKey: key })
     ?? await eventSourcingCommand(event, { ...sourcingOptions, listings: (input) => eventProviderListings.search(telegramAccount, input), twoGis: twoGisSearch })
@@ -1205,6 +1233,7 @@ try {
         await eventProviderListings.purge();
         await eventSuppliers.purge();
         await eventBookings.purge();
+        await demoUsage.purge(new Date(Date.now() - 30 * 24 * 60 * 60_000));
         await userMemories.purge();
         if (emergencyOn) await emergencyState.purge();
         await starPayments?.purge();

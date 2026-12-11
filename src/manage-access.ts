@@ -4,13 +4,14 @@ import { SubscriptionAccess, type EntitlementIdentity } from './subscriptions.js
 
 type AccessCommand =
   | { operation: 'report'; channel: 'telegram' }
+  | { operation: 'list'; channel: 'telegram' }
   | { operation: 'invite'; channel: 'telegram'; sender: string; cohort: PilotCohort }
   | { operation: 'active' | 'inactive' | 'status'; channel: EntitlementIdentity['provider']; sender: string };
 
 function parseCommand(args: readonly string[]): AccessCommand | null {
   const [channel, sender, operation, cohortName] = args;
   if (channel !== 'telegram' && channel !== 'whatsapp') return null;
-  if (channel === 'telegram' && sender === 'report' && args.length === 2) return { channel, operation: 'report' };
+  if (channel === 'telegram' && (sender === 'report' || sender === 'list') && args.length === 2) return sender === 'report' ? { channel, operation: 'report' } : { channel, operation: 'list' };
   const senderPattern = channel === 'telegram' ? /^[1-9]\d{0,19}$/u : /^user:[^\s\x00-\x1f\x7f]{1,256}$/u;
   if (!sender || !senderPattern.test(sender)) return null;
   if (channel === 'telegram' && operation === 'invite' && args.length === 4) {
@@ -29,6 +30,7 @@ if (!command) {
     'Use access:manage <telegram|whatsapp> <sender-id> <active|inactive|status>.',
     `Use access:manage telegram <sender-id> invite <${pilotCohorts.join('|')}>.`,
     'Use access:manage telegram report.',
+    'Use access:manage telegram list.',
   ].join('\n'));
   process.exitCode = 1;
 } else {
@@ -41,7 +43,11 @@ if (!command) {
     try {
       const subscriptions = new SubscriptionAccess(pool, key, (current) => current.provider === 'telegram'
         ? bootstrap.has(current.senderId) : current.senderId === process.env.WHATSAPP_CREATOR_ID && process.env.WHATSAPP_SUBSCRIPTION_ACTIVE === 'true');
-      if (operation === 'report') {
+      if (operation === 'list') {
+        const senders = await subscriptions.activeSenders('telegram', accountId, bootstrap);
+        for (const senderId of senders.sort((a, b) => a.localeCompare(b))) console.log(senderId);
+        console.error(`${senders.length} active members.`);
+      } else if (operation === 'report') {
         const pilot = new PilotEnrollmentStore(pool, key, subscriptions);
         const rows = await pilot.report(accountId);
         console.log(JSON.stringify(rows.map(({ cohort, invited, joined, activated, repeatUsers, firstInviteDay }) => ({

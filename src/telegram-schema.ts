@@ -80,6 +80,8 @@ const workerColumns = [
   'telegram_group_messages.sealed_sender_name', 'telegram_group_messages.sealed_text', 'telegram_group_messages.sent_at',
   'telegram_group_messages.created_at', 'telegram_group_messages.expires_at',
   'telegram_group_optouts.chat_key', 'telegram_group_optouts.sender_key',
+  'demo_window_usage.window_start', 'demo_window_usage.requests', 'demo_guest_usage.window_start', 'demo_guest_usage.subject_key',
+  'demo_guest_usage.requests', 'demo_guest_events.window_start', 'demo_guest_events.event_key',
 ] as const;
 export type TelegramWorkerColumn = typeof workerColumns[number];
 
