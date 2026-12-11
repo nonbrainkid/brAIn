@@ -5,6 +5,7 @@ import { BrainAgent, type AgentReply } from './agent.js';
 import { ownerAccessCommand } from './access-commands.js';
 import { agentMessages, demoGuestReply, guestReply } from './agent-messages.js';
 import { noteCommand, noteLinksCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
+import { isPhotoInput, notePhotoButtonData, notePhotoShowCommand, photoNoteCommand, type PhotoShowReply } from './note-photo.js';
 import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { calendarAvailabilityIntent } from './calendar-availability-intent.js';
 import { ClarificationStore } from './clarifications.js';
@@ -196,13 +197,14 @@ process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 
 type NoteExportReply = NonNullable<Awaited<ReturnType<typeof noteExportCommand>>>;
-type TelegramReply = AgentReply & Pick<NoteExportReply, 'document' | 'beforeDocumentSend'>
+type TelegramReply = AgentReply & Pick<NoteExportReply, 'document' | 'beforeDocumentSend'> & Pick<PhotoShowReply, 'photo'>
   & { emergencyHelp?: true; measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void>; edit?: true; followUp?: AgentReply };
 const retryScheduled = Symbol('retry scheduled');
 
 async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Promise<TelegramReply | typeof retryScheduled | null> {
   const text = event.input.kind === 'text' && event.provenance === 'direct' ? event.input.text.trim() : '';
-  const naturalNoteWork = event.noteWorkPromptMessageId !== undefined && !text.startsWith('/');
+  // A photo is never an answer to a note-work prompt: it is only captured as a note.
+  const naturalNoteWork = event.noteWorkPromptMessageId !== undefined && !text.startsWith('/') && !isPhotoInput(event);
   const isStart = /^\/start(?:@[\w_]+)?(?:\s|$)/u.test(text);
   const identity = { accountId: telegramAccount, senderId: event.senderId };
   const entitlement = { provider: 'telegram' as const, ...identity };
@@ -623,6 +625,34 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
       if (outcome === 'total-limit') return { text: demoGuestReply(language, { kind: 'busy' }) };
     }
   }
+  // Photos are captured as notes and nothing else. These two handlers answer every photo and every "show photo" button,
+  // and nothing below this point (the planner, tasks, reminders, calendar, tools) ever sees a photo.
+  const photoLanguage = async () => (await profiles.get(identity)).language ?? event.languageHint ?? 'ru';
+  const photoShowReply = await notePhotoShowCommand(event, {
+    key, accountId: telegramAccount, subject, store: secondBrain, language: photoLanguage, checkAccess,
+  }).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return { text: agentMessages(event.languageHint).inactive };
+    throw error;
+  });
+  if (photoShowReply) return photoShowReply;
+  const photoReply = await photoNoteCommand(event, {
+    subject, captureSourceKey, store: secondBrain, language: photoLanguage, checkAccess,
+    allowModel: async () => {
+      await checkAccess();
+      return usageLedger.allowAttempt(event, modelLimit);
+    },
+    download: async (fileId) => {
+      await checkAccess();
+      return telegram.downloadPhoto(fileId);
+    },
+    describe: planner ? (instructions, bytes, mimeType, report) => planner.describeImage(instructions, bytes, mimeType, report) : undefined,
+    reportUsage: (usage) => usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed')),
+  }).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return { text: agentMessages(event.languageHint).inactive };
+    throw error;
+  });
+  if (photoReply) return photoReply;
+  if (isPhotoInput(event)) return null;
   const exportReply = await noteExportCommand(event, { subject, store: secondBrain, checkAccess }).catch((error: unknown) => {
     if (error instanceof SubscriptionInactiveError) return { text: agentMessages().inactive };
     throw error;
@@ -800,6 +830,7 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
         return allowed;
       };
       try {
+        if (event.input.kind !== 'text' && event.input.kind !== 'voice') return typedFallback;
         const content = event.input.kind === 'text' ? event.input : { kind: 'audio' as const, ...await telegram.downloadVoice(event.input.fileId) };
         fields = await planner.extractNoteWork({ content, timezone, receivedAt: event.receivedAt, missing, allowModel: allowNoteWorkModel, reportUsage });
       } catch (error) {
@@ -891,8 +922,11 @@ async function replyFor({ event, id, leaseId }: InboxJob, lease: JobLease): Prom
     } };
   }
   const vault: NoteVault = { store: secondBrain, subject };
+  const photoMessages = agentMessages(await photoLanguage());
   const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess,
-    writer: noteWriter, allowModel, reportUsage });
+    writer: noteWriter, allowModel, reportUsage,
+    photoButton: (noteId) => notePhotoButtonData(key, identity, noteId),
+    photoLabels: { prefix: photoMessages.photoListPrefix, button: photoMessages.photoShowButton } });
   if (noteReply) return noteReply;
   const settings = await notionSettings();
   const profile = await profiles.get(identity);
@@ -1071,6 +1105,36 @@ async function sendNoteDocument(job: InboxJob, lease: JobLease, reply: TelegramR
   }
 }
 
+async function sendNotePhoto(job: InboxJob, lease: JobLease, reply: TelegramReply): Promise<void> {
+  const { id, leaseId, event } = job;
+  // The file_id only ever goes back to the private chat of the note's owner who pressed the signed button.
+  if (event.provider !== 'telegram' || event.provenance !== 'direct' || event.chatId !== event.senderId || !reply.photo) {
+    throw new Error('The photo reply is invalid.');
+  }
+  await lease.check();
+  if (!await inbox.reserveReplyDispatch(id, leaseId)) return;
+  try {
+    try {
+      await telegram.sendPhoto(event.chatId, reply.photo.fileId);
+    } catch (error) {
+      if (error instanceof TelegramBotApiError && error.status === 429) {
+        await inbox.retry(id, leaseId, error.retryAfterSeconds);
+        return;
+      }
+      await lease.check();
+      // Telegram refused the file_id (expired or invalid): say so. Anything else is uncertain and is not resent.
+      const refused = error instanceof TelegramBotApiError && [400, 403, 404].includes(error.status ?? 0);
+      if (!refused) console.warn('Telegram photo delivery could not be confirmed. The photo will not be resent automatically.');
+      await telegram.sendText(event.chatId, refused ? reply.text : agentMessages(event.languageHint).inputUnavailable).catch(() => undefined);
+      await inbox.complete(id, leaseId);
+      return;
+    }
+    await inbox.completeWithReply(id, leaseId, 'setup');
+  } catch (error) {
+    if (!(error instanceof JobLeaseLostError)) console.warn('Telegram photo completion could not be recorded.');
+  }
+}
+
 async function processJob(job: InboxJob): Promise<void> {
   const { id, leaseId, event } = job;
   const lease = new JobLease(() => inbox.renew(id, leaseId));
@@ -1117,6 +1181,10 @@ ${line}`;
     }
     if (reply.document) {
       await sendNoteDocument(job, lease, reply);
+      return;
+    }
+    if (reply.photo) {
+      await sendNotePhoto(job, lease, reply);
       return;
     }
     if (reply.bindReplyPrompt) {

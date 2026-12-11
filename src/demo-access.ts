@@ -67,6 +67,8 @@ export function demoEndLabel(window: DemoWindow, language: NonNullable<PlannerIn
 
 /** A guest request is a message that can spend model quota. Start, privacy, data and plain settings commands are free. */
 export function countsAsGuestRequest(event: { input: { kind: string; text?: string }; provenance: string }): boolean {
+  // A photo calls the model whether it is direct or forwarded, so a forward cannot be a free request.
+  if (event.input.kind === 'photo') return true;
   if (event.provenance !== 'direct') return false;
   if (event.input.kind === 'voice') return true;
   if (event.input.kind !== 'text') return false;

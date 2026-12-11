@@ -23,6 +23,10 @@ type NoteCommandOptions = {
   writer?: GeminiNoteWriter | null;
   allowModel?: AgentAccount['allowModel'];
   reportUsage?: AgentAccount['reportUsage'];
+  /** Signed callback data for the "show photo" button of a photo note. Without it the card has no such button. */
+  photoButton?: (noteId: string) => string;
+  /** Marks photo notes in lists, in the user's language. */
+  photoLabels?: { prefix: string; button: string };
 };
 
 type NoteLinksCommandOptions = {
@@ -248,7 +252,8 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
     const notes = await store.recall(subject, command.query, 8);
     await checkLease();
     if (!notes.length) return { text: 'Заметки не найдены. Напиши /note и текст или надиктуй «Запиши заметку…».' };
-    return { text: notes.map((note) => `• ${boundNoteText(note.title, 100)}${tagsLine(note)}\n/note-show ${note.id}`).join('\n\n') };
+    const photoPrefix = options.photoLabels?.prefix ?? 'Фото ·';
+    return { text: notes.map((note) => `• ${note.photo ? `${photoPrefix} ` : ''}${boundNoteText(note.title, 100)}${tagsLine(note)}\n/note-show ${note.id}`).join('\n\n') };
   }
   const note = await store.get(subject, command.id);
   await checkLease();
@@ -279,6 +284,7 @@ export async function noteCommand(event: ChannelEvent, options: NoteCommandOptio
         { text: 'Связанные заметки', data: `n:l:${note.id}` },
         { text: 'Скачать Markdown', data: `n:x:${note.id}` },
         { text: 'Скопировать в Notion', data: `n:p:${note.id}` },
+        ...(note.photo && options.photoButton ? [{ text: options.photoLabels?.button ?? 'Показать фото', data: options.photoButton(note.id) }] : []),
       ] } : {}),
   };
 }

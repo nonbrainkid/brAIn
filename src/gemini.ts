@@ -129,6 +129,21 @@ const forwardedInviteRules = [
   'Ask for the exact date if the forwarded invite uses relative dates such as tomorrow or next Thursday. The sender’s reference date is unknown. A relative date in the direct command or its clarification answer uses the normal supplied time context. Interpret clock times without an explicit timezone in the user’s configured IANA timezone.',
 ].join('\n');
 
+export const imageKinds = ['board', 'slide', 'handwriting', 'document', 'screenshot', 'photo'] as const;
+export type ImageKind = typeof imageKinds[number];
+const imageDescriptionOutput = z.strictObject({
+  title: z.string(), text: z.string(), description: z.string(), kind: z.enum(imageKinds),
+});
+export type ImageDescription = z.infer<typeof imageDescriptionOutput>;
+const imageDescriptionSchema = objectSchema({
+  title: { type: 'string' },
+  text: { type: 'string' },
+  description: { type: 'string' },
+  kind: { type: 'string', enum: [...imageKinds] },
+});
+const imageMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+const maxImageBytes = 10 * 1024 * 1024;
+
 export const generatedResponse = z.object({ candidates: z.tuple([z.object({
   finishReason: z.literal('STOP'),
   content: z.object({ parts: z.array(z.object({ text: z.string().optional(), thought: z.boolean().optional() })) }),
@@ -384,6 +399,64 @@ export class GeminiPlanner implements Planner {
     const text = parsed.data.candidates[0].content.parts.filter((part) => !part.thought).map((part) => part.text ?? '').join('').trim();
     if (!text) throw new GeminiPlannerError('Invalid group summary response', 502);
     return text;
+  }
+
+  /**
+   * One photo in, one structured transcription out. No tools, no stored context, and the instructions treat everything
+   * in the image as data to transcribe. The caller decides what to do with the result: it only ever becomes note text.
+   */
+  async describeImage(instructions: string, bytes: Uint8Array, mimeType: string,
+    reportUsage?: (usage: ModelUsage) => Promise<void>): Promise<ImageDescription> {
+    try {
+      return await this.#describeImage(instructions, bytes, mimeType, reportUsage);
+    } catch (error) {
+      if (!this.#fallback || !(error instanceof GeminiPlannerError) || ![502, 503].includes(error.status ?? 0)) throw error;
+      return this.#fallback.#describeImage(instructions, bytes, mimeType, reportUsage);
+    }
+  }
+
+  async #describeImage(instructions: string, bytes: Uint8Array, mimeType: string,
+    reportUsage?: (usage: ModelUsage) => Promise<void>): Promise<ImageDescription> {
+    if (bytes.byteLength === 0 || bytes.byteLength > maxImageBytes) throw new GeminiPlannerError('Image size is not supported', 422);
+    const type = imageMimeTypes.has(mimeType) ? mimeType : 'image/jpeg';
+    let response: Response;
+    try {
+      response = await this.request(this.#url, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': this.key },
+        body: JSON.stringify({ store: false, systemInstruction: { parts: [{ text: instructions }] },
+          contents: [{ role: 'user', parts: [{ inlineData: { mimeType: type, data: Buffer.from(bytes).toString('base64') } }] }],
+          generationConfig: { responseMimeType: 'application/json', responseJsonSchema: imageDescriptionSchema,
+            maxOutputTokens: 4096, temperature: 0.2 } }),
+        redirect: 'error', signal: AbortSignal.timeout(30_000),
+      });
+    } catch {
+      throw new GeminiPlannerError('Image description request failed', 503);
+    }
+    if (!response.ok) {
+      const { retryAfterSeconds, quota } = await readGeminiProviderError(response);
+      throw new GeminiPlannerError('Image description was rejected', response.status, retryAfterSeconds, quota);
+    }
+    let payload: unknown;
+    try { payload = await response.json(); }
+    catch { throw new GeminiPlannerError('Invalid image description response', 502); }
+    const measured = usageMetadata.safeParse(payload);
+    if (measured.success && reportUsage) {
+      const used = measured.data.usageMetadata;
+      await reportUsage({ model: this.model, inputTokens: used.promptTokenCount, outputTokens: used.candidatesTokenCount,
+        thinkingTokens: used.thoughtsTokenCount, totalTokens: used.totalTokenCount,
+        // Image tokens are neither text nor audio, so no text/audio split is claimed.
+        ...classifyPromptTokens(used.promptTokenCount, used.promptTokensDetails, true) });
+    }
+    const parsed = generatedResponse.safeParse(payload);
+    if (!parsed.success) throw new GeminiPlannerError('Invalid image description response', 502);
+    try {
+      const encoded = parsed.data.candidates[0].content.parts.filter((part) => !part.thought).map((part) => part.text ?? '').join('');
+      const output = imageDescriptionOutput.safeParse(JSON.parse(encoded));
+      if (output.success) return output.data;
+    } catch {
+      // Unparseable structured output is an unreadable image, never a guess.
+    }
+    throw new GeminiPlannerError('Invalid image description response', 502);
   }
 
   async extractNoteWork(input: NoteWorkLanguageInput): Promise<NoteWorkFields> {

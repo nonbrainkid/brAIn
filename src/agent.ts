@@ -509,6 +509,10 @@ export class BrainAgent {
   }
 
   async respond(event: ChannelEvent, account: AgentAccount, loadVoice: VoiceLoader): Promise<AgentReply> {
+    // A photo is only ever captured as a note by its own handler. It must never be planned, whatever its text or caption says.
+    if (event.input.kind === 'photo' || event.input.kind === 'image-document') {
+      return asReply(assistantCopy[account.language ?? event.languageHint ?? 'en'].nothingPending);
+    }
     const direct = event.provenance === 'direct' && event.input.kind !== 'decision';
     if (!direct || !this.conversations || (account.isActive && !await account.isActive())) {
       return this.#respond(event, account, loadVoice);
@@ -1793,6 +1797,7 @@ export class BrainAgent {
 
   async #content(input: Exclude<ChannelEvent['input'], { kind: 'decision' }>, load: VoiceLoader): Promise<PlannerInput['content']> {
     if (input.kind === 'text') return input;
+    if (input.kind !== 'voice') throw new Error('Only text and voice requests can be planned');
     const audio = await load(input.fileId);
     return { kind: 'audio', ...audio };
   }

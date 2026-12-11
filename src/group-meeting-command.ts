@@ -197,7 +197,7 @@ function parseCommand(event: ChannelEvent, transcript?: string): Command | null 
     return book ? { kind: 'book', args: `${book[1]} ${book[2]} ${book[3]}` } : null;
   }
   if (event.groupGuestCountPromptMessageId !== undefined
-    && (event.input.kind === 'voice' || !event.input.text.trim().startsWith('/'))) {
+    && (event.input.kind === 'voice' || (event.input.kind === 'text' && !event.input.text.trim().startsWith('/')))) {
     return { kind: 'guest-count', args: event.input.kind === 'text' ? event.input.text : '' };
   }
   if (event.input.kind === 'voice') {

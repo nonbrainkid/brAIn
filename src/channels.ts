@@ -35,6 +35,10 @@ export interface ChannelEvent {
   input:
     | { kind: 'text'; text: string }
     | { kind: 'voice'; fileId: string; durationSeconds: number }
+    // A Telegram photo. It is only ever captured as a note, never planned or turned into an action.
+    | { kind: 'photo'; fileId: string; fileSize?: number; caption?: string }
+    // An image sent as a file. It only gets a reply asking to resend it as a photo.
+    | { kind: 'image-document' }
     | { kind: 'decision'; callbackId: string; data: string };
 }
 

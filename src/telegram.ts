@@ -33,6 +33,13 @@ const botPrompt = directReplySource.extend({
   message_id: telegramId,
   text: z.string().max(4096),
 });
+export const maxPhotoBytes = 10 * 1024 * 1024;
+const photoSize = z.object({
+  file_id: z.string().min(1).max(256),
+  width: z.number().int().positive().max(100_000),
+  height: z.number().int().positive().max(100_000),
+  file_size: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+});
 const message = z.object({
   chat: privateChat,
   from: sender,
@@ -43,9 +50,25 @@ const message = z.object({
     duration: z.number().int().nonnegative(),
   }).optional(),
   contact: z.object({ phone_number: z.string().min(5).max(32), user_id: telegramId.optional() }).passthrough().optional(),
+  photo: z.array(photoSize).min(1).max(16).optional(),
+  caption: z.string().max(1024).optional(),
+  document: z.object({ mime_type: z.string().max(128).optional() }).optional(),
   forward_origin: z.object({}).optional(),
   reply_to_message: z.unknown().optional(),
 }).passthrough();
+
+type PhotoSize = z.infer<typeof photoSize>;
+
+/** The largest size Telegram sent that is within the download cap. If every size is over it, the largest is kept so the caller can say "too large". */
+function chosenPhoto(sizes: readonly PhotoSize[]): PhotoSize {
+  const better = (best: PhotoSize, next: PhotoSize) => {
+    const [bestArea, nextArea] = [best.width * best.height, next.width * next.height];
+    return nextArea > bestArea || (nextArea === bestArea && (next.file_size ?? 0) > (best.file_size ?? 0)) ? next : best;
+  };
+  const allowed = sizes.filter((size) => size.file_size === undefined || size.file_size <= maxPhotoBytes);
+  const pool = allowed.length ? allowed : sizes;
+  return pool.reduce(better);
+}
 const callback = z.object({
   id: z.string().min(1),
   from: sender,
@@ -109,15 +132,15 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
 
   if (!incoming || callback_query) return null;
   const content = incoming.voice;
-  const normalized = {
+  const base = {
     ...envelope,
     receivedAt: new Date(incoming.date * 1000).toISOString(),
     chatId: String(incoming.chat.id),
     senderId: String(incoming.from.id),
     ...languageHint(incoming.from.language_code),
-    ...attachedBotPrompt(incoming, botId),
     provenance: incoming.forward_origin ? 'forwarded' as const : 'direct' as const,
   };
+  const normalized = { ...base, ...attachedBotPrompt(incoming, botId) };
   if (content) {
     return {
       ...normalized,
@@ -131,6 +154,17 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
       ...(incoming.contact.user_id === undefined ? {} : { userId: String(incoming.contact.user_id) }) },
       input: { kind: 'text', text: '/calls-contact' } };
   }
+  if (incoming.photo) {
+    const photo = chosenPhoto(incoming.photo);
+    const caption = incoming.caption?.trim();
+    // Never an answer to a bot prompt: a photo is only captured as a note.
+    return {
+      ...base,
+      input: { kind: 'photo', fileId: photo.file_id, ...(photo.file_size === undefined ? {} : { fileSize: photo.file_size }),
+        ...(caption ? { caption } : {}) },
+    };
+  }
+  if (incoming.document?.mime_type?.toLowerCase().startsWith('image/')) return { ...base, input: { kind: 'image-document' } };
   if (!incoming.text) return null;
   const event: ChannelEvent = { ...normalized, input: { kind: 'text', text: incoming.text } };
   const meeting = isForwardedMeetingRequest(incoming.text);
@@ -191,6 +225,7 @@ const voiceFile = z.object({
   file_size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 const maxVoiceBytes = 8 * 1024 * 1024;
+const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
 
 export interface TelegramButton {
   text: string;
@@ -214,16 +249,15 @@ export class TelegramBotApiError extends Error {
   }
 }
 
-async function readVoiceBytes(response: Response): Promise<Buffer> {
+async function readLimitedBytes(response: Response, maxBytes: number, noun: 'voice' | 'photo'): Promise<Buffer> {
+  const limit = `Telegram ${noun === 'voice' ? 'voice note' : 'photo'} is larger than ${maxBytes / 1024 / 1024} MiB`;
   const reader = response.body?.getReader();
-  if (!reader) throw new TelegramBotApiError('Telegram voice download has no content');
+  if (!reader) throw new TelegramBotApiError(`Telegram ${noun} download has no content`);
   const chunks: Uint8Array[] = [];
   let total = 0;
   let finished = false;
   try {
-    if (Number(response.headers.get('content-length')) > maxVoiceBytes) {
-      throw new TelegramBotApiError('Telegram voice note is larger than 8 MiB', 413);
-    }
+    if (Number(response.headers.get('content-length')) > maxBytes) throw new TelegramBotApiError(limit, 413);
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
@@ -231,12 +265,12 @@ async function readVoiceBytes(response: Response): Promise<Buffer> {
         break;
       }
       total += value.byteLength;
-      if (total > maxVoiceBytes) throw new TelegramBotApiError('Telegram voice note is larger than 8 MiB', 413);
+      if (total > maxBytes) throw new TelegramBotApiError(limit, 413);
       chunks.push(value);
     }
   } catch (error) {
     if (error instanceof TelegramBotApiError) throw error;
-    throw new TelegramBotApiError('Telegram voice download failed');
+    throw new TelegramBotApiError(`Telegram ${noun} download failed`);
   } finally {
     if (!finished) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -344,13 +378,23 @@ export class TelegramBot implements ChannelSender {
     return this.#sendWithReceipt(chatId, 'sendDocument', body);
   }
 
-  async #sendWithReceipt(chatId: string, method: 'sendMessage' | 'sendDocument', body: Record<string, unknown> | FormData):
+  async #sendWithReceipt(chatId: string, method: 'sendMessage' | 'sendDocument' | 'sendPhoto', body: Record<string, unknown> | FormData):
   Promise<{ messageId: number }> {
     const receipt = privateMessageReceipt.safeParse(await this.#call(method, body, 'require-rejection'));
     if (!receipt.success || String(receipt.data.chat.id) !== chatId) {
       throw new TelegramBotApiError(`Telegram ${method} did not verify the private recipient and message ID`);
     }
     return { messageId: receipt.data.message_id };
+  }
+
+  /**
+   * Re-sends a photo the user already sent, by the Telegram file_id kept with their note. The file_id is only ever
+   * passed to the user's own private chat. An expired or invalid id comes back as a 400 TelegramBotApiError.
+   */
+  async sendPhoto(chatId: string, fileId: string): Promise<{ messageId: number }> {
+    assertPrivateRecipient(chatId);
+    if (!fileId || fileId.length > 256) throw new TelegramBotApiError('Invalid Telegram photo', 400);
+    return this.#sendWithReceipt(chatId, 'sendPhoto', { chat_id: chatId, photo: fileId });
   }
 
   async answerCallback(callbackId: string): Promise<void> {
@@ -401,12 +445,40 @@ export class TelegramBot implements ChannelSender {
       await response.body?.cancel().catch(() => undefined);
       throw new TelegramBotApiError('Telegram voice download returned an error', response.status);
     }
-    const bytes = await readVoiceBytes(response);
+    const bytes = await readLimitedBytes(response, maxVoiceBytes, 'voice');
     if (!hasOpusHeader(bytes)) throw new TelegramBotApiError('Telegram voice note must be Ogg Opus audio', 415);
     return { bytes, mimeType: 'audio/ogg' };
   }
 
-  async #call(method: 'sendMessage' | 'editMessageText' | 'sendDocument' | 'answerCallbackQuery' | 'getFile' | 'getMe' | 'sendInvoice'
+  /**
+   * Downloads one photo for recognition. Same host, redirect and timeout rules as the voice download.
+   * The bytes are held only in memory for the model call and are never stored.
+   */
+  async downloadPhoto(fileId: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+    const file = voiceFile.safeParse(await this.#call('getFile', { file_id: fileId }));
+    if (!file.success) throw new TelegramBotApiError('Telegram returned an invalid photo file reference', 422);
+    if ((file.data.file_size ?? 0) > maxPhotoBytes) throw new TelegramBotApiError('Telegram photo is larger than 10 MiB', 413);
+
+    let response: Response;
+    try {
+      response = await this.#request(`https://api.telegram.org/file/bot${this.#token}/${file.data.file_path}`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new TelegramBotApiError('Telegram photo download failed');
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new TelegramBotApiError('Telegram photo download returned an error', response.status);
+    }
+    const bytes = await readLimitedBytes(response, maxPhotoBytes, 'photo');
+    if (bytes.byteLength === 0) throw new TelegramBotApiError('Telegram photo download has no content', 422);
+    const declared = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    return { bytes, mimeType: declared && imageTypes.has(declared) ? declared : 'image/jpeg' };
+  }
+
+  async #call(method: 'sendMessage' | 'editMessageText' | 'sendDocument' | 'sendPhoto' | 'answerCallbackQuery' | 'getFile' | 'getMe' | 'sendInvoice'
     | 'answerPreCheckoutQuery' | 'refundStarPayment', body: Record<string, unknown> | FormData,
     errorHandling: 'standard' | 'require-rejection' = 'standard'): Promise<unknown> {
     let response: Response;

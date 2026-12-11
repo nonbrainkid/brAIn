@@ -46,8 +46,11 @@ const attachedDocument = z.strictObject({
 });
 export type NoteDocument = z.infer<typeof attachedDocument>;
 const captureKey = z.string().regex(/^[a-f0-9]{64}$/u);
+// The Telegram file_id of a photo note lives only inside the sealed payload. Image bytes are never stored.
+const photoFileId = z.string().min(1).max(256);
 const payloadSchema = noteDraftSchema.extend({
   document: attachedDocument.optional(), correctedSource: noteText.optional(), captureSourceKey: captureKey.optional(),
+  photoFileId: photoFileId.optional(),
 });
 type NotePayload = z.infer<typeof payloadSchema>;
 type NoteStatus = 'open' | 'cancelled';
@@ -55,6 +58,8 @@ export type SecondBrainNote = NoteDraft & {
   id: string; status: NoteStatus; receivedAt: string; lastEditedAt: string;
   documentId?: string; documentBinding?: string; publishedBodyHash?: string; url?: string;
   correctedSource?: string;
+  /** True for a note captured from a photo. The file_id itself is never part of the note object. */
+  photo?: true;
 };
 export type NoteExportSnapshot = {
   notes: SecondBrainNote[];
@@ -316,10 +321,12 @@ export class SecondBrain {
   }
 
   async create(subjectKey: string, operationId: string, draft: NoteDraft, receivedAt?: string,
-    captureSourceKey?: string): Promise<SecondBrainNote> {
+    captureSourceKey?: string, photo?: string): Promise<SecondBrainNote> {
     const authored = noteDraftSchema.parse(draft);
     const sourceKey = captureKey.optional().parse(captureSourceKey);
-    const payload: NotePayload = { ...authored, ...(sourceKey ? { captureSourceKey: sourceKey } : {}) };
+    const fileId = photoFileId.optional().parse(photo);
+    const payload: NotePayload = { ...authored, ...(sourceKey ? { captureSourceKey: sourceKey } : {}),
+      ...(fileId ? { photoFileId: fileId } : {}) };
     if (payload.mode === 'verbatim' && payload.body !== payload.source) throw new Error('Invalid verbatim note');
     const timestamp = z.iso.datetime({ offset: true }).parse(receivedAt ?? payload.receivedAt ?? new Date().toISOString());
     const operation = this.#operationKey(subjectKey, operationId);
@@ -347,6 +354,15 @@ export class SecondBrain {
       SELECT * FROM second_brain_notes WHERE subject_key = $1 AND id = $2
     `, [subjectKey, id]);
     return row ? this.#note(subjectKey, row) : null;
+  }
+
+  /** The Telegram file_id kept with an open photo note, for re-sending it to its owner. Null for any other note. */
+  async photoFileId(subjectKey: string, id: string): Promise<string | null> {
+    if (!noteId.safeParse(id).success) return null;
+    const { rows: [row] } = await this.pool.query<NoteRow>(`
+      SELECT * FROM second_brain_notes WHERE subject_key = $1 AND id = $2 AND status = 'open'
+    `, [subjectKey, id]);
+    return row ? this.#decode(subjectKey, row).photoFileId ?? null : null;
   }
 
   async exportNotes(subjectKey: string, ids: readonly string[]): Promise<NoteExportSnapshot | null> {
@@ -736,8 +752,8 @@ export class SecondBrain {
   }
 
   #note(subjectKey: string, row: NoteRow, decoded = this.#decode(subjectKey, row)): SecondBrainNote {
-    const { document, captureSourceKey: _captureSourceKey, ...payload } = decoded;
-    return { ...payload, id: row.id, status: row.status, receivedAt: row.received_at.toISOString(),
+    const { document, captureSourceKey: _captureSourceKey, photoFileId: fileId, ...payload } = decoded;
+    return { ...payload, ...(fileId ? { photo: true as const } : {}), id: row.id, status: row.status, receivedAt: row.received_at.toISOString(),
       lastEditedAt: row.updated_at.toISOString(), ...(document ? { documentId: document.id, url: document.url,
         ...(document.binding ? { documentBinding: document.binding } : {}),
         ...(document.publishedBodyHash ? { publishedBodyHash: document.publishedBodyHash } : {}) } : {}) };
