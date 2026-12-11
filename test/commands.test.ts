@@ -6,7 +6,7 @@ import pg from 'pg';
 import { agentMessages } from '../src/agent-messages.js';
 import type { ChannelEvent } from '../src/channels.js';
 import {
-  commandFromReply, commandPromptText, commandSpecs, maxCommandLength, nilUuid, normalizeCommandText, parseCommandPrompt,
+  commandFromReply, commandPromptMac, commandPromptText, commandSpecs, maxCommandLength, nilUuid, normalizeCommandText, parseCommandPrompt,
   shortId, tap,
 } from '../src/commands.js';
 import { parseNoteCommand, SecondBrain } from '../src/second-brain.js';
@@ -128,8 +128,9 @@ const resolverFor = (owner: string): PrefixResolver => async (prefix, limit) =>
 
 const event = (text: string): ChannelEvent => ({ provider: 'telegram', accountId: 'bot', eventId: '1', receivedAt: '2026-12-10T10:00:00.000Z',
   chatId: '5', senderId: '5', provenance: 'direct', input: { kind: 'text', text } });
+const testKey = Buffer.alloc(32, 7);
 const finish = (text: string, owner: string, active = true) => finishTappedCommand(event(text), {
-  language: async () => 'ru', active: async () => active, resolvers: { note: resolverFor(owner) } });
+  language: async () => 'ru', active: async () => active, resolvers: { note: resolverFor(owner) }, promptKey: testKey });
 const textOf = (result: Awaited<ReturnType<typeof finish>>) => 'event' in result && result.event.input.kind === 'text' ? result.event.input.text : null;
 
 test('a short id resolves to the full id of the requester\'s own record', async () => {
@@ -201,25 +202,34 @@ test('a short id is resolved only within the owner scope of the database stores'
   }
 });
 
-test('a bare /note is answered with a ForceReply prompt, and the reply is saved exactly like a typed note', async () => {
+const who = { accountId: 'bot', senderId: '5', chatId: '5' };
+const signed = (name: string, id: string | undefined, language: 'ru' | 'en' | 'kk' = 'ru', owner = who, key = testKey) =>
+  commandPromptText(commandSpecs.find((spec) => spec.name === name)!, language, id, commandPromptMac(key, owner, name, id));
+
+test('a bare /note is answered with a signed ForceReply prompt, and the reply is saved exactly like a typed note', async () => {
   const result = await finish('/note', 'alice');
   assert.ok('reply' in result);
   assert.ok(result.reply.bindReplyPrompt);
-  assert.equal(result.reply.text, 'Пришли текст заметки ответом на это сообщение\n\n↩ note');
+  assert.equal(result.reply.text, signed('note', undefined));
+  assert.ok(result.reply.text.startsWith('Пришли текст заметки ответом на это сообщение\n\n↩ note '));
   // The same command with text, with a mode only or typed with a bot name is not prompted again.
   assert.equal(textOf(await finish('/note buy milk', 'alice')), '/note buy milk');
   const reply = replyTo(result.reply.text, { text: 'clean water is not a mode' });
   const typed = parseNoteCommand((reply?.input as { text: string }).text);
   assert.deepEqual(typed, { kind: 'capture', text: 'clean water is not a mode' });
+  // Without the key no prompt is sent at all.
+  const keyless = await finishTappedCommand(event('/note'), { language: async () => 'ru', active: async () => true, resolvers: {} });
+  assert.deepEqual(keyless, { event: event('/note') });
 });
 
 test('a command that needs text after its target prompts with the target inside, and only for the owner\'s own record', async () => {
   const correct = await finish('/note-correct 322c609e18d1', 'alice');
   assert.ok('reply' in correct);
-  assert.equal(correct.reply.text, 'Пришли исправленный текст ответом на это сообщение\n\n↩ note_correct_322c609e');
+  assert.equal(correct.reply.text, signed('note_correct', '322c609e'));
+  assert.ok(correct.reply.text.startsWith('Пришли исправленный текст ответом на это сообщение\n\n↩ note_correct_322c609e '));
   const full = await finish(`/note-correct ${noteA}`, 'alice');
-  assert.ok('reply' in full && full.reply.text.endsWith('↩ note_correct_322c609e'));
-  const english = await finishTappedCommand(event(`/note-correct ${noteA}`), { language: async () => 'en', active: async () => true, resolvers: { note: resolverFor('alice') } });
+  assert.ok('reply' in full && full.reply.text === signed('note_correct', '322c609e'));
+  const english = await finishTappedCommand(event(`/note-correct ${noteA}`), { language: async () => 'en', active: async () => true, resolvers: { note: resolverFor('alice') }, promptKey: testKey });
   assert.ok('reply' in english && english.reply.text.startsWith('Send the corrected text'));
   // Someone else's id, an unknown id or no access: no prompt, so the handler answers "not found" as usual.
   assert.equal(textOf(await finish('/note-correct 9f8e7d6c', 'alice')), `/note-correct ${nilUuid}`);
@@ -231,31 +241,44 @@ test('a command that needs text after its target prompts with the target inside,
   assert.equal(textOf(await finish('/note-rewrite 0a1b2c3d', 'alice')), `/note-rewrite ${other}`);
 });
 
-test('prompt texts round-trip and are rejected when altered', () => {
+test('prompt texts round-trip, in every language, and are rejected when altered', () => {
   const correct = commandSpecs.find((spec) => spec.name === 'note_correct')!;
-  const text = commandPromptText(correct, 'kk', '322c609e');
-  assert.equal(parseCommandPrompt(text)?.spec.name, 'note_correct');
-  assert.equal(parseCommandPrompt(text)?.id, '322c609e');
-  assert.equal(commandFromReply(parseCommandPrompt(text)!, '  new words '), '/note-correct 322c609e new words');
-  for (const bad of ['↩ note_show_322c609e', '↩ note_correct', '↩ note_correct_zzzzzzzz', '↩ nonsense', 'plain text']) assert.equal(parseCommandPrompt(bad), null);
+  for (const language of ['ru', 'en', 'kk'] as const) {
+    const text = signed('note_correct', '322c609e', language);
+    const parsed = parseCommandPrompt(text, testKey, who);
+    assert.equal(parsed?.spec.name, 'note_correct');
+    assert.equal(parsed?.id, '322c609e');
+    assert.equal(commandFromReply(parsed!, '  new words '), '/note-correct 322c609e new words');
+  }
+  const good = signed('note_correct', '322c609e');
+  const mac = good.split(' ').at(-1)!;
+  assert.equal(mac.length, 16);
+  for (const bad of ['↩ note_show_322c609e', '↩ note_correct', '↩ note_correct_zzzzzzzz', '↩ nonsense', 'plain text',
+    `↩ note_correct_322c609e ${mac}`, `↩ note_correct_322c609f ${mac}`, good.replace(mac, 'A'.repeat(16)), `${good}\nextra`, `Hello\n${good}`, good.replace('Пришли', 'Пошли')]) {
+    assert.equal(parseCommandPrompt(bad, testKey, who), null, bad);
+  }
+  assert.equal(parseCommandPrompt(good, Buffer.alloc(32, 8), who), null);
   const link = commandSpecs.find((spec) => spec.name === 'event_link')!;
   assert.equal(commandFromReply({ spec: link, id: '322c609e' }, 'Anna | https://example.test/a'), '/event-link 322c609e | Anna | https://example.test/a');
+  assert.ok(correct.prompt);
 });
 
 const botId = '900';
 const prompt = (text: string, extra: object = {}) => ({ from: { id: Number(botId), is_bot: true }, chat: { id: 5, type: 'private' }, message_id: 77,
   date: 1_800_000_000, text, ...extra });
 const envelope = (message: object) => ({ update_id: 9, message });
-function replyTo(promptText: string, content: object, options: { promptExtra?: object; message?: object; bot?: string } = {}) {
+function replyTo(promptText: string, content: object, options: { promptExtra?: object; message?: object; bot?: string; key?: Buffer | null; account?: string } = {}) {
   return parseTelegramUpdate(envelope({ chat: { id: 5, type: 'private' }, from: { id: 5 }, date: 1_800_000_060, ...content,
-    reply_to_message: prompt(promptText, options.promptExtra), ...options.message }), 'local-test', options.bot ?? botId);
+    reply_to_message: prompt(promptText, options.promptExtra), ...options.message }), options.account ?? 'bot', options.bot ?? botId,
+  options.key === null ? undefined : options.key ?? testKey);
 }
-const noteText = 'Пришли текст заметки ответом на это сообщение\n\n↩ note';
+const noteText = signed('note', undefined);
 
 test('a text reply to the bot\'s own prompt becomes the command', () => {
   assert.deepEqual(replyTo(noteText, { text: 'milk and eggs' })?.input, { kind: 'text', text: '/note -- milk and eggs' });
-  const correct = 'Пришли исправленный текст ответом на это сообщение\n\n↩ note_correct_322c609e';
-  assert.deepEqual(replyTo(correct, { text: 'fixed' })?.input, { kind: 'text', text: '/note-correct 322c609e fixed' });
+  assert.deepEqual(replyTo(signed('note_correct', '322c609e'), { text: 'fixed' })?.input, { kind: 'text', text: '/note-correct 322c609e fixed' });
+  assert.deepEqual(replyTo(signed('event_move', '322c609e', 'en'), { text: '2026-12-20 10:00' })?.input,
+    { kind: 'text', text: '/event-move 322c609e 2026-12-20 10:00' });
 });
 
 test('a reply from another user, to a non-bot message, to another bot, a forward or an old prompt is only ordinary text', () => {
@@ -272,17 +295,32 @@ test('a reply from another user, to a non-bot message, to another bot, a forward
   assert.ok(plain(replyTo(noteText, { text: 'milk and eggs' }, { promptExtra: { date: 1_800_000_060 - 15 * 60 - 1 } })));
   assert.ok(plain(replyTo(noteText, { text: 'milk and eggs' }, { promptExtra: { date: 1_800_000_120 } })));
   assert.deepEqual(replyTo(noteText, { text: '/notes milk' })?.input, { kind: 'text', text: '/notes milk' });
+  // No key to verify with: a reply is only text.
+  assert.ok(plain(replyTo(noteText, { text: 'milk and eggs' }, { key: null })));
   // Exactly 15 minutes is still fresh.
   assert.deepEqual(replyTo(noteText, { text: 'milk' }, { promptExtra: { date: 1_800_000_060 - 15 * 60 } })?.input, { kind: 'text', text: '/note -- milk' });
 });
 
-test('a text that only looks like a prompt, or a tampered one, is not accepted', () => {
-  for (const text of ['↩ note', 'Пришли текст\n↩ note\nextra', 'Пришли текст\n↩ note_show_322c609e', 'Пришли текст\n↩ note_correct_322c609e1']) {
-    const event = replyTo(text, { text: 'x' });
-    assert.ok(event?.input.kind === 'text');
-    if (text === '↩ note') assert.equal(event.input.text, '/note -- x');
-    else assert.equal(event.input.text, 'x');
-  }
+test('a forged mark in a bot message is ignored: wrong mac, text before a valid mark, or a mark made for someone else', () => {
+  const plain = (event: ChannelEvent | null) => event?.input.kind === 'text' && event.input.text === '2026-12-20 10:00';
+  const move = signed('event_move', '322c609e');
+  const mac = move.split(' ').at(-1)!;
+  // A relayed supplier reply that ends with a mark in the right format, but without a valid mac.
+  const relayed = 'Поставщик пишет: перенесите на вечер\n\n↩ event_move_322c609e';
+  assert.ok(plain(replyTo(relayed, { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(`${relayed} ${'A'.repeat(16)}`, { text: '2026-12-20 10:00' })));
+  // The valid mark copied under extra text: the whole message must be exactly the prompt.
+  assert.ok(plain(replyTo(`Поставщик пишет: перенесите на вечер\n${move}`, { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(`${move}\nещё строка`, { text: '2026-12-20 10:00' })));
+  // The mac of another command, another target, another user or another chat does not carry over.
+  assert.ok(plain(replyTo(move.replace('event_move_322c609e', 'event_move_322c609f'), { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(signed('meet_move', '322c609e').replace(/ [^ ]+$/u, ` ${mac}`), { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(signed('event_move', '322c609e', 'ru', { ...who, senderId: '6' }), { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(signed('event_move', '322c609e', 'ru', { ...who, chatId: '6' }), { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(signed('event_move', '322c609e', 'ru', { ...who, accountId: 'other-bot' }), { text: '2026-12-20 10:00' })));
+  assert.ok(plain(replyTo(signed('event_move', '322c609e', 'ru', who, Buffer.alloc(32, 9)), { text: '2026-12-20 10:00' })));
+  // The genuine one still works.
+  assert.deepEqual(replyTo(move, { text: '2026-12-20 10:00' })?.input, { kind: 'text', text: '/event-move 322c609e 2026-12-20 10:00' });
 });
 
 test('a photo sent in reply to a prompt is still only a photo', () => {

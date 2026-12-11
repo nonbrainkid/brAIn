@@ -33,6 +33,8 @@ export async function pollTelegramBatch(options: {
   emergency?: { handle(update: unknown): Promise<boolean> };
   allowedUpdates?: readonly string[];
   request?: typeof fetch;
+  /** Verifies the marks of command prompts (the inbox key). */
+  promptKey?: Buffer;
 }): Promise<number | undefined> {
   const botId = telegramBotId(options.token);
   const token = encodeURIComponent(options.token).replace('%3A', ':');
@@ -86,7 +88,7 @@ export async function pollTelegramBatch(options: {
     }
     // A payment failure leaves the cursor in place, so Telegram delivers the update again.
     if (!grouped && !(await options.emergency?.handle(update)) && !(await options.payments?.handle(update))) {
-      const event = parseTelegramUpdate(update, options.account, botId);
+      const event = parseTelegramUpdate(update, options.account, botId, options.promptKey);
       if (event) await options.enqueue(event);
     }
     next = update.update_id + 1;

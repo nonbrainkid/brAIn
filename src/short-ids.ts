@@ -1,7 +1,7 @@
 import type { AgentReply } from './agent.js';
 import type { ChannelEvent } from './channels.js';
 import {
-  commandPromptFor, commandPromptText, leadingShortId, longShortId, nilUuid, parseKnownCommand, type CommandIdKind,
+  commandPromptFor, commandPromptMac, commandPromptText, leadingShortId, longShortId, nilUuid, parseKnownCommand, type CommandIdKind,
 } from './commands.js';
 import type { BotLanguage } from './telegram-profiles.js';
 
@@ -15,6 +15,8 @@ export interface TappedCommandOptions {
   resolvers: Partial<Record<CommandIdKind, PrefixResolver>>;
   /** Channels without ForceReply (WhatsApp) skip the prompts and keep the usage text. Default true. */
   prompts?: boolean;
+  /** The inbox key that signs prompt marks. Without it no prompt is sent. */
+  promptKey?: Buffer;
 }
 
 export type TappedCommandResult = { event: ChannelEvent } | { reply: AgentReply };
@@ -48,8 +50,9 @@ export async function finishTappedCommand(event: ChannelEvent, options: TappedCo
     current = text.replace(/^(\/\S+\s+)\S+/u, (_, head: string) => `${head}${ids[0] ?? nilUuid}`);
   }
   const prompt = commandPromptFor(current);
-  if (prompt && options.prompts !== false && await options.active() && await ownsTarget(current, prompt, options)) {
-    return { reply: { text: commandPromptText(prompt.spec, await options.language(), prompt.id), bindReplyPrompt: async () => undefined } };
+  if (prompt && options.prompts !== false && options.promptKey && await options.active() && await ownsTarget(current, prompt, options)) {
+    return { reply: { text: commandPromptText(prompt.spec, await options.language(), prompt.id,
+      commandPromptMac(options.promptKey, { accountId: event.accountId, senderId: event.senderId, chatId: event.chatId }, prompt.spec.name, prompt.id)), bindReplyPrompt: async () => undefined } };
   }
   return current === text ? { event } : { event: { ...event, input: { kind: 'text', text: current } } };
 }

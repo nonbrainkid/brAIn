@@ -13,6 +13,8 @@ interface TelegramWebhookOptions {
   accountId: string;
   secret?: string;
   botId?: string;
+  /** Verifies the marks of command prompts (the inbox key). */
+  promptKey?: Buffer;
   enqueue: (event: ChannelEvent) => Promise<void>;
   /** Separate group-chat pipeline. Returns true when it consumed the update; the agent queue never sees it. */
   group?: (update: unknown) => Promise<boolean>;
@@ -157,7 +159,7 @@ export function makeHttp(options: TelegramWebhookOptions) {
         return reply.code(503).send();
       }
     }
-    const event = parseTelegramUpdate(request.body, options.accountId, options.botId);
+    const event = parseTelegramUpdate(request.body, options.accountId, options.botId, options.promptKey);
     if (event) {
       try {
         await options.enqueue(event);

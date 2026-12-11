@@ -6,6 +6,7 @@
  * id inside the name: `/note_show_322c609e`. The handlers keep matching their old hyphenated form (`/note-show <id>`), so
  * `normalizeCommandText` rewrites any accepted spelling into that form once, at ingress. Nothing else rewrites commands.
  */
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import type { BotLanguage } from './telegram-profiles.js';
 
 /** What a short id in a command name refers to. Each kind is resolved only among the requester's own records. */
@@ -215,21 +216,55 @@ export function commandPromptFor(text: string): { spec: CommandSpec; id?: string
 
 export const promptMark = '↩ ';
 
-/** The prompt the bot sends with ForceReply. Its last line names the command and target, so the reply needs no stored state. */
-export function commandPromptText(spec: CommandSpec, language: BotLanguage, id?: string): string {
-  return `${spec.prompt![language]}\n\n${promptMark}${spec.name}${id ? `_${id}` : ''}`;
+/** Who a prompt was sent to. The mark is bound to all three, so a mark cannot be moved to another user or chat. */
+export interface PromptOwner { accountId: string; senderId: string; chatId: string }
+
+const promptPurpose = 'force-reply command prompt v1';
+
+function promptKey(key: Buffer): Buffer {
+  return Buffer.from(hkdfSync('sha256', key, '', 'brAIn command prompt mark v1', 32));
 }
 
-/** Reads a bot prompt back. Only a prompt that `commandPromptText` could have produced is accepted. */
-export function parseCommandPrompt(promptText: string): { spec: CommandSpec; id?: string } | null {
-  const last = promptText.trimEnd().split('\n').at(-1) ?? '';
-  if (!last.startsWith(promptMark)) return null;
-  const word = last.slice(promptMark.length);
+/** Truncated HMAC (12 bytes, base64url) over the owner, the command, its target and the prompt's purpose. */
+export function commandPromptMac(key: Buffer, owner: PromptOwner, name: string, id?: string): string {
+  return createHmac('sha256', promptKey(key))
+    .update(JSON.stringify([owner.accountId, owner.senderId, owner.chatId, name, id ?? '', promptPurpose]))
+    .digest().subarray(0, 12).toString('base64url');
+}
+
+/**
+ * The prompt the bot sends with ForceReply. Its last line names the command and target and carries a MAC, so the reply needs no
+ * stored state and a line copied into any other message (a relayed supplier reply, a note body) is worthless.
+ */
+export function commandPromptText(spec: CommandSpec, language: BotLanguage, id: string | undefined, mac: string): string {
+  return `${spec.prompt![language]}\n\n${promptMark}${spec.name}${id ? `_${id}` : ''} ${mac}`;
+}
+
+const promptLanguages: readonly BotLanguage[] = ['ru', 'en', 'kk'];
+
+/**
+ * Reads a bot prompt back. Accepted only when the MAC in its last line was made for this owner, and when the WHOLE message is
+ * exactly what `commandPromptText` produces in one of the languages (nothing before, nothing after the mark).
+ */
+export function parseCommandPrompt(promptText: string, key: Buffer, owner: PromptOwner): { spec: CommandSpec; id?: string } | null {
+  const last = promptText.split('\n').at(-1) ?? '';
+  const marked = /^↩ ([a-z0-9_]+) ([A-Za-z0-9_-]{16})$/u.exec(last);
+  if (!marked) return null;
+  const word = marked[1]!;
+  let found: { spec: CommandSpec; id?: string } | null = null;
   const direct = byWord.get(word);
-  if (direct?.prompt && !direct.id && direct.name === word) return { spec: direct };
-  const tapped = /^(.+)_([0-9a-f]{8}|[0-9a-f]{12})$/u.exec(word);
-  const spec = tapped ? byWord.get(tapped[1]!) : undefined;
-  return tapped && spec?.prompt && spec.id && spec.name === tapped[1] ? { spec, id: tapped[2]! } : null;
+  if (direct?.prompt && !direct.id && direct.name === word) found = { spec: direct };
+  else {
+    const tapped = /^(.+)_([0-9a-f]{8}|[0-9a-f]{12})$/u.exec(word);
+    const spec = tapped ? byWord.get(tapped[1]!) : undefined;
+    if (tapped && spec?.prompt && spec.id && spec.name === tapped[1]) found = { spec, id: tapped[2]! };
+  }
+  if (!found) return null;
+  const actual = Buffer.from(marked[2]!);
+  const expected = Buffer.from(commandPromptMac(key, owner, found.spec.name, found.id));
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+  const whole = promptLanguages.some((language) => commandPromptText(found!.spec, language, found!.id, marked[2]!) === promptText);
+  return whole ? found : null;
 }
 
 /** The command a prompted reply stands for, exactly as if the user had typed it. A note keeps its default mode. */

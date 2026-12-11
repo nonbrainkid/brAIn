@@ -51,7 +51,7 @@ try {
       let stage = 'provider request';
       const started = performance.now();
       try {
-        const offset = await pollTelegramBatch({ token, account, offset: stored, signal: stopper.signal, emergency,
+        const offset = await pollTelegramBatch({ token, account, promptKey: inboxKey(), offset: stored, signal: stopper.signal, emergency,
           group: (update) => groupDigest.service.handleUpdate(update),
           payments: starsUpdates ? { handle: async (update) => { stage = 'payment handling'; return starsUpdates.handle(update); } } : undefined,
           enqueue: async (event) => {

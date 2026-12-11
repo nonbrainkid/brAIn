@@ -237,6 +237,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
   const tapped = await finishTappedCommand(event, {
     language: async () => (await profiles.get(identity)).language ?? event.languageHint ?? 'ru',
     active: isActive,
+    promptKey: key,
     resolvers: {
       note: (prefix, limit) => secondBrain.idsByPrefix(subject, prefix, limit),
       reminder: (prefix, limit) => oneOffReminders.idsByPrefix(subject, prefix, limit),

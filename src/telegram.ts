@@ -117,19 +117,20 @@ function attachedBotPrompt(incoming: z.infer<typeof message>, botId: string | un
  * text, as if it had been typed. Only a direct reply in the same private chat to a prompt the bot sent, at most 15 minutes ago, counts.
  * A reply that is itself a command is never wrapped.
  */
-function promptedCommand(incoming: z.infer<typeof message>, botId: string | undefined): string | null {
+function promptedCommand(incoming: z.infer<typeof message>, accountId: string, botId: string | undefined, key: Buffer | undefined): string | null {
   const reply = incoming.text;
-  if (!botId || !reply || reply.trimStart().startsWith('/') || incoming.chat.id !== incoming.from.id
+  if (!botId || !key || !reply || reply.trimStart().startsWith('/') || incoming.chat.id !== incoming.from.id
     || !directReplySource.safeParse(incoming).success) return null;
   const prompt = commandPromptSource.safeParse(incoming.reply_to_message);
   if (!prompt.success || String(prompt.data.from.id) !== botId || prompt.data.chat.id !== incoming.chat.id) return null;
   const age = incoming.date - prompt.data.date;
   if (age < 0 || age > commandPromptTtlSeconds) return null;
-  const parsed = parseCommandPrompt(prompt.data.text);
+  const parsed = parseCommandPrompt(prompt.data.text, key, { accountId, senderId: String(incoming.from.id), chatId: String(incoming.chat.id) });
   return parsed ? commandFromReply(parsed, reply) : null;
 }
 
-export function parseTelegramUpdate(input: unknown, accountId: string, botId?: string): ChannelEvent | null {
+/** `promptKey` (the inbox key) verifies the MAC of command prompts; without it a reply to a prompt is just text. */
+export function parseTelegramUpdate(input: unknown, accountId: string, botId?: string, promptKey?: Buffer): ChannelEvent | null {
   const parsed = update.safeParse(input);
   if (!parsed.success) return null;
 
@@ -186,7 +187,7 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
   if (incoming.document?.mime_type?.toLowerCase().startsWith('image/')) return { ...base, input: { kind: 'image-document' } };
   if (!incoming.text) return null;
   // The one place where every accepted spelling of a command (hyphen, underscore, tapped short id, @bot) becomes the handlers' form.
-  const text = promptedCommand(incoming, botId) ?? normalizeCommandText(incoming.text);
+  const text = promptedCommand(incoming, accountId, botId, promptKey) ?? normalizeCommandText(incoming.text);
   const event: ChannelEvent = { ...normalized, input: { kind: 'text', text } };
   const meeting = isForwardedMeetingRequest(text);
   const quote = (isEventQuoteCapture(text) || supplierEmailCapturePattern.test(text.trim())) && incoming.chat.id === incoming.from.id;

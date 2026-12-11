@@ -66,6 +66,7 @@ const app = makeHttp({
   accountId,
   secret,
   botId: secret && token ? telegramBotId(token) : undefined,
+  promptKey: key,
   enqueue: (event) => inbox.enqueue(event),
   group: groupDigest ? (update) => groupDigest.service.handleUpdate(update) : undefined,
   emergency,
