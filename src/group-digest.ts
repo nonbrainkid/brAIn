@@ -38,6 +38,7 @@ const groupMessage = z.object({
 }).passthrough();
 const memberUpdate = z.object({
   chat: groupChat,
+  old_chat_member: z.object({ status: z.string() }).passthrough().optional(),
   new_chat_member: z.object({ status: z.string(), user: z.object({ id: safeId }) }).passthrough(),
 }).passthrough();
 const groupUpdate = z.object({
@@ -58,11 +59,16 @@ const optinText = 'Хорошо, ваши сообщения в этой гру�
 const offText = 'Сводки выключены, все сохранённые сообщения этой группы удалены.';
 const alreadyOnText = 'Сводки в этой группе уже включены. Подробности — /privacy.';
 const onlyOwnerText = 'Выключить сводки может только тот, кто их включил.';
+export const greetingText = 'Привет! Я brAIn. Могу делать сводки этого чата. Включить их может участник группы, у которого есть доступ к brAIn: команда /digest_on. Подробности — /privacy. Если я не вижу сообщения группы, админу нужно удалить меня и добавить снова.';
+export const notMemberText = 'Включить сводки может только пользователь brAIn с доступом. Напишите мне в личные сообщения, чтобы получить доступ, и затем повторите /digest_on.';
+export const anonymousText = 'Не могу проверить доступ у анонимного отправителя. Отключите админу право «Оставаться анонимным» или напишите команду из личного аккаунта.';
+export const digestOffText = 'Сводки в этой группе выключены. Чтобы включить их, участник с доступом к brAIn может отправить /digest_on.';
 const tooSoonText = 'Сводку только что составляли — подождите несколько минут.';
 const dailyLimitText = 'На сегодня лимит сводок для этой группы исчерпан, попробуйте завтра.';
 
 type Message = z.infer<typeof groupMessage>;
 type Command = 'digest_on' | 'digest_off' | 'digest_optout' | 'digest_optin' | 'privacy' | 'summary';
+const replyCooldownMs = 10 * 60_000;
 const commands = new Set<string>(['digest_on', 'digest_off', 'digest_optout', 'digest_optin', 'privacy', 'summary']);
 
 export interface GroupDigestDeps {
@@ -83,16 +89,17 @@ function displayName(from: z.infer<typeof person>): string {
   return (full || from.username || 'Участник').slice(0, 64);
 }
 
-function parseCommand(text: string, username: string | undefined): Command | 'other' | undefined {
+function parseCommand(text: string, username: string | undefined): Command | 'other' | 'other-bot' | undefined {
   const match = /^\/([A-Za-z_]+)(?:@([A-Za-z0-9_]+))?(?=\s|$)/u.exec(text);
   if (!match) return undefined;
   const [, name = '', target] = match;
-  if (target && (!username || target.toLowerCase() !== username.toLowerCase())) return 'other';
+  if (target && (!username || target.toLowerCase() !== username.toLowerCase())) return 'other-bot';
   return commands.has(name.toLowerCase()) ? name.toLowerCase() as Command : 'other';
 }
 
 export class GroupDigestService {
   readonly #tasks = new Set<Promise<void>>();
+  readonly #replied = new Map<string, number>();
 
   constructor(private readonly deps: GroupDigestDeps) {}
 
@@ -107,8 +114,16 @@ export class GroupDigestService {
     if (!parsed.success) return false;
     const { message, my_chat_member: member } = parsed.data;
     if (member) {
-      if (String(member.new_chat_member.user.id) === this.deps.botId && ['left', 'kicked'].includes(member.new_chat_member.status)) {
-        await this.deps.store.deactivate(this.deps.store.chatKey(String(member.chat.id)));
+      if (String(member.new_chat_member.user.id) === this.deps.botId) {
+        const status = member.new_chat_member.status;
+        if (['left', 'kicked'].includes(status)) {
+          await this.deps.store.deactivate(this.deps.store.chatKey(String(member.chat.id)));
+        } else if (['member', 'administrator'].includes(status)
+          && !['member', 'administrator', 'creator'].includes(member.old_chat_member?.status ?? '')) {
+          // Nothing about the group is stored here. Speaking also makes this the last bot that spoke, which helps
+          // commands reach the bot in privacy mode.
+          await this.deps.send(String(member.chat.id), greetingText).catch(() => console.log('Group digest greeting failed'));
+        }
       }
       return true;
     }
@@ -127,26 +142,38 @@ export class GroupDigestService {
       return;
     }
     const from = message.from;
-    if (!from || from.is_bot || message.sender_chat !== undefined || message.via_bot !== undefined
-      || message.is_automatic_forward !== undefined) return;
+    if (message.via_bot !== undefined || message.is_automatic_forward !== undefined) return;
     const text = message.text ?? message.caption;
     if (!text?.trim()) return;
     const entities = message.text !== undefined ? message.entities : message.caption_entities;
 
     const username = await this.deps.botUsername().catch(() => undefined);
     const command = parseCommand(text, username);
+    if (!from || message.sender_chat !== undefined) {
+      // Anonymous admin or "send as channel": only a command gets an answer, and the text is never captured.
+      if (command === 'digest_on') await this.#refuse(message, 'anonymous', anonymousText);
+      else this.#diagnose(command === 'other-bot' ? 'other-bot' : 'anonymous-ignored');
+      return;
+    }
+    if (from.is_bot) return;
     const senderId = String(from.id);
     const reply = (body: string) => this.deps.send(chatId, body, message.message_id);
 
     if (command === 'digest_on') {
-      if (!await this.deps.isPilot(senderId)) return;
+      if (!await this.deps.isPilot(senderId)) return void await this.#refuse(message, 'not-member', notMemberText);
       const result = await store.activate(chatId, message.chat.title ?? '', senderId, this.#now());
       await reply(result === 'activated' ? digestNotice : alreadyOnText);
       return;
     }
 
     const state = await store.isActive(chatKey);
-    if (!state.active) return;
+    if (!state.active) {
+      if (command === 'privacy') return void await reply(privacyText);
+      if (command === 'summary' || command === 'digest_off' || command === 'digest_optout' || command === 'digest_optin') {
+        await this.#refuse(message, 'digests-off', digestOffText);
+      } else if (command === 'other-bot') this.#diagnose('other-bot');
+      return;
+    }
 
     if (command === 'digest_off') {
       if (state.ownerSubject !== store.ownerSubject(senderId)) return void await reply(onlyOwnerText);
@@ -171,10 +198,29 @@ export class GroupDigestService {
       this.#background(this.#summarize(chatId, chatKey, message.message_id));
       return;
     }
-    if (command !== undefined || text.startsWith('/')) return;
+    if (command !== undefined || text.startsWith('/')) {
+      if (command === 'other-bot') this.#diagnose('other-bot');
+      return;
+    }
 
     await store.capture(chatId, { messageId: message.message_id, senderId, senderName: displayName(from), text,
       sentAt: new Date(message.date * 1000) }, this.#now());
+  }
+
+  /** Logs why a command got no normal handling. Never includes chat ids, user ids, names or message text. */
+  #diagnose(reason: string): void {
+    console.log(`Group digest command refused: ${reason}`);
+  }
+
+  /** Replies at most once per kind per group per 10 minutes. The reason is logged either way. */
+  async #refuse(message: Message, kind: string, body: string): Promise<void> {
+    this.#diagnose(kind);
+    const now = this.#now().getTime();
+    for (const [key, until] of this.#replied) if (until <= now) this.#replied.delete(key);
+    const key = `${message.chat.id}:${kind}`;
+    if (this.#replied.has(key)) return;
+    this.#replied.set(key, now + replyCooldownMs);
+    await this.deps.send(String(message.chat.id), body, message.message_id);
   }
 
   #now(): Date {

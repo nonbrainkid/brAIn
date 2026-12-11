@@ -9,6 +9,7 @@ import { demoGuestReply, guestReply } from '../src/agent-messages.js';
 import type { ChannelEvent } from '../src/channels.js';
 import { telegramOwnerId } from '../src/config.js';
 import { configuredGroupDigest } from '../src/group-digest-runtime.js';
+import { notMemberText } from '../src/group-digest.js';
 import { countsAsGuestRequest, demoEndLabel, DemoGuestUsage, demoLimitsFromEnv, demoWindowFromEnv, isDemoOpen, type DemoWindow }
   from '../src/demo-access.js';
 import { SubscriptionAccess } from '../src/subscriptions.js';
@@ -178,10 +179,10 @@ if (nativeUrl) {
       assert.equal(await subscriptions.tier(identity(aliya)), 'guest');
       await say(aliya, '/digest_on');
       assert.equal(await digests(), 0);
-      assert.deepEqual(sent, [], 'a guest gets no answer and nothing is switched on');
+      assert.deepEqual(sent, [notMemberText], 'a guest is told it is members-only and nothing is switched on');
       await say(timur, '/digest_on');
       assert.equal(await digests(), 1);
-      assert.equal(sent.length, 1);
+      assert.equal(sent.length, 2);
     });
   });
 

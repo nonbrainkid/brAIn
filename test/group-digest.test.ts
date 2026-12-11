@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { GeminiPlanner } from '../src/gemini.js';
-import { GroupDigestService } from '../src/group-digest.js';
+import { anonymousText, digestOffText, GroupDigestService, greetingText, notMemberText } from '../src/group-digest.js';
 import { dispatchDailyDigests } from '../src/group-digest-daily.js';
 import { deleteGroupDigests, GroupDigestStore } from '../src/group-digest-store.js';
 import { extractLinks, formatGroupSummary, summaryFailedText, summaryInstructions, summaryInput, type GroupSummarizer }
@@ -222,7 +222,8 @@ if (nativeUrl) {
       await say(timur, 'Привет всем');
       assert.equal(await stored(pool), 0, 'inactive groups store nothing');
       await say(timur, '/digest_on');
-      assert.equal(sent.length, 0, 'a non-pilot is not answered');
+      assert.deepEqual(sent.map((item) => item.text), [notMemberText], 'a non-pilot is told how to get access');
+      sent.length = 0;
       assert.equal(Number((await pool.query('SELECT count(*) FROM telegram_group_digests')).rows[0].count), 0);
 
       await say(aliya, `/digest_on@${botName}`);
@@ -311,6 +312,96 @@ if (nativeUrl) {
       await say(aliya, '/digest_on');
       await say(timur, 'ещё одно');
       await service.handleUpdate(groupUpdate(timur, 'x', { migrate_to_chat_id: -1009999 }));
+      assert.equal(await stored(pool), 0);
+    });
+  });
+
+  test('the bot greets a group when added, stores nothing, and stays quiet on leave, kick and private chats', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const { service, sent } = harness(pool);
+      const member = (status: string, oldStatus: string | undefined, id = 777, chatValue: object = chat) => ({ update_id: 60,
+        my_chat_member: { chat: chatValue, from: aliya, ...(oldStatus ? { old_chat_member: { status: oldStatus, user: { id } } } : {}),
+          new_chat_member: { status, user: { id } } } });
+      assert.equal(await service.handleUpdate(member('member', 'left')), true);
+      assert.equal(sent.length, 1);
+      assert.deepEqual(sent[0], { chatId: String(chat.id), text: greetingText });
+      for (const part of ['сводки', '/digest_on', '/privacy', 'удалить меня и добавить снова']) assert.ok(greetingText.includes(part), part);
+      assert.equal((await pool.query('SELECT count(*) FROM telegram_group_digests')).rows[0].count, '0');
+      assert.equal(await stored(pool), 0);
+      await service.handleUpdate(member('administrator', undefined, 777, { id: -1009, type: 'group', title: 'Другая' }));
+      assert.equal(sent.length, 2);
+      await service.handleUpdate(member('administrator', 'member')); // promotion is not an add
+      await service.handleUpdate(member('left', 'member'));
+      await service.handleUpdate(member('kicked', 'member'));
+      await service.handleUpdate(member('member', 'left', 4242)); // another user joined
+      assert.equal(await service.handleUpdate(member('member', 'left', 777, { id: 123, type: 'private' })), false);
+      assert.equal(sent.length, 2);
+    });
+  });
+
+  test('a non-member gets a refusal for /digest_on, once per ten minutes, with no ids in the text', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const { say, sent, setNow, store, service } = harness(pool);
+      await say(timur, '/digest_on');
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.text, notMemberText);
+      assert.equal(sent[0]!.replyTo !== undefined, true);
+      assert.ok(!/\d{3}/u.test(sent[0]!.text));
+      await say(timur, '/digest_on');
+      await say(aliya, '/summary'); // another kind, the group is still off
+      assert.equal(sent.length, 2);
+      assert.equal(sent[1]!.text, digestOffText);
+      setNow(new Date(base.getTime() + 9 * 60_000));
+      await say(timur, '/digest_on');
+      assert.equal(sent.length, 2);
+      setNow(new Date(base.getTime() + 11 * 60_000));
+      await say(timur, '/digest_on');
+      assert.equal(sent.length, 3);
+      assert.equal((await store.isActive(store.chatKey(String(chat.id)))).active, false);
+      // A different group has its own window.
+      await service.handleUpdate(groupUpdate(timur, '/digest_on', {}, new Date(base.getTime() + 11 * 60_000), { id: -1009, type: 'group', title: 'Другая' }));
+      assert.equal(sent.length, 4);
+    });
+  });
+
+  test('an anonymous sender gets one reply to /digest_on and nothing of theirs is captured', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const { say, service, sent } = harness(pool);
+      await say(aliya, '/digest_on');
+      sent.length = 0;
+      const anonymousAdmin: Person = { id: 1087968824, is_bot: true, first_name: 'Group' };
+      assert.equal(await service.handleUpdate(groupUpdate(anonymousAdmin, '/digest_on', { sender_chat: { id: chat.id, type: 'supergroup' } })), true);
+      assert.deepEqual(sent.map((item) => item.text), [anonymousText]);
+      await service.handleUpdate(groupUpdate(undefined, '/digest_on'));
+      assert.equal(sent.length, 1, 'anti-spam window');
+      await service.handleUpdate(groupUpdate(anonymousAdmin, 'секретный текст', { sender_chat: { id: chat.id, type: 'supergroup' } }));
+      await service.handleUpdate(groupUpdate(undefined, 'ещё секрет'));
+      await service.handleUpdate(groupUpdate(anonymousAdmin, '/summary', { sender_chat: { id: chat.id, type: 'supergroup' } }));
+      await service.idle();
+      assert.equal(sent.length, 1);
+      assert.equal(await stored(pool), 0);
+    });
+  });
+
+  test('commands in a group where digests are off are answered, and commands for another bot stay ignored', async () => {
+    await withSchema(nativeUrl, async (pool) => {
+      const { say, sent, setNow } = harness(pool, { llm: summarizer('Главное:\n• x') });
+      await say(timur, '/summary');
+      assert.deepEqual(sent.map((item) => item.text), [digestOffText]);
+      await say(timur, '/digest_optout');
+      await say(timur, '/digest_off');
+      assert.equal(sent.length, 1, 'one reply of this kind per window');
+      await say(timur, '/privacy');
+      assert.match(sent.at(-1)!.text, /Что я храню/u);
+      await say(timur, 'обычное сообщение');
+      await say(timur, `@${botName} привет`, mention(`@${botName} привет`));
+      assert.equal(await stored(pool), 0);
+      setNow(new Date(base.getTime() + 11 * 60_000));
+      await say(timur, '/digest_optin');
+      assert.equal(sent.at(-1)!.text, digestOffText);
+      const count = sent.length;
+      for (const command of ['/digest_on', '/summary', '/digest_off', '/privacy']) await say(timur, `${command}@other_bot`);
+      assert.equal(sent.length, count);
       assert.equal(await stored(pool), 0);
     });
   });
