@@ -1,0 +1,298 @@
+{
+  "notes": [
+    {
+      "key": "morrow-train-initial",
+      "owner": "holdout-a",
+      "title": "Morrow evening train",
+      "body": "First plan for the coastal trip on 22 November. Meet at the north ticket hall at 17:40 and sit in carriage 3. Bring the cardboard map tube.",
+      "source": "First version, meet at the north hall at seventeen forty. Carriage three. Take the cardboard tube with the map.",
+      "tags": ["Morrow", "rail"],
+      "receivedAt": "2026-11-09T08:20:00.000Z"
+    },
+    {
+      "key": "morrow-train-correction",
+      "owner": "holdout-a",
+      "title": "Morrow evening train",
+      "body": "Revised meeting point for the 22 November coastal trip. The north hall is closed. Gather by the south taxi rank at 17:55. Carriage 3 stays the same.",
+      "source": "Change of plans for Morrow. Go to the taxi stand on the south side at five fifty-five, because the north hall will be shut.",
+      "tags": ["Morrow", "rail"],
+      "receivedAt": "2026-11-13T08:20:00.000Z"
+    },
+    {
+      "key": "bike-lark-hub",
+      "owner": "holdout-a",
+      "title": "Втулка переднего колеса",
+      "body": "Механик Ильяс заменит подшипник, если после чистки колесо всё ещё заедает. Вилка исправна, менять её не нужно.",
+      "source": "Заказ RV-62. Ильяс сначала почистит переднюю втулку. Если после этого колесо всё равно туго крутится, тогда заменит подшипник.",
+      "tags": ["велосипед", "сервис"],
+      "receivedAt": "2026-11-06T11:35:00.000Z"
+    },
+    {
+      "key": "bike-lamp-return",
+      "owner": "holdout-a",
+      "title": "Возврат велосипедной фары",
+      "body": "Пункт выдачи примет переднюю фару до среды. Провод USB остаётся у нас. Для возврата нужно показать штрихкод с электронного чека.",
+      "source": "Фару велосипеда возвращаем не позже среды. Провод оставляем себе. На пункте нужно открыть электронный чек со штрихкодом.",
+      "tags": ["велосипед", "возврат"],
+      "receivedAt": "2026-11-07T10:15:00.000Z"
+    },
+    {
+      "key": "freezer-stacked-drawers",
+      "owner": "holdout-a",
+      "title": "Мұздатқышты еріту",
+      "body": "Төменгі тартпаның астына орамал төсеп, еріген суды жалпақ табаққа жинаймыз. Мұзды пышақпен қыруға болмайды.",
+      "source": "Мұздатқыштың ең төменгі тартпасының астына орамал сал. Су жалпақ табаққа ағады. Мұзды күшпен қырмаймыз.",
+      "tags": ["үй", "асүй"],
+      "receivedAt": "2026-11-03T05:40:00.000Z"
+    },
+    {
+      "key": "cat-sitter-dry-food",
+      "owner": "holdout-a",
+      "title": "Pip's weekend care",
+      "body": "The pet sitter should leave one scoop of dry food in the blue ceramic bowl. The striped bowl is for water. The measuring scoop is clipped to the pantry bag.",
+      "source": "For Pip on Saturday, one scoop into the solid blue bowl. The striped one is only for water. Look for the scoop on the bag in the pantry.",
+      "tags": ["Pip", "pet sitter"],
+      "receivedAt": "2026-11-11T10:45:00.000Z"
+    },
+    {
+      "key": "cat-sitter-entry",
+      "owner": "holdout-a",
+      "title": "Pip's weekend care · access",
+      "body": "If the main buzzer fails, the sitter should call Mira at the side entrance. The spare key is in her numbered locker, not under the doormat.",
+      "source": "If the entrance buzzer doesn't work when you feed Pip, ring Mira from the side gate. She has the spare key in her locker.",
+      "tags": ["Pip", "access"],
+      "receivedAt": "2026-11-11T10:50:00.000Z"
+    },
+    {
+      "key": "parcel-lift-access",
+      "owner": "holdout-a",
+      "title": "Ақжелкен · бөлімшенің кіреберісі",
+      "body": "Ауыр сәлемдемені Ақжелкен бөлімшесінен алу үшін артқы пандусты пайдалану керек. Негізгі есіктің алдында үш баспалдақ бар.",
+      "source": "Ақжелкендегі поштаға ауыр қораппен барғанда артқы жағындағы пандус ыңғайлы. Алдыңғы есікке үш баспалдақпен шығамыз.",
+      "tags": ["Ақжелкен", "пошта"],
+      "receivedAt": "2026-11-15T11:40:00.000Z"
+    },
+    {
+      "key": "market-voucher-expiry",
+      "owner": "holdout-a",
+      "title": "Ежевика · ярмарочный купон",
+      "body": "Купон МК-108 годится на мёд или варенье до 25 ноября. Продавец сидит справа от входа. Купон не принимают за напитки.",
+      "source": "Ежевичный рынок: ваучер МК-108 можно потратить на варенье либо мёд до двадцать пятого. На напитки его не берут.",
+      "tags": ["Ежевика", "ярмарка"],
+      "receivedAt": "2026-11-17T09:40:00.000Z"
+    },
+    {
+      "key": "textile-coat-exchange",
+      "owner": "holdout-a",
+      "title": "Exchange for the wool coat",
+      "body": "Store Linden will hold the larger charcoal coat until Friday. Bring the paper receipt. They can exchange it in person but will not arrange collection.",
+      "source": "The larger dark grey wool coat is reserved at Linden until the end of the week. Take the receipt to the shop yourself.",
+      "tags": ["Linden", "exchange"],
+      "receivedAt": "2026-11-16T07:20:00.000Z"
+    },
+    {
+      "key": "tailor-jacket-zip",
+      "owner": "holdout-a",
+      "title": "Ремонт куртки у портного",
+      "body": "Сначала проверить бегунок на молнии. Менять всю застёжку только если новая собачка не поможет. Оценка ремонта 4 500 тенге без материала.",
+      "source": "По куртке: сначала бегунок, если замена собачки ничего не исправит, тогда целая молния. Работа четыре с половиной тысячи без материала.",
+      "tags": ["ателье", "одежда"],
+      "receivedAt": "2026-11-16T09:05:00.000Z"
+    },
+    {
+      "key": "desk-donation-tape",
+      "owner": "holdout-a",
+      "title": "Үстелді қайырымдылыққа беру",
+      "body": "Жазу үстелінің төрт бұрандасын қағаз қалтаға салып, қалтаны үстелдің астына жапсыру керек. Алуға сәрсенбі күні келеді.",
+      "source": "Төрт бұранданы бөлек конвертке салыңдар, конвертті үстелдің төменгі бетіне жапсырамыз. Сәрсенбіде алып кетеді.",
+      "tags": ["үй", "қайырымдылық"],
+      "receivedAt": "2026-11-12T12:30:00.000Z"
+    },
+    {
+      "key": "morrow-train-foreign",
+      "owner": "holdout-b",
+      "title": "Morrow evening train",
+      "body": "Separate Morrow rail booking for 24 November. Meet next to the east tram stop at 18:10. Tickets say carriage 7.",
+      "source": "My Morrow train is on the twenty-fourth. Eighteen ten at the east tram stop, seats in coach seven.",
+      "tags": ["Morrow", "rail"],
+      "receivedAt": "2026-11-14T12:05:00.000Z"
+    },
+    {
+      "key": "choir-warmup",
+      "owner": "holdout-b",
+      "title": "Хор «Каштан» · разминка",
+      "body": "Новый порядок для теноров. Сначала пропеть гласные на одной ноте, потом пройти восходящую гамму тихим голосом. Начинаем без сопровождения.",
+      "source": "Теноры у Каштана начинают a cappella: одна нота с разными гласными, после неё тихая гамма вверх.",
+      "tags": ["Каштан", "хор"],
+      "receivedAt": "2026-11-04T09:20:00.000Z"
+    },
+    {
+      "key": "choir-score-quota",
+      "owner": "holdout-b",
+      "title": "Chestnut rehearsal · sheet music",
+      "body": "Bring five double-sided copies of the new alto score. Print the conductor's copy single-sided so it can be laid out flat.",
+      "source": "For the Chestnut singers, five copies of the alto part in duplex. The conductor needs one copy on single sides for spreading out on the stand.",
+      "tags": ["Chestnut", "music"],
+      "receivedAt": "2026-11-10T10:35:00.000Z"
+    },
+    {
+      "key": "bread-starter-pickup",
+      "owner": "holdout-b",
+      "title": "Ашытқыны алып кету",
+      "body": "Нанға арналған ашытқыны сенбі таңертең наубайхананың артқы терезесінен береді. Шағын таза шыны ыдыс алып бару керек.",
+      "source": "Ашытқыны алуға сенбі күні таңертең кел. Негізгі сөреге емес, наубайхананың артқы терезесіне бар. Кішкентай таза құты әкел.",
+      "tags": ["нан", "наубайхана"],
+      "receivedAt": "2026-11-05T04:55:00.000Z"
+    },
+    {
+      "key": "blue-sofa-swatches",
+      "owner": "holdout-b",
+      "title": "Обивка для синего дивана",
+      "body": "Попросить Нурию принести образец ткани с плотным плетением. Светлый бархат отклонён, потому что на нём быстро видны следы лап.",
+      "source": "Нурия может показать плотную ткань для дивана. Велюр не нужен, на светлой поверхности сразу видны отпечатки лап.",
+      "tags": ["обивка", "диван"],
+      "receivedAt": "2026-11-08T08:25:00.000Z"
+    },
+    {
+      "key": "scout-waterproof-map",
+      "owner": "holdout-b",
+      "title": "Bramble orienteering route",
+      "body": "Use the laminated route map for the wet leg. At the split, follow the trail with the yellow triangles. The red dots belong to next week's course.",
+      "source": "Карта на Bramble: бери ламинированный экземпляр. Желтый треугольник — наш маршрут под дождём. Красные точки относятся к следующей неделе.",
+      "tags": ["Bramble", "trail"],
+      "receivedAt": "2026-11-13T05:20:00.000Z"
+    },
+    {
+      "key": "scout-water-bottles",
+      "owner": "holdout-b",
+      "title": "Bramble · аялдамадағы су",
+      "body": "Жаяу сапар алдында екі үлкен бөтелкені толтыру керек. Асудан кейінгі су бұрқағы жөндеуде, сондықтан шөлмектерді аялдамада толтырамыз.",
+      "source": "Bramble жорығында су бұрқағы қазір істемейді. Екі үлкен бөтелке бар, екеуін де аялдамада толтырып кетеміз.",
+      "tags": ["Bramble", "су"],
+      "receivedAt": "2026-11-13T05:55:00.000Z"
+    },
+    {
+      "key": "apartment-intercom-repair",
+      "owner": "holdout-b",
+      "title": "Intercom repair slot",
+      "body": "Anel can let the technician into the building after 16:30 on Monday. The panel still rings downstairs but the microphone sends no sound back.",
+      "source": "Repair ticket JX-311. Anel has the keys after four thirty on Monday. The entrance bell rings but the microphone has stopped transmitting.",
+      "tags": ["intercom", "repair"],
+      "receivedAt": "2026-11-17T06:50:00.000Z"
+    },
+    {
+      "key": "parcel-lift-foreign",
+      "owner": "holdout-b",
+      "title": "Ақжелкен · бөлімшенің кіреберісі",
+      "body": "Ақжелкен бөлімшесінде жүк көтергіш бейсенбі күні ғана жұмыс істейді. Пандус жабық. Тапсырыс нөмірі PK-39.",
+      "source": "Менің PK-39 жүгім үшін пандус жарамайды. Бейсенбі күні жүк көтергіш ашылғанда алу керек.",
+      "tags": ["Ақжелкен", "пошта"],
+      "receivedAt": "2026-11-18T07:25:00.000Z"
+    },
+    {
+      "key": "cat-carrier-foreign",
+      "owner": "holdout-c",
+      "title": "Pip's weekend care",
+      "body": "This Pip is being picked up by the cat sitter at noon. The travel carrier has a red clip. The blue bowl should stay in the kitchen.",
+      "source": "My Pip has a carrier with a red clasp for the noon pickup. Leave the blue bowl at home.",
+      "tags": ["Pip", "carrier"],
+      "receivedAt": "2026-11-12T09:05:00.000Z"
+    },
+    {
+      "key": "kiln-fire-set-timing",
+      "owner": "holdout-c",
+      "title": "Қыш пешін босату",
+      "body": "Шеберханадағы пештің басқару тақтасы салқындағанын көрсеткенде ғана бос науаларды шығарамыз. Қоңыр науада басқа адамның бұйымдары бар, оны орнында қалдырамыз.",
+      "source": "Пеш әлі ыстық болса, ішін босатпаймыз. Тақта салқындағанын көрсеткен соң бос науаларды аламыз. Қоңыр науадағы бұйымдарға тимейміз.",
+      "tags": ["пеш", "керамика"],
+      "receivedAt": "2026-11-04T07:35:00.000Z"
+    },
+    {
+      "key": "tea-room-catalog",
+      "owner": "holdout-c",
+      "title": "Каталог заварников",
+      "body": "Два старых чайника записать под номерами BZ-14 и BZ-15. У второго треснута крышка. Снимать этикетку с первого не нужно.",
+      "source": "Первый чайник — BZ-14, второй — BZ-15, у него крышка с трещиной. Этикетку с первого оставляем.",
+      "tags": ["чайники", "каталог"],
+      "receivedAt": "2026-11-02T07:05:00.000Z"
+    },
+    {
+      "key": "museum-locker-entry",
+      "owner": "holdout-c",
+      "title": "Evening visit to Drift Museum",
+      "body": "For the after-hours museum visit, leave backpacks in the locker room. A 100-tenge coin serves as the locker deposit and comes back when the key is returned.",
+      "source": "Drift night entry: you need a hundred-tenge coin for the lockers. It isn't a fee, you get the coin back after returning the key.",
+      "tags": ["Drift", "музей"],
+      "receivedAt": "2026-11-15T06:40:00.000Z"
+    },
+    {
+      "key": "museum-accessible-path",
+      "owner": "holdout-c",
+      "title": "Drift музейінің тыныш бағыты",
+      "body": "Кешкі экскурсияда жарық пен дыбысы аз залға жету үшін солтүстік лифтпен екінші қабатқа көтерілу керек. Оңтүстік дәліздегі үлкен экран өте жарық.",
+      "source": "Drift музейінің тыныш залы екінші қабатта. Солтүстік лифтпен жетеміз, оңтүстік дәлізде үлкен жарық экран бар.",
+      "tags": ["Drift", "экскурсия"],
+      "receivedAt": "2026-11-15T06:55:00.000Z"
+    },
+    {
+      "key": "orbit-laundry-load",
+      "owner": "holdout-c",
+      "title": "Orbit laundry booking",
+      "body": "Use washer 4 on Tuesday at 11:15. Yellow-tagged items go in the next load because they are new and may run. The short cycle is booked.",
+      "source": "Orbit slot: machine four Tuesday at eleven fifteen. Hold the yellow labels for a separate wash; the colours could bleed.",
+      "tags": ["Orbit", "laundry"],
+      "receivedAt": "2026-11-09T06:10:00.000Z"
+    },
+    {
+      "key": "kayak-vests-sizes",
+      "owner": "holdout-c",
+      "title": "Прокат жилетов для байдарок",
+      "body": "Перед выездом забрать у причала два жилета размера M и один размера S. Длинные вёсла уже сложены в лодке.",
+      "source": "Жилеты ждут у причала: два M, один S. За длинными вёслами к стойке не ходим, они уже в байдарке.",
+      "tags": ["байдарки", "прокат"],
+      "receivedAt": "2026-11-07T08:15:00.000Z"
+    }
+  ],
+  "queries": [
+    {"text": "Morrow evening train", "owner": "holdout-a", "expected": ["morrow-train-initial"], "language": "en", "kind": "exact", "start": "2026-11-09T08:20:00.000Z", "end": "2026-11-13T08:20:00.000Z"},
+    {"text": "Morrow evening train", "owner": "holdout-a", "expected": ["morrow-train-correction"], "language": "en", "kind": "exact", "start": "2026-11-13T08:20:00.000Z", "end": "2026-11-14T00:00:00.000Z"},
+    {"text": "У какого выхода теперь встречаемся перед поездкой к морю?", "owner": "holdout-a", "expected": ["morrow-train-correction"], "language": "ru", "kind": "paraphrase"},
+    {"text": "Morrow: what changed about the meeting spot and time, before versus after the update?", "owner": "holdout-a", "expected": ["morrow-train-initial", "morrow-train-correction"], "language": "en", "kind": "paraphrase"},
+    {"text": "RV-62", "owner": "holdout-a", "expected": ["bike-lark-hub"], "language": "en", "kind": "exact"},
+    {"text": "Электронный чек со штрихкодом", "owner": "holdout-a", "expected": ["bike-lamp-return"], "language": "ru", "kind": "exact"},
+    {"text": "Куда сливать талую воду при разморозке камеры?", "owner": "holdout-a", "expected": ["freezer-stacked-drawers"], "language": "ru", "kind": "paraphrase"},
+    {"text": "Pip's weekend care", "owner": "holdout-c", "expected": ["cat-carrier-foreign"], "language": "en", "kind": "exact"},
+    {"text": "Pip-ке тамақ салатын ыдыс қайсы?", "owner": "holdout-a", "expected": ["cat-sitter-dry-food"], "language": "kk", "kind": "paraphrase"},
+    {"text": "Если домофон молчит, how does Pip's sitter get inside?", "owner": "holdout-a", "expected": ["cat-sitter-entry"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "Pip демалыста: what to put in the food bowl and how to enter if the buzzer fails?", "owner": "holdout-a", "expected": ["cat-sitter-dry-food", "cat-sitter-entry"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "Как забрать тяжёлую посылку без подъёма по ступенькам?", "owner": "holdout-a", "expected": ["parcel-lift-access"], "language": "ru", "kind": "paraphrase"},
+    {"text": "МК-108", "owner": "holdout-a", "expected": ["market-voucher-expiry"], "language": "ru", "kind": "exact"},
+    {"text": "How long will they keep the roomier grey winter coat at the shop?", "owner": "holdout-a", "expected": ["textile-coat-exchange"], "language": "en", "kind": "paraphrase"},
+    {"text": "Күртенің сыдырмасын түгел ауыстырудың алдында нені тексеру керек?", "owner": "holdout-a", "expected": ["tailor-jacket-zip"], "language": "kk", "kind": "paraphrase"},
+    {"text": "Desk donation: төрт бұранданы қайда қалдырамыз?", "owner": "holdout-a", "expected": ["desk-donation-tape"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "Morrow evening train", "owner": "holdout-b", "expected": ["morrow-train-foreign"], "language": "en", "kind": "exact"},
+    {"text": "Каштан", "owner": "holdout-b", "expected": ["choir-warmup"], "language": "ru", "kind": "exact"},
+    {"text": "Партитуру для дирижёра тоже печатать с двух сторон?", "owner": "holdout-b", "expected": ["choir-score-quota"], "language": "ru", "kind": "paraphrase"},
+    {"text": "Ашытқыны алып кету", "owner": "holdout-b", "expected": ["bread-starter-pickup"], "language": "kk", "kind": "exact"},
+    {"text": "What container do I bring when picking up shared sourdough culture?", "owner": "holdout-b", "expected": ["bread-starter-pickup"], "language": "en", "kind": "paraphrase"},
+    {"text": "Нуриядан орындыққа емес, диванға қандай мата сұраймыз?", "owner": "holdout-b", "expected": ["blue-sofa-swatches"], "language": "kk", "kind": "paraphrase"},
+    {"text": "Which route marking separates our hike from the later event?", "owner": "holdout-b", "expected": ["scout-waterproof-map"], "language": "en", "kind": "paraphrase"},
+    {"text": "Bramble жорығына: trail markers қандай, бөтелкелерді қай жерде толтырамыз?", "owner": "holdout-b", "expected": ["scout-waterproof-map", "scout-water-bottles"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "JX-311", "owner": "holdout-b", "expected": ["apartment-intercom-repair"], "language": "en", "kind": "exact"},
+    {"text": "PK-39", "owner": "holdout-b", "expected": ["parcel-lift-foreign"], "language": "kk", "kind": "exact"},
+    {"text": "Қыш пешін босату", "owner": "holdout-c", "expected": ["kiln-fire-set-timing"], "language": "kk", "kind": "exact"},
+    {"text": "BZ-15", "owner": "holdout-c", "expected": ["tea-room-catalog"], "language": "en", "kind": "exact"},
+    {"text": "Drift музейінде рюкзакты қалдырғанда депозитке қандай тиын керек?", "owner": "holdout-c", "expected": ["museum-locker-entry"], "language": "kk", "kind": "paraphrase"},
+    {"text": "Drift Museum: which lift takes me to a room away from the bright screen?", "owner": "holdout-c", "expected": ["museum-accessible-path"], "language": "en", "kind": "paraphrase"},
+    {"text": "Orbit-та separately жуу керек жаңа киімдердің жапсырмасы қандай түсті?", "owner": "holdout-c", "expected": ["orbit-laundry-load"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "Байдаркаға арналған құтқару кеудешелері: how many of each size?", "owner": "holdout-c", "expected": ["kayak-vests-sizes"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "Morrow evening train", "owner": "holdout-a", "expected": [], "language": "en", "kind": "no-answer", "start": "2026-11-13T08:20:00.001Z", "end": "2026-11-15T00:00:00.000Z"},
+    {"text": "Какого размера спасательные жилеты нужны для байдарок?", "owner": "holdout-a", "expected": [], "language": "ru", "kind": "no-answer"},
+    {"text": "Bramble картасындағы күлгін шаршылар нені білдіреді?", "owner": "holdout-b", "expected": [], "language": "kk", "kind": "no-answer"},
+    {"text": "Pip-тің pet insurance policy нөмірі қандай?", "owner": "holdout-a", "expected": [], "language": "mixed", "kind": "no-answer"},
+    {"text": "Купон МК-109 действует на выпечку?", "owner": "holdout-a", "expected": [], "language": "ru", "kind": "no-answer"},
+    {"text": "What is the intercom technician's mobile number for JX-311?", "owner": "holdout-b", "expected": [], "language": "en", "kind": "no-answer"},
+    {"text": "Drift музейінде сеуіп кеткен қалпақты lost property қайдан аламын?", "owner": "holdout-c", "expected": [], "language": "mixed", "kind": "no-answer"},
+    {"text": "Ақжелкендегі PK-39 сәлемдемесін қай күні алуға болады?", "owner": "holdout-a", "expected": [], "language": "kk", "kind": "no-answer"}
+  ]
+}

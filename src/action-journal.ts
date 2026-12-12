@@ -1,19 +1,41 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { Entry, EntryChanges, EntryInput } from './agent-contracts.js';
 import type { ChannelEvent } from './channels.js';
+import type { GoogleSeriesSplitPlan } from './google-api.js';
 
 export type Mutation = { kind: 'create'; input: EntryInput; peopleFrom?: number[]; peopleLabels?: string[] }
-  | { kind: 'change'; before: Entry; changes: EntryChanges };
+  | { kind: 'change'; before: Entry; changes: EntryChanges; split?: GoogleSeriesSplitPlan; occurrenceFingerprint?: string };
+
+export type SeriesSplitProgress = { phase: 'trimming' }
+  | { phase: 'trimmed' | 'creating' | 'creation-rejected' | 'complete' | 'removing' | 'restoring'; trimmedEtag: string };
 
 export type MutationResult = {
   stage: 'prepared' | 'dispatched' | 'applied' | 'conflict' | 'rejected' | 'undoing' | 'undone';
+  blockedBy?: 'busy' | 'availability-unavailable' | 'note-changed' | 'past-block' | 'provider-unavailable' | 'google-unlinked';
   after?: Entry;
+  split?: SeriesSplitProgress;
 };
+
+export type NoteWorkSource = { noteId: string; lastEditedAt: string };
 
 export interface ActionData {
   approval: 'pending' | 'accepted' | 'declined';
   confirmBy: number;
+  requestReceivedAt?: string;
+  replyLanguage?: 'en' | 'ru' | 'kk';
+  /** Null records an erased source without discarding provider receipts. */
+  noteWork?: (NoteWorkSource & { timezone: string }) | null;
+  calendarSchedule?: { timezone: string; overlapAcknowledged: boolean; reschedulePending: boolean };
+  /** One-off Telegram reminders the author asked for, set only after each event is verified as created. */
+  reminders?: { minutesBefore: number; timezone: string };
+  /** Plain review notes shown with the approval preview, such as a weekday that disagrees with its date. */
+  notices?: string[];
+  /**
+   * A completion request without an exact title: the similar open tasks shown one at a time (task-completion.ts).
+   * Such an action has no mutations until the author presses “mark this one”.
+   */
+  taskCandidates?: { reference: string; position: number; secret: string; entries: Entry[] };
   mutations: Mutation[];
   results: MutationResult[];
 }
@@ -31,6 +53,7 @@ export function workspaceEvent(event: ChannelEvent, workspaceKey?: string): Chan
 export interface Journal {
   find(event: ChannelEvent): Promise<JournalAction | null>;
   get(event: ChannelEvent, id: string): Promise<JournalAction | null>;
+  recent?(event: ChannelEvent): Promise<JournalAction[]>;
   prepare(event: ChannelEvent, data: ActionData): Promise<JournalAction>;
   save(action: JournalAction, replacement: ActionData): Promise<JournalAction | null>;
 }
@@ -53,6 +76,10 @@ export class ActionJournal implements Journal {
 
   async find(event: ChannelEvent): Promise<JournalAction | null> {
     return this.#read('source_key = $2', this.#owner(event), this.#source(event));
+  }
+
+  captureSourceKey(event: ChannelEvent): string {
+    return this.#source(event);
   }
 
   async get(event: ChannelEvent, id: string): Promise<JournalAction | null> {
@@ -97,6 +124,38 @@ export class ActionJournal implements Journal {
     await this.pool.query('DELETE FROM notion_actions WHERE expires_at <= statement_timestamp()');
   }
 
+  async scrubSavedNote(client: Pick<PoolClient, 'query'>, subject: string, noteId: string,
+    matchesOperation: (operationId: string) => boolean): Promise<string[]> {
+    const { rows } = await client.query<Row & { source_key: string }>(`
+      SELECT id, owner_key, version, encrypted_action, source_key FROM notion_actions
+      WHERE subject_key = $1 ORDER BY id FOR UPDATE
+    `, [subject]);
+    const entryId = `brain:${noteId}`;
+    const captureSources = new Set<string>();
+    for (const row of rows) {
+      const action = this.#unseal(row);
+      let changed = action.noteWork?.noteId === noteId;
+      if (changed) action.noteWork = null;
+      for (const [index, mutation] of action.mutations.entries()) {
+        const result = action.results[index];
+        const captured = mutation.kind === 'create' && mutation.input.kind === 'note' && matchesOperation(`${action.id}:${index}`);
+        if (!captured && result?.after?.id !== entryId && (mutation.kind !== 'change' || mutation.before.id !== entryId)) continue;
+        if (captured) captureSources.add(row.source_key);
+        // Retain the source receipt and original indexes for retries and other items in a batch.
+        action.mutations[index] = { kind: 'create', input: { kind: 'note', title: 'Note removed', body: null, scheduledAt: null } };
+        action.results[index] = { stage: 'undone' };
+        changed = true;
+      }
+      if (!changed) continue;
+      const updated = await client.query(`
+        UPDATE notion_actions SET encrypted_action = $5, version = version + 1
+        WHERE subject_key = $1 AND id = $2 AND owner_key = $3 AND version = $4
+      `, [subject, row.id, row.owner_key, row.version, this.#seal(row.id, row.owner_key, action)]);
+      if (updated.rowCount !== 1) throw new Error('Saved-note action could not be removed');
+    }
+    return [...captureSources];
+  }
+
   #owner(event: ChannelEvent): string {
     return createHmac('sha256', this.#identityKey)
       .update(JSON.stringify([event.provider, event.accountId, event.chatId, event.senderId])).digest('hex');
@@ -118,8 +177,11 @@ export class ActionJournal implements Journal {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.#sealingKey, nonce);
     cipher.setAAD(Buffer.from(`${id}:${owner}`));
-    const { approval, confirmBy, mutations, results } = data;
-    const encrypted = Buffer.concat([cipher.update(JSON.stringify({ approval, confirmBy, mutations, results })), cipher.final()]);
+    const { approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices, taskCandidates,
+      mutations, results } = data;
+    const content = JSON.stringify({ approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices,
+      taskCandidates, mutations, results });
+    const encrypted = Buffer.concat([cipher.update(content), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
   }
 

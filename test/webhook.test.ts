@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChannelEvent } from '../src/channels.js';
+import type { GoogleConnectionCompletion } from '../src/google-oauth.js';
 import { makeHttp } from '../src/webhook.js';
 
 const telegramUpdate = {
@@ -18,7 +19,7 @@ test('Telegram ingress verifies the secret and awaits durable enqueue before ack
   const received = new Promise<ChannelEvent>((resolve) => { markEnqueued = resolve; });
   const pendingCommit = new Promise<void>((resolve) => { releaseEnqueue = resolve; });
   const app = makeHttp({
-    accountId: 'brain-test', secret: headers['x-telegram-bot-api-secret-token'],
+    accountId: 'brain-test', secret: headers['x-telegram-bot-api-secret-token'], botId: '123',
     enqueue: async (event) => { markEnqueued(event); await pendingCommit; },
   });
   t.after(() => app.close());
@@ -32,7 +33,7 @@ test('Telegram ingress verifies the secret and awaits durable enqueue before ack
   try {
     const event = await received;
     assert.equal(event.accountId, 'brain-test');
-    assert.equal(event.eventId, '314');
+    assert.equal(event.eventId, '123:314');
     assert.equal(acknowledged, false);
   } finally {
     releaseEnqueue();
@@ -133,4 +134,88 @@ test('Notion callbacks do not deliver or reveal proof for a different bot accoun
     assert.equal(response.statusCode, 400);
     assert.doesNotMatch(response.body, /abcdefghijklmnop|private-provider-code|opaque-state/);
   }
+});
+
+const googleState = 's'.repeat(43);
+const googleProviderCode = 'private-google-authorization-code';
+const googleConfirmationCode = '1234567890abcdef';
+const googleCallback = `/oauth/google/callback?state=${googleState}&code=${googleProviderCode}`;
+
+test('Google callback returns a protected chat proof and preserves it after a Telegram delivery failure or replay', async (t) => {
+  const identity = { provider: 'telegram' as const, accountId: 'brain-test', senderId: '42' };
+  const notifications: GoogleConnectionCompletion[] = [];
+  let completions = 0;
+  const app = makeHttp({ accountId: 'brain-test', enqueue: async () => assert.fail('Must not enqueue'), google: {
+    complete: async (state, code) => {
+      assert.equal(state, googleState);
+      assert.equal(code, googleProviderCode);
+      return { kind: completions++ === 0 ? 'fresh' : 'resumed', identity, confirmationCode: googleConfirmationCode };
+    },
+    notify: async (confirmation) => { notifications.push(confirmation); throw new Error('Synthetic private delivery error'); },
+    cancel: async () => assert.fail('Must not cancel successful consent'),
+  } });
+  t.after(() => app.close());
+
+  const response = await app.inject(googleCallback);
+  assert.equal(response.statusCode, 200);
+  assert.match(response.body, /\/google 1234567890abcdef/u);
+  assert.ok(!response.body.includes(googleState));
+  assert.ok(!response.body.includes(googleProviderCode));
+  assert.doesNotMatch(response.body, /Synthetic private delivery error/u);
+  assert.match(response.headers['content-type'] ?? '', /^text\/plain/u);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.equal(response.headers['referrer-policy'], 'no-referrer');
+  assert.equal(response.headers['content-security-policy'], "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(response.headers['x-content-type-options'], 'nosniff');
+  const replay = await app.inject(googleCallback);
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.body, response.body);
+  assert.deepEqual(notifications, [{ kind: 'fresh', identity, confirmationCode: googleConfirmationCode }]);
+});
+
+test('Google callback rejects malformed query data and cancels an explicitly denied consent without echoing details', async (t) => {
+  const cancellations: string[] = [];
+  let exchanges = 0;
+  const app = makeHttp({ accountId: 'brain-test', enqueue: async () => {}, google: {
+    complete: async () => { exchanges++; throw new Error('Malformed payload made it to the exchanger'); },
+    cancel: async (state) => { cancellations.push(state); },
+  } });
+  t.after(() => app.close());
+
+  for (const path of [`${googleCallback}&state=${googleState}`, '/oauth/google/callback?state=too-short&code=secret',
+    `/oauth/google/callback?state=${googleState}&code=`, `${googleCallback}&code=duplicate`]) {
+    assert.equal((await app.inject(path)).statusCode, 400);
+  }
+  assert.deepEqual(cancellations, []);
+  const denied = await app.inject(`/oauth/google/callback?state=${googleState}&error=access_denied&error_description=private-reason`);
+  assert.equal(denied.statusCode, 400);
+  assert.doesNotMatch(denied.body, /private-reason|access_denied/u);
+  assert.ok(!denied.body.includes(googleState));
+  assert.deepEqual(cancellations, [googleState]);
+  assert.equal(exchanges, 0);
+});
+
+test('Google callback withholds a Telegram proof from another bot and uses manual confirmation for WhatsApp', async (t) => {
+  let result: GoogleConnectionCompletion = {
+    kind: 'fresh', identity: { accountId: 'another-bot', senderId: '42' }, confirmationCode: googleConfirmationCode,
+  };
+  const notifications: GoogleConnectionCompletion[] = [];
+  const app = makeHttp({ accountId: 'brain-test', enqueue: async () => {}, google: {
+    complete: async () => result,
+    notify: async (confirmation) => { notifications.push(confirmation); },
+    cancel: async () => {},
+  } });
+  t.after(() => app.close());
+
+  for (const identity of [result.identity, { accountId: 'brain-test', senderId: '-12' }]) {
+    result = { ...result, identity };
+    const response = await app.inject(googleCallback);
+    assert.equal(response.statusCode, 400);
+    assert.ok(!response.body.includes(googleConfirmationCode));
+  }
+  result = { ...result, identity: { provider: 'whatsapp', accountId: 'waha:fixture', senderId: 'synthetic@lid' } };
+  const whatsapp = await app.inject(googleCallback);
+  assert.equal(whatsapp.statusCode, 200);
+  assert.match(whatsapp.body, /\/google 1234567890abcdef/u);
+  assert.deepEqual(notifications, []);
 });

@@ -14,23 +14,23 @@ type ReminderCopy = {
   more: string;
   allDay: string;
   untitled: string;
-  meetingAt: (time: string) => string;
+  meetingAt: (time: string, title: string) => string;
 };
 const reminderCopy: Record<NonNullable<Schedule['language']>, ReminderCopy> = {
   en: {
-    today: 'Good morning. Today’s meetings', empty: 'Good morning. No meetings scheduled today.',
+    today: 'Good morning! Here are today’s meetings:', empty: 'Good morning! You have no meetings today.',
     more: 'More meetings in Notion.', allDay: 'All day', untitled: 'Untitled meeting',
-    meetingAt: (time) => `Meeting at ${time}`,
+    meetingAt: (time, title) => `Reminder: “${title}” starts at ${time}.`,
   },
   ru: {
-    today: 'Доброе утро. Встречи на сегодня', empty: 'Доброе утро. На сегодня встреч нет.',
-    more: 'Остальные встречи в Notion.', allDay: 'Весь день', untitled: 'Встреча без названия',
-    meetingAt: (time) => `Встреча в ${time}`,
+    today: 'Доброе утро! Вот ваши встречи на сегодня:', empty: 'Доброе утро! На сегодня у вас нет встреч.',
+    more: 'Остальные встречи — в Notion.', allDay: 'Весь день', untitled: 'Встреча без названия',
+    meetingAt: (time, title) => `Напоминаю: в ${time} встреча «${title}».`,
   },
   kk: {
-    today: 'Қайырлы таң. Бүгінгі кездесулер', empty: 'Қайырлы таң. Бүгін жоспарланған кездесу жоқ.',
+    today: 'Қайырлы таң! Бүгінгі кездесулеріңіз:', empty: 'Қайырлы таң! Бүгін жоспарланған кездесу жоқ.',
     more: 'Қалған кездесулер Notion жүйесінде.', allDay: 'Күні бойы', untitled: 'Атаусыз кездесу',
-    meetingAt: (time) => `Кездесу уақыты ${time}`,
+    meetingAt: (time, title) => `Еске саламын: сағат ${time} — «${title}» кездесуі.`,
   },
 };
 type Reminder = {
@@ -41,29 +41,38 @@ type Reminder = {
   meetingId?: string;
 };
 
-function localClock(timezone: string): Intl.DateTimeFormat {
+export function localClock(timezone: string): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone, calendar: 'iso8601', numberingSystem: 'latn', hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   });
 }
 
-function localMinute(clock: Intl.DateTimeFormat, time: number): string {
+export function localMinute(clock: Intl.DateTimeFormat, time: number): string {
   const parts = Object.fromEntries(clock.formatToParts(time).map(({ type, value }) => [type, value]));
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
 }
 
-function instantForLocalMinute(clock: Intl.DateTimeFormat, local: string): number {
+function localMinuteCandidates(clock: Intl.DateTimeFormat, local: string) {
   const target = Date.parse(`${local}:00Z`);
-  // Sample both sides of a possible offset change. For repeated times use the
-  // first instant. For a missing time roll forward by the size of the gap.
-  const candidates = [-DAY, 0, DAY].map((delta) => {
+  return [-DAY, 0, DAY].map((delta) => {
     const sample = target + delta;
     const offset = Date.parse(`${localMinute(clock, sample)}:00Z`) - sample;
     const instant = target - offset;
     return { instant, local: localMinute(clock, instant) };
   });
-  const ordered = candidates.filter((candidate) => candidate.local >= local).sort((a, b) => {
+}
+
+export function unambiguousLocalMinute(clock: Intl.DateTimeFormat, local: string): number | null {
+  if (!Number.isFinite(Date.parse(`${local}:00Z`))) return null;
+  const matches = new Set(localMinuteCandidates(clock, local).filter((candidate) => candidate.local === local)
+    .map(({ instant }) => instant));
+  return matches.size === 1 ? matches.values().next().value! : null;
+}
+
+function instantForLocalMinute(clock: Intl.DateTimeFormat, local: string): number {
+  // For repeated times use the first instant. For a missing time roll forward by the size of the gap.
+  const ordered = localMinuteCandidates(clock, local).filter((candidate) => candidate.local >= local).sort((a, b) => {
     if (a.local !== b.local) return a.local < b.local ? -1 : 1;
     return a.instant - b.instant;
   });
@@ -137,7 +146,7 @@ export function computeReminders(options: Schedule & { now: Date; entries: Entry
     seen.add(occurrence);
     output.push({
       kind: 'meeting', occurrence, expiresAt, meetingId: entry.id,
-      message: `${copy.meetingAt(localMinute(clock, startsAt).slice(11))} · ${meetingTitle(entry, copy.untitled)}`,
+      message: copy.meetingAt(localMinute(clock, startsAt).slice(11), meetingTitle(entry, copy.untitled)),
     });
   }
   return output;
@@ -171,7 +180,7 @@ async function recordDelivery(pool: Pool, key: string, now: Date, state: 'sent' 
   `, [key, state, now, retry]);
 }
 
-function rateLimitDelay(error: unknown): number | null {
+export function rateLimitDelay(error: unknown): number | null {
   if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 429) return null;
   const retry = 'retryAfterSeconds' in error ? error.retryAfterSeconds : undefined;
   return typeof retry === 'number' && Number.isSafeInteger(retry) && retry > 0 ? retry * 1000 : 30_000;

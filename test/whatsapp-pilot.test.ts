@@ -20,17 +20,20 @@ test('WhatsApp renders and round-trips exact confirmation, decline, and undo com
     { text: 'Confirm', data: `c:${token}` },
     { text: 'Decline', data: `d:${token}` },
     { text: 'Undo 2', data: `u:${token}:1` },
+    { text: 'Undo 8', data: `u:${token}:7` },
     { text: 'Ignore', data: `u:${token}:9` },
   ] });
   assert.equal(text, [
     'Confirm in Notion?', '', 'Send one of these commands:',
     `Confirm: /confirm ${token}`, `Decline: /decline ${token}`, `Undo 2: /undo ${token}:1`,
+    `Undo 8: /undo ${token}:7`,
   ].join('\n'));
 
   for (const [command, data] of [
     [`/confirm ${token}`, `c:${token}`],
     [`/decline ${token}`, `d:${token}`],
     [`/undo ${token}:1`, `u:${token}:1`],
+    [`/undo ${token}:7`, `u:${token}:7`],
   ] as const) {
     const event = message(command);
     assert.deepEqual(decodeWhatsAppDecision(event), {
@@ -38,6 +41,19 @@ test('WhatsApp renders and round-trips exact confirmation, decline, and undo com
     });
   }
   assert.equal(renderWhatsAppReply({ text: 'There are no matching meetings.' }), 'There are no matching meetings.');
+});
+
+test('WhatsApp keeps a saved note reachable by turning its Telegram buttons back into note commands', () => {
+  const text = renderWhatsAppReply({ text: 'Saved your note “Expo plan”.', buttons: [
+    { text: 'Open note', data: `n:s:${token}` },
+    { text: 'Original', data: `n:o:${token}` },
+    { text: 'Undo', data: `u:${token}:0` },
+    { text: 'Ignore', data: `n:w:${token}` },
+  ] });
+  assert.equal(text, [
+    'Saved your note “Expo plan”.', '', 'Send one of these commands:',
+    `Open note: /note_show ${token}`, `Original: /note_original ${token}`, `Undo: /undo ${token}:0`,
+  ].join('\n'));
 });
 
 test('WhatsApp ignores approval-shaped text from other routes, quoted messages and invalid commands', () => {
@@ -49,7 +65,7 @@ test('WhatsApp ignores approval-shaped text from other routes, quoted messages a
     message(`/confirm ${token}:0`),
     message(`/decline ${token}\nAdditional text`),
     message(`/undo ${token}`),
-    message(`/undo ${token}:5`),
+    message(`/undo ${token}:8`),
   ];
   for (const event of others) assert.equal(decodeWhatsAppDecision(event), event);
 });

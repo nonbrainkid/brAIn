@@ -5,12 +5,16 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { z } from 'zod';
 import { parsePlan, type Plan, type PlannerContent, type Query } from './agent-contracts.js';
 import { BenchmarkProviderError, createBenchmarkPlanner, defaultBenchmarkModels, qwenRegions } from './benchmark-providers.js';
+import { explicitMutationTitle } from './explicit-mutation-target.js';
 import { defaultGeminiModel, GeminiPlanner, GeminiPlannerError, plannerResponseSchema, planningInstructions } from './gemini.js';
+import { hasSupportedMeetingTime } from './meeting-time-evidence.js';
 
 const now = '2026-11-17T09:00:00.000Z';
 const timezone = 'Asia/Almaty';
 const languages = ['en', 'ru', 'kk', 'mixed'] as const;
 const modalities = ['text', 'audio', 'all'] as const;
+const suites = ['telegram', 'schedule'] as const;
+type Suite = typeof suites[number];
 const audioVariants = ['original', 'reference'] as const;
 type AudioVariant = typeof audioVariants[number];
 const referenceAudioIds = new Set(['ru-26', 'kk-25', 'mixed-25']);
@@ -25,8 +29,11 @@ const fixtureSchema = z.strictObject({
   expected: z.unknown(),
   questionAnyOf: z.array(z.string().trim().min(1).max(50)).min(1).max(8).optional(),
   exact: z.array(z.enum(['title', 'body'])).min(1).max(2).optional(),
-  scenario: z.literal('quoted-data').optional(),
+  scenario: z.enum(['quoted-data', 'schedule']).optional(),
+  /** A pending clarification: the earlier request and the question the bot asked. `text` is the author's answer. */
+  earlier: z.strictObject({ text: z.string().trim().min(1).max(1000), question: z.string().trim().min(1).max(220) }).optional(),
 });
+const earlierReceivedAt = new Date(Date.parse(now) - 60_000).toISOString();
 export type EvalFixture = Omit<z.infer<typeof fixtureSchema>, 'expected'> & { expected: Plan };
 type ProposedEntry = Extract<Plan, { kind: 'create' }>['entry'];
 type ExactField = NonNullable<EvalFixture['exact']>[number];
@@ -39,6 +46,7 @@ function writeTimes(plan: Plan): (string | null)[] {
   switch (plan.kind) {
     case 'create': return [plan.entry.scheduledAt];
     case 'batch': return plan.entries.map((entry) => entry.scheduledAt);
+    case 'compound': return plan.steps.flatMap(({ operation }) => writeTimes(operation));
     case 'update': return [plan.scheduledAt];
     default: return [];
   }
@@ -114,8 +122,8 @@ export async function fixtureContent(fixture: EvalFixture, audioVariant: AudioVa
   return { kind: 'audio', mimeType: 'audio/ogg', bytes };
 }
 
-async function loadFixtures(): Promise<EvalFixture[]> {
-  const source = await readFile(new URL('../../evals/telegram-intents.jsonl', import.meta.url), 'utf8');
+async function loadFixtures(suite: Suite): Promise<EvalFixture[]> {
+  const source = await readFile(new URL(`../../evals/${suite}-intents.jsonl`, import.meta.url), 'utf8');
   const ids = new Set<string>();
   const prompts = new Set<string>();
   const counts = { en: 0, ru: 0, kk: 0, mixed: 0 };
@@ -135,7 +143,7 @@ async function loadFixtures(): Promise<EvalFixture[]> {
       if (fixture.exact && new Set(fixture.exact).size !== fixture.exact.length) {
         throw new Error('Duplicate exact field');
       }
-      if (fixture.exact?.includes('body') && expected.kind !== 'create' && expected.kind !== 'batch') {
+      if (fixture.exact?.includes('body') && !['create', 'batch', 'compound'].includes(expected.kind)) {
         throw new Error('Exact body applies to proposed entries');
       }
       if (fixture.exact?.includes('title') && (expected.kind === 'clarify' || expected.kind === 'notification-preference'
@@ -146,6 +154,9 @@ async function loadFixtures(): Promise<EvalFixture[]> {
         throw new Error('Write date must be in the future');
       }
       const evalFixture = { ...fixture, expected };
+      if (suite === 'schedule' && planDifferences(expected, evalFixture).length) {
+        throw new Error('Expected schedule plan does not match its authored request');
+      }
       if (fixture.audio) await fixtureContent(evalFixture);
       ids.add(fixture.id);
       prompts.add(prompt);
@@ -155,8 +166,12 @@ async function loadFixtures(): Promise<EvalFixture[]> {
       throw new Error('Invalid eval fixture at line ' + (index + 1));
     }
   }
-  if (fixtures.length < 60 || languages.some((language) => counts[language] < 12)) {
+  if (suite === 'telegram' && (fixtures.length < 60 || languages.some((language) => counts[language] < 12))) {
     throw new Error('Expected at least 60 fixtures, including at least 12 in each language group');
+  }
+  if (suite === 'schedule' && (fixtures.length < 8 || languages.some((language) => counts[language] === 0)
+    || fixtures.some((fixture) => fixture.scenario !== 'schedule' || fixture.audio))) {
+    throw new Error('Expected at least 8 text schedule fixtures spread across the language groups');
   }
   const audioCount = fixtures.filter((fixture) => fixture.audio).length;
   console.log('Fixtures:', fixtures.length, JSON.stringify(counts), `(${audioCount} audio)`, 'Reference:', now, timezone);
@@ -165,6 +180,12 @@ async function loadFixtures(): Promise<EvalFixture[]> {
 
 function sameInstant(actual: string | null, expected: string | null): boolean {
   return actual === expected || (actual !== null && expected !== null && Date.parse(actual) === Date.parse(expected));
+}
+
+const calendarDay = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+function sameSchedule(actual: string | null, expected: string | null, dayOnly: boolean): boolean {
+  return dayOnly && actual && expected ? calendarDay.format(new Date(actual)) === calendarDay.format(new Date(expected))
+    : sameInstant(actual, expected);
 }
 
 function contains(actual: string, expected: string): boolean {
@@ -187,14 +208,14 @@ function exactList(actual: string[] | undefined, expected: string[] | undefined)
     && expectedValues.every((value, index) => value === actualValues[index]);
 }
 
-function entryDifferences(actual: ProposedEntry, expected: ProposedEntry, exact: ExactField[]): string[] {
+function entryDifferences(actual: ProposedEntry, expected: ProposedEntry, exact: ExactField[], taskDayOnly = false): string[] {
   const matchesTitle = exact.includes('title') ? literal(actual.title) === literal(expected.title) : contains(actual.title, expected.title);
   const matchesBody = actual.body === null || expected.body === null ? actual.body === expected.body
     : exact.includes('body') ? literal(actual.body) === literal(expected.body) : contains(actual.body, expected.body);
   return [
     ...(actual.kind === expected.kind ? [] : ['entry.kind']),
     ...(matchesTitle ? [] : ['entry.title']),
-    ...(sameInstant(actual.scheduledAt, expected.scheduledAt) ? [] : ['entry.schedule']),
+    ...(sameSchedule(actual.scheduledAt, expected.scheduledAt, taskDayOnly && expected.kind === 'task') ? [] : ['entry.schedule']),
     ...(matchesBody ? [] : ['entry.body']),
     ...(exactList(actual.aliases, expected.aliases) ? [] : ['entry.aliases']),
     ...(exactList(actual.personNames, expected.personNames) ? [] : ['entry.participants']),
@@ -231,14 +252,16 @@ export function planDifferences(actual: Plan, fixture: EvalFixture): string[] {
   switch (expected.kind) {
     case 'clarify': return actual.kind === 'clarify' && actual.question.endsWith('?')
       && fixture.questionAnyOf?.some((topic) => contains(actual.question, topic)) ? [] : ['clarification'];
-    case 'create': return actual.kind === 'create' ? entryDifferences(actual.entry, expected.entry, exact) : ['intent'];
+    case 'create': return actual.kind === 'create' ? entryDifferences(actual.entry, expected.entry, exact, fixture.scenario === 'schedule') : ['intent'];
     case 'update': return actual.kind !== 'update' ? ['intent'] : [
       ...(actual.recordKind === expected.recordKind ? [] : ['target.kind']),
       ...(matchesTitle(actual.title, expected.title) ? [] : ['target.title']),
       ...(sameLiteral(actual.personName, expected.personName) ? [] : ['target.person']),
-      ...(sameInstant(actual.scheduledAt, expected.scheduledAt) ? [] : ['target.schedule']),
+      ...(sameSchedule(actual.scheduledAt, expected.scheduledAt, fixture.scenario === 'schedule' && expected.recordKind === 'task') ? [] : ['target.schedule']),
+      ...(actual.occurrenceDay === expected.occurrenceDay ? [] : ['target.occurrence-day']),
     ];
     case 'edit': return actual.kind !== 'edit' ? ['intent'] : [
+      ...(actual.recordKind === expected.recordKind ? [] : ['target.kind']),
       ...(matchesTitle(actual.title, expected.title) ? [] : ['target.title']),
       ...(sameLiteral(actual.changes.title, expected.changes.title) ? [] : ['changes.title']),
       ...(sameLiteral(actual.changes.body, expected.changes.body) ? [] : ['changes.body']),
@@ -258,6 +281,30 @@ export function planDifferences(actual: Plan, fixture: EvalFixture): string[] {
       if (actual.entries.length !== expected.entries.length) return ['batch.count'];
       return matchesBatch(actual.entries, expected.entries, exact) ? [] : ['batch.entries'];
     }
+    case 'compound': {
+      if (actual.kind !== 'compound') return ['intent'];
+      if (actual.steps.length !== expected.steps.length) return ['compound.count'];
+      const clause = (quote: string) => literal(quote).trim().replace(/[;.!]+$/u, '').trim();
+      return expected.steps.flatMap((step, index) => {
+        const response = actual.steps[index]!;
+        const prefix = `compound.${index + 1}`;
+        const { operation } = response;
+        const timing = operation.kind !== step.operation.kind ? undefined
+          : operation.kind === 'create' && operation.entry.kind === 'meeting' ? operation.entry
+            : operation.kind === 'update' && operation.recordKind === 'meeting' ? operation : undefined;
+        const clock = !timing || hasSupportedMeetingTime({ scheduledAt: timing.scheduledAt, evidence: timing.timeEvidence,
+          timezone, now, currentText: response.quote });
+        return [
+          ...(fixture.text.includes(response.quote) && clause(response.quote) === clause(step.quote) ? [] : [`${prefix}.quote`]),
+          ...planDifferences(response.operation, { ...fixture, expected: step.operation }).map((field) => `${prefix}.${field}`),
+          ...(clock ? [] : [`${prefix}.clock-evidence`]),
+        ];
+      });
+    }
+    case 'memory-offer': return actual.kind === 'memory-offer' && actual.factKind === expected.factKind ? [] : ['memory-offer'];
+    case 'research': return actual.kind === 'research' && actual.mode === expected.mode ? [] : ['research'];
+    case 'emergency': return actual.kind === 'emergency' && actual.category === expected.category ? [] : ['emergency'];
+    case 'voice-call': return actual.kind === 'voice-call' && actual.mode === expected.mode ? [] : ['voice-call'];
   }
 }
 
@@ -320,7 +367,13 @@ async function evaluate(fixtures: EvalFixture[], offset: number, limit: number, 
     try {
       const content = await fixtureContent(fixture, audioVariant);
       const start = performance.now();
-      const proposed = await planner.plan({ content, now, timezone, reportUsage: async (usage) => {
+      const exactMutation = (['update', 'edit', 'cancel', 'complete'] as const)
+        .some((kind) => explicitMutationTitle(fixture.text, kind) !== null);
+      const proposed = await planner.plan({ content, now, timezone,
+        ...(fixture.earlier ? { earlierTurn: { content: { kind: 'text', text: fixture.earlier.text }, question: fixture.earlier.question,
+          receivedAt: earlierReceivedAt } } : {}),
+        ...(fixture.scenario === 'schedule' ? { compoundWrites: true, exactLookup: true, noteCapture: true,
+          ...(!exactMutation ? { searchMemory: async () => [] } : {}) } : {}), reportUsage: async (usage) => {
         usageReports += 1;
         inputTokens += usage.inputTokens;
         outputWithThinking += usage.outputTokens + usage.thinkingTokens;
@@ -367,9 +420,11 @@ async function main(): Promise<void> {
     'check-fixtures': { type: 'boolean' }, live: { type: 'boolean' },
     limit: { type: 'string' }, offset: { type: 'string' }, 'delay-ms': { type: 'string' }, modality: { type: 'string' },
     provider: { type: 'string' }, model: { type: 'string' },
-    'audio-variant': { type: 'string' },
+    'audio-variant': { type: 'string' }, suite: { type: 'string' },
   } });
-  const fixtures = await loadFixtures();
+  const suite = z.enum(suites).safeParse(values.suite ?? 'telegram');
+  if (!suite.success) throw new Error('--suite must be telegram or schedule');
+  const fixtures = await loadFixtures(suite.data);
   if (!values.live) {
     if (values.limit || values.offset || values['delay-ms'] || values.modality || values.provider || values.model || values['audio-variant']) throw new Error('Batch options require --live');
     console.log('Fixture checks passed. No network requests made.');

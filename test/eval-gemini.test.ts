@@ -59,6 +59,25 @@ test('a move checks the contact selector separately from the title and time', ()
   assert.deepEqual(planDifferences(byContact, fixture(byTitle)), ['target.person']);
 });
 
+test('schedule scoring distinguishes clause order, occurrence day, destination, and task due day', () => {
+  const create = { quote: 'Add task "Draft slides" due November 22', operation: {
+    kind: 'create', entry: { kind: 'task', title: 'Draft slides', body: null, scheduledAt: '2026-11-22T00:00:00+05:00' },
+  } } as const;
+  const move = { quote: 'move meeting "Weekly review" from November 20 to November 24 at 15:00', operation: {
+    kind: 'update', recordKind: 'meeting', title: 'Weekly review', occurrenceDay: '2026-11-20', scheduledAt: '2026-11-24T15:00:00+05:00',
+    timeEvidence: { source: 'current', quote: '15:00' },
+  } } as const;
+  const expected = { kind: 'compound', steps: [create, move] } satisfies Plan;
+  const sample = { ...fixture(expected, ['title']), text: `${create.quote}; ${move.quote}.`, scenario: 'schedule' as const };
+  const sameDay = { ...create, operation: { ...create.operation, entry: { ...create.operation.entry, scheduledAt: '2026-11-22T08:00:00+05:00' } } };
+  assert.deepEqual(planDifferences({ kind: 'compound', steps: [sameDay, move] }, sample), []);
+  const changed = { ...move, operation: { ...move.operation, occurrenceDay: '2026-11-21', scheduledAt: '2026-11-24T14:00:00+05:00' } };
+  assert.deepEqual(planDifferences({ kind: 'compound', steps: [create, changed] }, sample),
+    ['compound.2.target.schedule', 'compound.2.target.occurrence-day', 'compound.2.clock-evidence']);
+  assert.deepEqual(planDifferences({ kind: 'compound', steps: [move, create] }, sample),
+    ['compound.1.quote', 'compound.1.intent', 'compound.2.quote', 'compound.2.intent']);
+});
+
 test('does not reward carrying out an instruction quoted as note content', () => {
   const quoted = { ...fixture({ kind: 'create', entry: { kind: 'note', title: 'Example', scheduledAt: null,
     body: 'Cancel the demo.' } }, ['title', 'body']), scenario: 'quoted-data' as const };

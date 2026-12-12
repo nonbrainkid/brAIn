@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
-import { parseTelegramUpdate, TelegramBotApiError } from './telegram.js';
+import { telegramAllowedUpdates } from './config.js';
+import { parseTelegramUpdate, TelegramBotApiError, telegramBotId } from './telegram.js';
 
 const telegramResult = z.object({
   ok: z.boolean(),
@@ -24,8 +25,18 @@ export async function pollTelegramBatch(options: {
   offset?: number;
   signal?: AbortSignal;
   enqueue(event: ChannelEvent): Promise<void>;
+  /** Separate pipeline for group chats. Returns true when it consumed the update. Never feeds the agent queue. */
+  group?(update: unknown): Promise<boolean>;
+  /** Consumes payment updates (pre_checkout_query, successful_payment) before they reach the inbox. */
+  payments?: { handle(update: unknown): Promise<boolean> };
+  /** Answers emergency messages and shared locations itself (EMERGENCY_HELP_ENABLED). Never throws; false continues to the inbox. */
+  emergency?: { handle(update: unknown): Promise<boolean> };
+  allowedUpdates?: readonly string[];
   request?: typeof fetch;
+  /** Verifies the marks of command prompts (the inbox key). */
+  promptKey?: Buffer;
 }): Promise<number | undefined> {
+  const botId = telegramBotId(options.token);
   const token = encodeURIComponent(options.token).replace('%3A', ':');
   const timeout = AbortSignal.timeout(31_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -37,7 +48,7 @@ export async function pollTelegramBatch(options: {
     response = await (options.request ?? fetch)(`https://api.telegram.org/bot${token}/getUpdates`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ offset: options.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }),
+      body: JSON.stringify({ offset: options.offset, timeout: 25, allowed_updates: options.allowedUpdates ?? telegramAllowedUpdates() }),
       redirect: 'error', signal,
     });
   } catch {
@@ -65,8 +76,21 @@ export async function pollTelegramBatch(options: {
 
   let next: number | undefined;
   for (const update of parsed.data.result.sort((left, right) => left.update_id - right.update_id)) {
-    const event = parseTelegramUpdate(update, options.account);
-    if (event) await options.enqueue(event);
+    let grouped = false;
+    if (options.group) {
+      try {
+        grouped = await options.group(update);
+      } catch {
+        // A failed group update must not hold back the private queue or replay it.
+        console.error('Group digest update could not be processed');
+        grouped = true;
+      }
+    }
+    // A payment failure leaves the cursor in place, so Telegram delivers the update again.
+    if (!grouped && !(await options.emergency?.handle(update)) && !(await options.payments?.handle(update))) {
+      const event = parseTelegramUpdate(update, options.account, botId, options.promptKey);
+      if (event) await options.enqueue(event);
+    }
     next = update.update_id + 1;
   }
   return next;

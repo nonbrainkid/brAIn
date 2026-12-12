@@ -29,10 +29,12 @@ type Dependencies = {
 
 const baseTables = [
   'ingress_inbox', 'notion_actions', 'channel_poll_cursors', 'reminder_deliveries', 'model_usage',
-  'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
+  'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'model_daily_requests', 'model_daily_notices', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
   'subscription_access',
   'notion_request_budget',
-  'conversation_memory',
+  'conversation_memory', 'one_off_reminders', 'meeting_coordination', 'event_sourcing_briefs', 'event_supplier_contacts', 'event_bookings',
+  'event_booking_owner_receipts', 'event_booking_issue_alert_preferences', 'event_booking_issue_alerts',
+  'event_provider_listings', 'user_memories', 'user_memory_prompts', 'star_invoices', 'star_payments',
 ];
 const oauthTables = ['notion_oauth_links', 'notion_connections', 'notion_connection_resources'];
 const getMeResponse = z.object({ ok: z.literal(true), result: z.object({ is_bot: z.literal(true), id: z.number().int().positive() }) });

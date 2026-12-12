@@ -1,0 +1,28 @@
+{
+	admin off
+	skip_install_trust
+	servers {
+		strict_sni_host on
+	}
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
+}
+
+{$PILOT_HTTPS_HOST} {
+	@oauth {
+		method GET
+		path_regexp ^/oauth/(google|notion)/callback$
+	}
+	handle @oauth {
+		reverse_proxy http:3000
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="ru" data-brand="lime">
+<head>
+<meta charset="utf-8">
+<title>brAIn — баннер Technopark EXPO</title>
+<!-- Макет баннера 2276×5121 px. Вариант: ?brand=pink (основной)|mint|lime|coral|violet ; без шапки шаблона: &header=off -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;800&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+  (function () {
+    var p = new URLSearchParams(location.search);
+    var b = p.get('brand'); if (b) document.documentElement.setAttribute('data-brand', b);
+    if (p.get('header') === 'off') document.documentElement.setAttribute('data-header', 'off');
+  })();
+</script>
+<style>
+  /* ---------- бренд-токены (копия outputs/brand/tokens.css) ---------- */
+  :root, [data-brand="lime"] {
+    --brand:#C6F432; --brand-ink:#0D0F0A; --brand-soft:#EEFBC4;
+    --ink:#0D0F0A; --ink-2:#1A1D16; --paper:#F6F7F0; --muted:#8A8F80;
+    /* баннер */
+    --bg:#0D0F0A; --fg:#FFFFFF; --fg-2:rgba(255,255,255,.66);
+    --hl-bg:var(--brand); --hl-fg:var(--brand-ink);
+    --chip-bg:rgba(255,255,255,.08); --chip-fg:#fff; --chip-line:rgba(255,255,255,.16);
+    --card-bg:#1A1D16; --card-fg:#fff; --card-line:rgba(255,255,255,.10);
+    --step-num-bg:var(--brand); --step-num-fg:var(--brand-ink);
+    --chat-bg:#E9EDDD; --bubble-me:#D9F98A; --bubble-me-fg:#0D0F0A;
+    --glow: radial-gradient(1200px 900px at 75% 38%, rgba(198,244,50,.20), transparent 70%);
+  }
+  [data-brand="coral"] {
+    --brand:#FF4D6D; --brand-ink:#FFFFFF; --brand-soft:#FFE3E8;
+    --ink:#1A0B14; --ink-2:#2A1420; --paper:#FFF6F3; --muted:#9C8790;
+    --bg:#FF4D6D; --fg:#FFFFFF; --fg-2:rgba(255,255,255,.86);
+    --hl-bg:#1A0B14; --hl-fg:#FFFFFF;
+    --chip-bg:rgba(255,255,255,.16); --chip-fg:#fff; --chip-line:rgba(255,255,255,.34);
+    --card-bg:#FFFFFF; --card-fg:#1A0B14; --card-line:rgba(26,11,20,.08);
+    --step-num-bg:#1A0B14; --step-num-fg:#fff;
+    --chat-bg:#FBE9E6; --bubble-me:#FFD3DB; --bubble-me-fg:#1A0B14;
+    --glow: radial-gradient(1300px 1000px at 80% 40%, rgba(255,170,120,.45), transparent 70%);
+  }
+  [data-brand="violet"] {
+    --brand:#5B3BFF; --brand-ink:#FFFFFF; --brand-soft:#E7E2FF;
+    --ink:#0E0B24; --ink-2:#1B1640; --paper:#F7F6FF; --muted:#6E6A8C;
+    --bg:#F4F2FF; --fg:#0E0B24; --fg-2:rgba(14,11,36,.70);
+    --hl-bg:var(--brand); --hl-fg:#FFFFFF;
+    --chip-bg:#FFFFFF; --chip-fg:#0E0B24; --chip-line:rgba(14,11,36,.10);
+    --card-bg:#FFFFFF; --card-fg:#0E0B24; --card-line:rgba(14,11,36,.08);
+    --step-num-bg:var(--brand); --step-num-fg:#fff;
+    --chat-bg:#ECE9FB; --bubble-me:#DCD4FF; --bubble-me-fg:#0E0B24;
+    --glow: radial-gradient(1300px 1000px at 78% 40%, rgba(91,59,255,.18), transparent 70%);
+  }
+  /* «Мята»: неон на чёрном, как лайм, но холоднее — уходит от inDrive */
+  [data-brand="mint"] {
+    --brand:#3CF2C8; --brand-ink:#04140F; --brand-soft:#D2FCEF;
+    --ink:#06110E; --ink-2:#11211C; --paper:#F2F8F5; --muted:#7F918B;
+    --bg:#06110E; --fg:#FFFFFF; --fg-2:rgba(255,255,255,.66);
+    --hl-bg:var(--brand); --hl-fg:var(--brand-ink);
+    --chip-bg:rgba(255,255,255,.08); --chip-fg:#fff; --chip-line:rgba(255,255,255,.16);
+    --card-bg:#11211C; --card-fg:#fff; --card-line:rgba(255,255,255,.10);
+    --step-num-bg:var(--brand); --step-num-fg:var(--brand-ink);
+    --chat-bg:#E2EEE9; --bubble-me:#B4F5E4; --bubble-me-fg:#06110E;
+    --glow: radial-gradient(1200px 900px at 75% 38%, rgba(60,242,200,.20), transparent 70%);
+  }
+  /* «Мозг»: розовый, как настоящий мозг — смысл зашит в название brAIn */
+  [data-brand="pink"] {
+    --brand:#FF7AB6; --brand-ink:#16070F; --brand-soft:#FFE0EE;
+    --ink:#110A0E; --ink-2:#22141B; --paper:#FFF5F9; --muted:#94818A;
+    --bg:#110A0E; --fg:#FFFFFF; --fg-2:rgba(255,255,255,.66);
+    --hl-bg:var(--brand); --hl-fg:var(--brand-ink);
+    --chip-bg:rgba(255,255,255,.08); --chip-fg:#fff; --chip-line:rgba(255,255,255,.16);
+    --card-bg:#22141B; --card-fg:#fff; --card-line:rgba(255,255,255,.10);
+    --step-num-bg:var(--brand); --step-num-fg:var(--brand-ink);
+    --chat-bg:#F3E6EC; --bubble-me:#FFC9E0; --bubble-me-fg:#110A0E;
+    --glow: radial-gradient(1200px 900px at 75% 38%, rgba(255,122,182,.22), transparent 70%);
+  }
+  :root { --display:"Unbounded","Arial Black",sans-serif; --text:"Onest","Segoe UI",Arial,sans-serif; }
+
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { width:2276px; height:5121px; }
+  body { background:var(--bg); color:var(--fg); font-family:var(--text); -webkit-font-smoothing:antialiased; overflow:hidden; }
+  .banner { position:relative; width:2276px; height:5121px; overflow:hidden; background:var(--bg); }
+  .banner::before { content:""; position:absolute; inset:0; background:var(--glow); pointer-events:none; }
+
+  /* ---------- шапка шаблона (только для превью; в Figma остаётся оригинальная) ---------- */
+  .tpl-ribbon { position:absolute; left:0; top:0; width:100%; height:200px; background:#000; z-index:5;
+    display:flex; align-items:center; padding-left:60px; color:#fff; font:600 54px/1 var(--text); letter-spacing:.02em; }
+  .tpl-ribbon span { opacity:.55; }
+  .tpl-vote { position:absolute; top:0; left:1620px; width:530px; height:575px; background:#fff; z-index:6;
+    display:flex; align-items:flex-end; justify-content:center; padding-bottom:40px; color:#000; font:600 40px var(--text); }
+  .tpl-vote span { opacity:.45; }
+  [data-header="off"] .tpl-ribbon, [data-header="off"] .tpl-vote { visibility:hidden; }
+  [data-header="off"] .banner { background:transparent; }
+
+  .pad { position:absolute; left:150px; right:150px; }
+
+  /* ---------- бренд-строка ---------- */
+  .brandrow { top:300px; display:flex; align-items:center; gap:56px; }
+  .mark { width:230px; height:230px; flex:none; }
+  .wordmark { font:800 196px/1 var(--display); letter-spacing:-.04em; color:var(--fg); }
+  .wordmark b { font-weight:800; color:var(--brand); }
+  [data-brand="coral"] .wordmark b { color:var(--ink); }
+  [data-brand="coral"] .mark rect.sq { fill:#fff; }
+  [data-brand="coral"] .mark g { fill:var(--brand); }
+
+  /* ---------- заголовок ---------- */
+  .hero { top:640px; }
+  h1 { font:800 172px/1.04 var(--display); letter-spacing:-.035em; }
+  h1 .hl { display:inline-block; background:var(--hl-bg); color:var(--hl-fg); padding:0 34px 14px; border-radius:40px; margin-left:-6px; }
+
+  /* ---------- телефоны: крупно, без лишнего текста вокруг ---------- */
+  .stage { position:absolute; left:0; right:0; top:1300px; height:2500px; }
+  .phone { position:absolute; width:1020px; height:2260px; border-radius:150px; background:#0B0B0C; padding:30px;
+    box-shadow: 0 80px 160px rgba(0,0,0,.45), inset 0 0 0 7px #2A2A2E; }
+  .phone::after { content:""; position:absolute; top:62px; left:50%; width:300px; height:86px; margin-left:-150px; border-radius:46px; background:#000; z-index:3; }
+  .screen { position:relative; width:100%; height:100%; border-radius:122px; overflow:hidden; background:var(--chat-bg); display:flex; flex-direction:column; }
+  .p1 { left:100px; top:0; transform:rotate(-3deg); z-index:2; }
+  .p2 { left:1156px; top:150px; transform:rotate(3deg); z-index:1; }
+
+  .status { height:170px; flex:none; }
+  .tg-head { flex:none; display:flex; align-items:center; gap:30px; padding:12px 48px 32px; background:rgba(255,255,255,.88);
+    border-bottom:2px solid rgba(0,0,0,.06); }
+  .tg-head .back { font:500 56px var(--text); color:#2E7CF6; width:44px; }
+  .tg-head .ava { width:116px; height:116px; flex:none; }
+  .tg-head .t1 { font:700 52px/1.1 var(--text); color:#111; }
+  .tg-head .t2 { font:500 38px/1.2 var(--text); color:#8A8F99; margin-top:6px; }
+  .msgs { flex:1; min-height:0; overflow:hidden; padding:40px 36px 52px; display:flex; flex-direction:column; gap:30px; justify-content:flex-end; }
+  .b { max-width:88%; border-radius:50px; padding:32px 40px; font:500 46px/1.34 var(--text); color:#111; background:#fff;
+    box-shadow:0 2px 0 rgba(0,0,0,.06); }
+  .b.me { align-self:flex-end; background:var(--bubble-me); color:var(--bubble-me-fg); border-bottom-right-radius:16px; }
+  .b.bot { align-self:flex-start; border-bottom-left-radius:16px; }
+  .voice { display:flex; align-items:center; gap:28px; }
+  .voice .play { width:110px; height:110px; border-radius:50%; background:var(--ink); flex:none; position:relative; }
+  .voice .play::after { content:""; position:absolute; left:43px; top:32px; border-left:36px solid #fff; border-top:23px solid transparent; border-bottom:23px solid transparent; }
+  .wave { display:flex; align-items:center; gap:8px; height:84px; }
+  .wave i { display:block; width:10px; border-radius:6px; background:currentColor; opacity:.75; }
+  .voice .dur { font:600 36px var(--text); opacity:.6; margin-top:6px; }
+  .transcript { margin-top:22px; padding-top:22px; border-top:2px solid rgba(0,0,0,.1); font:italic 500 42px/1.36 var(--text); }
+  .kb { display:grid; gap:12px; margin-top:-10px; width:88%; }
+  .kb span { text-align:center; padding:28px 10px; border-radius:36px; background:rgba(20,24,16,.34); color:#fff; font:600 42px var(--text); }
+
+  .push { margin:0 10px; border-radius:52px; background:rgba(255,255,255,.97); padding:34px 40px; box-shadow:0 18px 50px rgba(0,0,0,.14); }
+  .push .app { display:flex; align-items:center; gap:20px; font:600 34px var(--text); color:#7A7F88; }
+  .push .app svg { width:64px; height:64px; }
+  .push .pb { margin-top:12px; font:600 44px/1.32 var(--text); color:#111; }
+
+  /* ---------- низ: QR + контакт ---------- */
+  .bottom { top:3880px; display:grid; grid-template-columns:900px 1fr; gap:60px; align-items:stretch; }
+  .qrcard { border-radius:64px; background:#fff; color:#0D0F0A; padding:70px 70px 60px; display:flex; flex-direction:column; align-items:center; }
+  .qrcard .qr { width:760px; height:760px; display:block; }
+  .qrcard .qr svg { width:100%; height:100%; display:block; }
+  .qrcard .cta { margin-top:40px; font:800 56px/1.15 var(--display); text-align:center; letter-spacing:-.02em; }
+  .contact { border-radius:64px; padding:70px; background:var(--hl-bg); color:var(--hl-fg); display:flex; flex-direction:column; justify-content:center; }
+  [data-brand="coral"] .contact { background:#1A0B14; }
+  .contact .lbl { font:700 46px var(--text); opacity:.7; text-transform:uppercase; letter-spacing:.08em; }
+  .contact .name { margin-top:28px; font:800 104px/1.04 var(--display); letter-spacing:-.03em; }
+  .contact .tg { margin-top:44px; font:600 66px/1.2 var(--text); }
+
+  .ph { color:#FF3B30 !important; }   /* плейсхолдер, render.py --name/--tg заменяет */
+  [data-brand="coral"] .ph { color:#FFF59D !important; }
+</style>
+</head>
+<body>
+<div class="banner">
+  <div class="tpl-ribbon"><span>[ шапка X Incubator из шаблона ]</span></div>
+  <div class="tpl-vote"><span>vote here (шаблон)</span></div>
+
+  <!-- бренд -->
+  <div class="pad brandrow">
+    <svg class="mark" viewBox="0 0 120 120" aria-hidden="true">
+      <rect class="sq" width="120" height="120" rx="34" fill="var(--brand)"/>
+      <g fill="var(--brand-ink)"><rect x="24" y="47" width="12" height="26" rx="6"/><rect x="42" y="33" width="12" height="54" rx="6"/><rect x="60" y="41" width="12" height="38" rx="6"/><rect x="78" y="52" width="12" height="16" rx="6"/><circle cx="90" cy="30" r="8"/></g>
+    </svg>
+    <div class="wordmark">br<b>AI</b>n</div>
+  </div>
+
+  <!-- заголовок -->
+  <div class="pad hero">
+    <h1>Скажи голосом —<br>brAIn запомнит<br>и <span class="hl">напомнит</span></h1>
+  </div>
+
+  <!-- телефоны: ответы в стиле живого ассистента (решение владельца 2026-12-07).
+       Показаны только реальные возможности: заметка из голосового, задача в Google Tasks,
+       рабочий блок в Calendar после подтверждения, напоминание с кнопкой «Прочитано». -->
+  <div class="stage">
+    <div class="phone p1"><div class="screen">
+      <div class="status"></div>
+      <div class="tg-head">
+        <div class="back">‹</div>
+        <svg class="ava" viewBox="0 0 120 120"><rect width="120" height="120" rx="60" fill="var(--brand)"/><g fill="var(--brand-ink)"><rect x="26" y="49" width="11" height="22" rx="5.5"/><rect x="43" y="37" width="11" height="46" rx="5.5"/><rect x="60" y="44" width="11" height="32" rx="5.5"/><rect x="77" y="53" width="11" height="14" rx="5.5"/></g></svg>
+        <div><div class="t1">brAIn</div><div class="t2">ИИ-ассистент</div></div>
+      </div>
+      <div class="msgs">
+        <div class="b me">
+          <div class="voice">
+            <div class="play"></div>
+            <div><div class="wave" id="wave1"></div><div class="dur">0:09</div></div>
+          </div>
+          <div class="transcript">Routing and Switching бойынша курстық жұмысты жұмаға дейін тапсыру керек, deadline 18:00 — это 20% оценки</div>
+        </div>
+        <div class="b bot">Записал: курсовая по Routing and Switching, сдать в пятницу до 18:00 — это 20% оценки. Добавить в задачи и выделить время на работу?</div>
+        <div class="kb"><span>Да, добавь</span></div>
+        <div class="b bot">Добавил курсовую в ваше расписание: задача в Google Tasks на пятницу, 18:00, а в календаре — среда, 19:00–21:00, чтобы спокойно её доделать.</div>
+      </div>
+    </div></div>
+
+    <div class="phone p2"><div class="screen">
+      <div class="status"></div>
+      <div class="push">
+        <div class="app">
+          <svg viewBox="0 0 120 120"><rect width="120" height="120" rx="34" fill="var(--brand)"/><g fill="var(--brand-ink)"><rect x="24" y="47" width="12" height="26" rx="6"/><rect x="42" y="33" width="12" height="54" rx="6"/><rect x="60" y="41" width="12" height="38" rx="6"/><rect x="78" y="52" width="12" height="16" rx="6"/><circle cx="90" cy="30" r="8"/></g></svg>
+          brAIn · сейчас
+        </div>
+        <div class="pb">Завтра до 18:00 сдать курсовую — это 20% оценки</div>
+      </div>
+      <div class="tg-head" style="margin-top:28px">
+        <div class="back">‹</div>
+        <svg class="ava" viewBox="0 0 120 120"><rect width="120" height="120" rx="60" fill="var(--brand)"/><g fill="var(--brand-ink)"><rect x="26" y="49" width="11" height="22" rx="5.5"/><rect x="43" y="37" width="11" height="46" rx="5.5"/><rect x="60" y="44" width="11" height="32" rx="5.5"/><rect x="77" y="53" width="11" height="14" rx="5.5"/></g></svg>
+        <div><div class="t1">brAIn</div><div class="t2">ИИ-ассистент</div></div>
+      </div>
+      <div class="msgs">
+        <div class="b me">напомни в четверг в 6 вечера про курсовую</div>
+        <div class="b bot">Хорошо, напомню в четверг в 18:00.</div>
+        <div class="b me">что там по курсовой?</div>
+        <div class="b bot">Сдать в пятницу до 18:00, это 20% оценки. Время на работу у вас в среду, 19:00–21:00.</div>
+        <div class="b bot">Напоминаю: завтра до 18:00 сдать курсовую по Routing and Switching — это 20% оценки. Удачи!</div>
+        <div class="kb"><span>Прочитано</span></div>
+      </div>
+    </div></div>
+  </div>
+
+  <!-- низ: QR + контакт -->
+  <div class="pad bottom">
+    <div class="qrcard">
+      <div class="qr" id="qr"><!--QR--></div>
+      <div class="cta">Попробуй в Telegram</div>
+    </div>
+    <div class="contact">
+      <div class="lbl">Связаться</div>
+      <div class="name ph">Имя Фамилия</div>
+      <div class="tg ph">Telegram: @username</div>
+    </div>
+  </div>
+</div>
+<script>
+  // волна голосового
+  var h=[22,36,52,30,62,74,46,26,56,70,40,24,48,64,36,20,34,58,44,26,18,30,22];
+  var w=document.getElementById('wave1'); h.forEach(function(x){var i=document.createElement('i'); i.style.height=x+'px'; w.appendChild(i);});
+</script>
+</body>
+</html>

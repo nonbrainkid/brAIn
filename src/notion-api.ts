@@ -58,6 +58,11 @@ export const querySchema = z.discriminatedUnion('query', [
 
 export const NOTION_API_VERSION = '2026-03-11';
 export const columns = { title: 'Name', body: 'Details', status: 'Status', action: 'brAIn Action ID', aliases: 'Aliases', people: 'People' } as const;
+export const notionPublicationMarkerPrefix = 'brain-note-copy:';
+const legacyNoteFilter = { or: [
+  { property: columns.action, rich_text: { is_empty: true } },
+  { property: columns.action, rich_text: { does_not_contain: notionPublicationMarkerPrefix } },
+] };
 export const dateColumn = { meeting: 'When', task: 'Due', note: null, person: null } as const;
 export const labels: Readonly<Record<Entry['status'], string>> = { open: 'Open', done: 'Done', cancelled: 'Cancelled' };
 const richTextSchema = z.array(z.looseObject({ plain_text: z.string() }));
@@ -89,6 +94,7 @@ const relationFromNotion = z.object({ relation: z.array(z.object({ id: notionId 
 
 type EntrySnapshot = z.infer<typeof entrySchema>;
 type Page = { entry: EntrySnapshot; archived: boolean; actionId: string | null; scheduledUntil: string | null };
+const isPublishedNote = (page: Page) => page.entry.kind === 'note' && page.actionId?.startsWith(notionPublicationMarkerPrefix);
 type Changes = Parameters<Workspace['update']>[1];
 type RequestMethod = 'GET' | 'POST' | 'PATCH';
 export const compactId = (id: string) => id.replaceAll('-', '').toLowerCase();
@@ -198,7 +204,7 @@ export class NotionApi implements Workspace {
 
     for (const kind of kinds) {
       const property = dateColumn[kind];
-      const constraints: object[] = [];
+      const constraints: object[] = kind === 'note' ? [legacyNoteFilter] : [];
       for (const [operator, value] of [['on_or_after', search.start], ['before', search.end]] as const) {
         const bound = value && providerDateBound(value, operator === 'on_or_after' ? 'start' : 'end');
         if (bound) constraints.push(property ? { property, date: { [operator]: bound } }
@@ -225,13 +231,15 @@ export class NotionApi implements Workspace {
         return includesTerm && matchesConstraints(entry);
       };
       const candidates = person && kind === 'person' ? [person]
-        : (await this.#query(kind, filter, perKind, sorts, 'bounded', search.start || search.end ? matchesLiteral : undefined)).map(({ entry }) => entry);
+        : (await this.#query(kind, filter, perKind, sorts, 'bounded', search.start || search.end ? matchesLiteral : undefined))
+          .filter((page) => !isPublishedNote(page)).map(({ entry }) => entry);
       let matched = candidates.filter(matchesLiteral);
       if (term && !matched.length) {
         // Give the model bounded candidates to interpret when literal wording has no matches.
         const fallbackFilter = constraints.length > 1 ? { and: constraints } : constraints[0];
         const nearby = person && kind === 'person' ? [person]
-          : (await this.#query(kind, fallbackFilter, perKind, sorts, 'bounded', search.start || search.end ? matchesConstraints : undefined)).map(({ entry }) => entry);
+          : (await this.#query(kind, fallbackFilter, perKind, sorts, 'bounded', search.start || search.end ? matchesConstraints : undefined))
+            .filter((page) => !isPublishedNote(page)).map(({ entry }) => entry);
         matched = nearby.filter(matchesConstraints);
       }
       matched.sort((left, right) => {
@@ -245,6 +253,15 @@ export class NotionApi implements Workspace {
     return results.slice(0, 40);
   }
 
+  /** The most recently edited open task records, bounded: completion candidates the author chooses from. */
+  async listOpenTasks(): Promise<Entry[]> {
+    return (await this.#query('task', { or: [
+      { property: columns.status, select: { equals: labels.open } },
+      { property: columns.status, select: { is_empty: true } },
+    ] }, 40, [{ timestamp: 'last_edited_time', direction: 'descending' }], 'bounded',
+    (entry) => entry.status === 'open')).map(({ entry }) => entry);
+  }
+
   async findByTitle(kind: RecordKind, title: string): Promise<Entry[]> {
     const byName = { property: columns.title, title: { equals: title } };
     const target = normalizedName(title);
@@ -252,7 +269,8 @@ export class NotionApi implements Workspace {
       const pages = await this.#query(kind, { or: [byName, { property: columns.aliases, rich_text: { contains: title } }] }, 20, [], 'complete');
       return pages.map(({ entry }) => entry).filter((entry) => [entry.title, ...(entry.aliases ?? [])].some((name) => normalizedName(name) === target));
     }
-    const pages = await this.#query(kind, byName, 2, [], 'unique');
+    const pages = (await this.#query(kind, kind === 'note' ? { and: [byName, legacyNoteFilter] } : byName, 2, [], 'unique'))
+      .filter((page) => !isPublishedNote(page));
     if (pages.some((page) => normalizedName(page.entry.title) !== target)) {
       throw new NotionWorkspaceError('conflict');
     }
@@ -298,6 +316,7 @@ export class NotionApi implements Workspace {
   }
 
   async findByAction(kind: RecordKind, actionId: string): Promise<Entry | null> {
+    if (kind === 'note' && actionId.startsWith(notionPublicationMarkerPrefix)) return null;
     const pages = await this.#query(kind, { property: columns.action, rich_text: { equals: actionId } }, 2, [], 'unique');
     if (pages.length > 1 || pages.some((page) => page.actionId !== actionId)) {
       throw new NotionWorkspaceError('conflict');
@@ -306,6 +325,7 @@ export class NotionApi implements Workspace {
   }
 
   async create(input: EntryInput, actionId: string): Promise<Entry> {
+    if (input.kind === 'note' && actionId.startsWith(notionPublicationMarkerPrefix)) throw new NotionWorkspaceError('rejected');
     const sourceId = this.#sourceId(input.kind);
     if (input.peopleIds?.length && (!this.ids.person || !dateColumn[input.kind])) throw new NotionWorkspaceError('rejected');
     const existing = await this.findByAction(input.kind, actionId);
@@ -467,7 +487,7 @@ export class NotionApi implements Workspace {
     if (response === null) return null;
     const page = this.#decodePage(kind, response);
     if (compactId(page.entry.id) !== compactId(id)) throw new NotionWorkspaceError('conflict');
-    return page;
+    return isPublishedNote(page) ? null : page;
   }
 
   async #query(kind: RecordKind, filter: object | undefined, pageSize: number, sorts: object[] = [], mode: 'bounded' | 'unique' | 'complete' = 'bounded',

@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, ra
 import type { Pool } from 'pg';
 import type { ChannelEvent } from './channels.js';
 
-const MAX_ATTEMPTS = 5;
+export const MAX_ATTEMPTS = 5;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
@@ -20,7 +20,7 @@ export interface InboxJob {
   event: ChannelEvent;
 }
 
-export type AcceptedReplyKind = 'setup' | 'agent-text' | 'agent-voice' | 'confirmation' | 'input-provider-error';
+export type AcceptedReplyKind = 'setup' | 'agent-text' | 'agent-voice' | 'confirmation' | 'input-provider-error' | 'note-lookup';
 
 function eventBinding(provider: string, accountId: string, eventId: string): Buffer {
   return Buffer.from(JSON.stringify(['brAIn ingress v1', provider, accountId, eventId]));
@@ -92,7 +92,8 @@ export class Inbox {
               AND earlier.id < queued.id
               AND earlier.sealed_event IS NOT NULL
               AND earlier.content_expires_at > statement_timestamp()
-              AND (earlier.attempts < $1 OR earlier.lease_until > statement_timestamp())
+              AND (earlier.lease_until > statement_timestamp()
+                OR (earlier.attempts < $1 AND earlier.available_at < earlier.content_expires_at))
           )
         ORDER BY queued.available_at, queued.id
         LIMIT 1
@@ -149,6 +150,17 @@ export class Inbox {
       UPDATE ingress_inbox
       SET lease_until = LEAST(statement_timestamp() + interval '1 minute', content_expires_at)
       WHERE id = $1 AND lease_id = $2 AND lease_until > statement_timestamp()
+    `, [id, leaseId]);
+    return result.rowCount === 1;
+  }
+
+  async reserveReplyDispatch(id: string, leaseId: string): Promise<boolean> {
+    // A send may already have happened when a worker loses its lease or crashes.
+    // Only a definitive rejection may make this job available again.
+    const result = await this.#pool.query(`
+      UPDATE ingress_inbox SET available_at = content_expires_at
+      WHERE id = $1 AND lease_id = $2 AND lease_until > statement_timestamp()
+        AND sealed_event IS NOT NULL AND available_at < content_expires_at
     `, [id, leaseId]);
     return result.rowCount === 1;
   }
