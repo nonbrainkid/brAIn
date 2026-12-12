@@ -6,6 +6,7 @@ import test from 'node:test';
 import pg from 'pg';
 import type { ActionData, Journal, JournalAction } from '../src/action-journal.js';
 import type { Entry, Plan, PlannerInput, ResearchPlan, Workspace } from '../src/agent-contracts.js';
+import { agentMessages } from '../src/agent-messages.js';
 import { BrainAgent, type AgentAccount } from '../src/agent.js';
 import type { ChannelEvent } from '../src/channels.js';
 import { GeminiPlanner, planningInstructions } from '../src/gemini.js';
@@ -235,6 +236,18 @@ test('the daily limit is enforced per owner and blocks the model call', async ()
   const other = researchPlanning({ ...base, subject: bob });
   assert.doesNotMatch((await other.run(web('Kaspi'), { language: 'en', timezone: 'UTC', now })).text, /allowance/u);
   assert.equal(store.used.get(bob), 1);
+});
+
+test('the shared model gate is asked first: a refusal makes no web call and keeps the research allowance', async () => {
+  const { base, store, researcher } = options();
+  const refused = researchPlanning({ ...base, allowModel: async () => false });
+  const reply = await refused.run(web('Kaspi'), { language: 'ru', timezone: 'UTC', now });
+  assert.equal(reply.text, agentMessages('ru').rateLimited);
+  assert.equal(researcher.queries.length, 0);
+  assert.equal(store.used.get(alice) ?? 0, 0);
+  const allowed = researchPlanning({ ...base, allowModel: async () => true });
+  assert.doesNotMatch((await allowed.run(web('Kaspi'), { language: 'en', timezone: 'UTC', now })).text, /Too many requests/u);
+  assert.equal(researcher.queries.length, 1);
 });
 
 test('a brief lists the owner’s notes with references and only offers the web search with its query shown', async () => {

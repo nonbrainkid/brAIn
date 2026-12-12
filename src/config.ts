@@ -45,6 +45,17 @@ export function modelRequestsPerMinute(): number {
   return result.data;
 }
 
+export const defaultModelRequestsPerDay = 150;
+
+/** The daily model-request cap per user. Unset, empty or 0 means the default, never "off". */
+export function modelRequestsPerDay(): number {
+  const raw = process.env.MODEL_REQUESTS_PER_DAY?.trim();
+  if (!raw) return defaultModelRequestsPerDay;
+  const result = z.coerce.number().int().min(0).max(100_000).safeParse(raw);
+  if (!result.success) throw new Error('MODEL_REQUESTS_PER_DAY must be an integer from 1 to 100000');
+  return result.data === 0 ? defaultModelRequestsPerDay : result.data;
+}
+
 const dataSourceId = z.string().transform((value) => value.trim().toLowerCase().replaceAll('-', ''))
   .pipe(z.string().regex(/^[a-f0-9]{32}$/))
   .transform((value) => value.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5'));

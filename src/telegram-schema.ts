@@ -83,6 +83,8 @@ const workerColumns = [
   'demo_window_usage.window_start', 'demo_window_usage.requests', 'demo_guest_usage.window_start', 'demo_guest_usage.subject_key',
   'demo_guest_usage.requests', 'demo_guest_events.window_start', 'demo_guest_events.event_key',
   'demo_guest_destinations.subject_key', 'demo_guest_destinations.sealed_sender', 'demo_guest_destinations.expires_at',
+  'model_daily_requests.owner_key', 'model_daily_requests.day', 'model_daily_requests.event_key',
+  'model_daily_notices.owner_key', 'model_daily_notices.notified_at',
 ] as const;
 export type TelegramWorkerColumn = typeof workerColumns[number];
 

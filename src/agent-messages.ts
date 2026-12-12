@@ -9,6 +9,7 @@ const en = {
   forwardedMeetingHelp: 'To add a meeting from this message, reply to it with “Add this to my calendar”.',
   forwardedMeetingClarify: 'What meeting title, date, or time should I use?',
   rateLimited: 'Too many requests. Wait a minute and try again.',
+  dailyLimit: (limit: number) => `Daily limit of ${limit} requests reached. We will continue tomorrow after 00:00 Almaty time.`,
   inactive: 'Your brAIn access is inactive. Send /export for your Notion export instructions.',
   /** First reply to someone without access who pressed Start. `code` is their Telegram sender ID. */
   guestWelcome: (code: string) => 'Hello! I’m brAIn, an assistant in Telegram. Write or talk to me the way you would to a friend, '
@@ -168,6 +169,7 @@ const ru: AgentMessages = {
   forwardedMeetingHelp: 'Чтобы добавить встречу, ответьте на пересланное сообщение: «Добавь эту встречу в календарь».',
   forwardedMeetingClarify: 'Какое название, дату или время встречи указать?',
   rateLimited: 'Слишком много запросов. Подождите минуту и попробуйте снова.',
+  dailyLimit: (limit: number) => `Дневной лимит ${limit} запросов исчерпан. Продолжим завтра после 00:00 по Алматы.`,
   inactive: 'Доступ к brAIn неактивен. Отправьте /export, чтобы узнать, как выгрузить данные из Notion.',
   guestWelcome: (code: string) => 'Здравствуйте! Я brAIn — ассистент в Telegram. Пишите или наговаривайте мне, как другу, '
     + 'на казахском, русском или английском, а я всё запомню, поставлю задачи, выделю время в Google и напомню, когда нужно.\n\n'
@@ -321,6 +323,7 @@ const kk: AgentMessages = {
   forwardedMeetingHelp: 'Кездесуді қосу үшін қайта жіберілген хабарламаға «Осы кездесуді күнтізбеме қос» деп жауап беріңіз.',
   forwardedMeetingClarify: 'Кездесудің атауы, күні немесе уақыты қандай?',
   rateLimited: 'Сұрау тым көп. Бір минут күтіп, қайталап көріңіз.',
+  dailyLimit: (limit: number) => `Күндік ${limit} сұрау лимиті таусылды. Ертең Алматы уақытымен 00:00-ден кейін жалғастырамыз.`,
   inactive: 'brAIn қолжетімділігі белсенді емес. Notion деректерін экспорттау нұсқаулығын алу үшін /export жіберіңіз.',
   guestWelcome: (code: string) => 'Сәлеметсіз бе! Мен — brAIn, Telegram-дағы көмекші. Маған досыңызға жазғандай қазақша, орысша '
     + 'немесе ағылшынша жазыңыз не дауыспен айтыңыз: мен бәрін есте сақтаймын, тапсырма қойып, Google-да уақыт бөлемін және керек кезде еске саламын.\n\n'

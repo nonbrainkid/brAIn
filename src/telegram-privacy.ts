@@ -88,6 +88,8 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
   await client.query('DELETE FROM conversation_memory WHERE subject_key = $1 OR owner_key = $2', [subjectKey, verified.legacyConversationOwner]);
   await client.query('DELETE FROM model_usage WHERE owner_key = $1', [verified.usageOwner]);
   await client.query('DELETE FROM model_request_limits WHERE owner_key = $1', [verified.usageOwner]);
+  await client.query('DELETE FROM model_daily_requests WHERE owner_key = $1', [verified.usageOwner]);
+  await client.query('DELETE FROM model_daily_notices WHERE owner_key = $1', [verified.usageOwner]);
   await client.query('DELETE FROM reminder_deliveries WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM one_off_reminders WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM reminder_call_attempts WHERE subject_key = $1', [subjectKey]);

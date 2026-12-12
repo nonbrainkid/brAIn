@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { AgentReply } from './agent.js';
+import { agentMessages } from './agent-messages.js';
 import { tap } from './commands.js';
 import type { Entry, ModelUsage, ResearchPlan, UserMemoryFact, Workspace } from './agent-contracts.js';
 import type { ChannelEvent } from './channels.js';
@@ -368,6 +369,8 @@ export interface ResearchButtonOptions {
   researcher: GroundedSearcher;
   dailyLimit: number;
   checkAccess(): Promise<void>;
+  /** The shared model gate (per-minute and daily caps). Asked before this search's own allowance is used. */
+  allowModel?: () => Promise<boolean>;
   language?: () => Promise<ResearchLanguage | undefined>;
   reportUsage?: (usage: ModelUsage) => Promise<void>;
   clock?: () => Date;
@@ -382,6 +385,7 @@ async function groundedReply(query: string, language: ResearchLanguage, options:
   const words_ = copy[language];
   const now = (options.clock ?? (() => new Date()))();
   await options.checkAccess();
+  if (options.allowModel && !await options.allowModel()) return { text: agentMessages(language).rateLimited };
   if (!await options.store.consume(options.subject, options.dailyLimit, now)) return { text: words_.limit(options.dailyLimit) };
   let answer: GroundedAnswer | null;
   try {

@@ -12,7 +12,8 @@ import { ClarificationStore } from './clarifications.js';
 import { emergencyHelpEnabled, EmergencyState, textEmergency } from './emergency.js';
 import { emergencyReply, emergencyWeakLine } from './emergency-reply.js';
 import { ConversationMemory } from './conversation-memory.js';
-import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { applyDailyLimit } from './daily-limit.js';
+import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
 import { countsAsGuestRequest, demoEndLabel, demoLimitsFromEnv, demoWindowFromEnv, DemoGuestUsage } from './demo-access.js';
 import { ChannelAccounts } from './channel-accounts.js';
 import { channelLinkCommand } from './channel-link-command.js';
@@ -113,6 +114,7 @@ const inbox = new Inbox(pool, key);
 const journal = new ActionJournal(pool, key);
 const usageLedger = new UsageLedger(pool, key);
 const modelLimit = modelRequestsPerMinute();
+const dailyModelLimit = modelRequestsPerDay();
 const clarifications = new ClarificationStore(pool, key);
 const conversations = new ConversationMemory(pool, key);
 const semanticSettings = semanticSearchSettings();
@@ -202,7 +204,7 @@ type TelegramReply = AgentReply & Pick<NoteExportReply, 'document' | 'beforeDocu
   & { emergencyHelp?: true; measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void>; edit?: true; followUp?: AgentReply };
 const retryScheduled = Symbol('retry scheduled');
 
-async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLease): Promise<TelegramReply | typeof retryScheduled | null> {
+async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLease, daily: { refused: boolean }): Promise<TelegramReply | typeof retryScheduled | null> {
   let event = received;
   let text = event.input.kind === 'text' && event.provenance === 'direct' ? event.input.text.trim() : '';
   // A photo is never an answer to a note-work prompt: it is only captured as a note.
@@ -322,6 +324,13 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
     await lease.check();
     if (!await isActive()) throw new SubscriptionInactiveError();
   };
+  // One model gate for every call site of this event. The daily cap counts the event once, however many model calls it makes.
+  const allowModel = async () => {
+    await checkAccess();
+    const outcome = await usageLedger.allowModelRequest(event, modelLimit, dailyModelLimit);
+    if (outcome === 'daily-limit') daily.refused = true;
+    return outcome === 'allowed';
+  };
   const verifyActiveJob = async (client: Pick<typeof pool, 'query'>) => {
     const { rows: [access] } = await client.query<{ active: boolean }>(`
       SELECT active AND (expires_at IS NULL OR expires_at > statement_timestamp()) AS active
@@ -369,7 +378,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
   const reportResearchUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
     usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
   const researchButtons = researcher ? {
-    subject, store: researchStore, researcher, dailyLimit: researchConfig.dailyLimit, checkAccess,
+    subject, store: researchStore, researcher, dailyLimit: researchConfig.dailyLimit, checkAccess, allowModel,
     language: async () => (await profiles.get(identity)).language, reportUsage: reportResearchUsage,
   } : null;
   const researchButtonReply = researchButtons ? await researchCommand(event, researchButtons).catch((error: unknown) => {
@@ -658,10 +667,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
   if (photoShowReply) return photoShowReply;
   const photoReply = await photoNoteCommand(event, {
     subject, captureSourceKey, store: secondBrain, language: photoLanguage, checkAccess,
-    allowModel: async () => {
-      await checkAccess();
-      return usageLedger.allowAttempt(event, modelLimit);
-    },
+    allowModel,
     download: async (fileId) => {
       await checkAccess();
       return telegram.downloadPhoto(fileId);
@@ -763,10 +769,6 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
     throw error;
   });
   if (expoReply) return expoReply;
-  const allowModel = async () => {
-    await checkAccess();
-    return usageLedger.allowAttempt(event, modelLimit);
-  };
   const reportUsage = (usage: Parameters<UsageLedger['record']>[1]) =>
     usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
   const ownerEvent = { ...event, subjectKey: subject };
@@ -1176,12 +1178,19 @@ async function processJob(job: InboxJob): Promise<void> {
       await inbox.complete(id, leaseId);
       return;
     }
-    const produced = await lease.run(() => replyFor(job, lease));
+    const daily = { refused: false };
+    const produced = await lease.run(() => replyFor(job, lease, daily));
     if (produced === retryScheduled) {
       if (event.channel === 'voice' && voiceStore) await liveVoiceBusy(event, { store: voiceStore }).catch(() => undefined);
       return;
     }
     let reply = produced;
+    if (daily.refused && reply) {
+      reply = await applyDailyLimit(reply, {
+        ledger: usageLedger, event, limit: dailyModelLimit, beforeNotice: () => lease.check(),
+        language: async () => (await profiles.get({ accountId: telegramAccount, senderId: event.senderId })).language ?? event.languageHint ?? 'ru',
+      });
+    }
     if (reply && emergencyOn && !reply.emergencyHelp && !reply.locationRequest && !reply.document && !reply.bindReplyPrompt
       && event.provenance === 'direct' && event.input.kind === 'text') {
       // Unclear context: the normal reply stays and one short emergency line is appended.
@@ -1273,9 +1282,16 @@ const whatsappJobs: WhatsAppCloudJobOptions | null = whatsappClient && whatsappR
   ...(emergencyOn ? { emergency: { active: (senderId: string) => emergencyState.active(senderId) } } : {}),
   language: async (senderId) => (await profiles.get({ accountId: telegramAccount, senderId })).language,
   replyFor: async (job, lease) => {
-    const reply = await replyFor(job, lease);
+    const daily = { refused: false };
+    let reply = await replyFor(job, lease, daily);
     if (reply === retryScheduled) return 'retry';
     const { event } = job;
+    if (daily.refused && reply) {
+      reply = await applyDailyLimit(reply, {
+        ledger: usageLedger, event, limit: dailyModelLimit, beforeNotice: () => lease.check(),
+        language: async () => (await profiles.get({ accountId: telegramAccount, senderId: event.senderId })).language ?? event.languageHint ?? 'ru',
+      });
+    }
     if (reply && emergencyOn && !reply.emergencyHelp && !reply.locationRequest && !reply.document && !reply.bindReplyPrompt
       && event.provenance === 'direct' && event.input.kind === 'text') {
       const unclear = textEmergency(event.input.text, event.languageHint);

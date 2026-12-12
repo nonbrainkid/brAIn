@@ -13,7 +13,8 @@ import { ClarificationStore } from './clarifications.js';
 import { inlineReplyLinks } from './reply-links.js';
 import { ConversationMemory } from './conversation-memory.js';
 import type { ChannelEvent, ChannelSender } from './channels.js';
-import { databasePool, inboxKey, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
+import { applyDailyLimit } from './daily-limit.js';
+import { databasePool, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
 import { normalizeCommandText } from './commands.js';
 import { finishTappedCommand } from './short-ids.js';
@@ -162,7 +163,7 @@ export async function processWhatsAppJob(options: {
   inbox: Pick<Inbox, 'renew' | 'retry' | 'complete'>;
   pool: Pick<Pool, 'query'>;
   api: ChannelSender;
-  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply>;
+  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply | null>;
   isActive: () => Promise<boolean>;
 }): Promise<void> {
   const { job, inbox, pool, api, replyFor, isActive } = options;
@@ -176,7 +177,14 @@ export async function processWhatsAppJob(options: {
     try {
       await lease.check();
       try {
-        text = renderWhatsAppReply(await replyFor(event, () => lease.check()));
+        const reply = await replyFor(event, () => lease.check());
+        if (!reply) {
+          // A silent drop, such as a repeat of the daily-limit notice inside its 10-minute window.
+          await lease.check();
+          await inbox.complete(id, leaseId);
+          return;
+        }
+        text = renderWhatsAppReply(reply);
       } catch (error) {
         if (!retryableInputFailure(event, error)) throw error;
         // Planning and voice fetch failures precede mutations. Keep the lease if a retry
@@ -230,7 +238,7 @@ async function workerLoop(options: {
   creatorId: string;
   acceptedAt: number;
   signal: AbortSignal;
-  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply>;
+  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply | null>;
   isActive: () => Promise<boolean>;
 }): Promise<void> {
   const { api, pool, inbox, journal, usage, clarifications, conversations, accountId, creatorId, acceptedAt, signal, replyFor, isActive } = options;
@@ -318,6 +326,7 @@ async function main(useWaha: boolean): Promise<void> {
   const journal = new ActionJournal(pool, key);
   const usage = new UsageLedger(pool, key);
   const modelLimit = modelRequestsPerMinute();
+  const dailyModelLimit = modelRequestsPerDay();
   const clarifications = new ClarificationStore(pool, key);
   const conversations = new ConversationMemory(pool, key);
   const brain = new BrainAgent(planner, journal, Date.now, clarifications, conversations);
@@ -346,7 +355,7 @@ async function main(useWaha: boolean): Promise<void> {
       let webhook: ReturnType<typeof makeWahaWebhook> | undefined;
       try {
         if (waha) webhook = makeWahaWebhook({ ...waha, accountId, acceptedAt, enqueue: (event) => inbox.enqueue(event) });
-        const replyFor = async (received: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply> => {
+        const replyForEvent = async (received: ChannelEvent, checkLease: () => Promise<void>, daily: { refused: boolean }): Promise<AgentReply> => {
           await checkLease();
           if (!await isActive()) return { text: 'Your brAIn access is inactive.' };
           // The same single normalisation as Telegram: any accepted spelling of a command, and a tapped short id of the sender's own note.
@@ -374,7 +383,9 @@ async function main(useWaha: boolean): Promise<void> {
           }
           const allowModel = async () => {
             await checkAccess();
-            return usage.allowAttempt(event, modelLimit);
+            const outcome = await usage.allowModelRequest(event, modelLimit, dailyModelLimit);
+            if (outcome === 'daily-limit') daily.refused = true;
+            return outcome === 'allowed';
           };
           const reportUsage = (metrics: Parameters<UsageLedger['record']>[1]) =>
             usage.record(event, metrics).catch(() => console.error('Model usage recording failed'));
@@ -428,6 +439,17 @@ async function main(useWaha: boolean): Promise<void> {
           } finally {
             await legacy.close();
           }
+        };
+        // A model call refused by the daily cap ends in the generic "too many requests" reply. That reply becomes the daily-limit
+        // notice, sent at most once per 10 minutes and otherwise dropped. Any other reply, such as a note saved as typed, stays.
+        const replyFor = async (received: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply | null> => {
+          const daily = { refused: false };
+          const reply = await replyForEvent(received, checkLease, daily);
+          if (!daily.refused) return reply;
+          return applyDailyLimit(reply, {
+            ledger: usage, event: received, limit: dailyModelLimit, beforeNotice: () => checkLease(),
+            language: async () => received.languageHint ?? 'en',
+          });
         };
         if (webhook && waha) await webhook.listen({ host: waha.host, port: waha.port });
         console.log(waha ? 'WAHA sandbox listening' : 'WhatsApp Agent pilot started');

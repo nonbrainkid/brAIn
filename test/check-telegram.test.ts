@@ -57,7 +57,7 @@ test('optional database check requires OAuth tables when applicable and hides DB
     readSchema: async (connectionString, tableNames) => {
       assert.equal(connectionString, manualEnv.DATABASE_URL);
       assert.deepEqual(tableNames, ['ingress_inbox', 'notion_actions', 'channel_poll_cursors', 'reminder_deliveries', 'model_usage',
-        'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
+        'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'model_daily_requests', 'model_daily_notices', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
         'subscription_access', 'notion_request_budget', 'conversation_memory', 'one_off_reminders', 'meeting_coordination', 'event_sourcing_briefs', 'event_supplier_contacts', 'event_bookings',
         'event_booking_owner_receipts', 'event_booking_issue_alert_preferences', 'event_booking_issue_alerts',
         'event_provider_listings', 'user_memories', 'user_memory_prompts', 'star_invoices', 'star_payments',
@@ -177,6 +177,8 @@ test('the startup guard checks note links and other required columns with a read
       'demo_window_usage.window_start', 'demo_window_usage.requests', 'demo_guest_usage.window_start', 'demo_guest_usage.subject_key',
       'demo_guest_usage.requests', 'demo_guest_events.window_start', 'demo_guest_events.event_key',
       'demo_guest_destinations.subject_key', 'demo_guest_destinations.sealed_sender', 'demo_guest_destinations.expires_at',
+      'model_daily_requests.owner_key', 'model_daily_requests.day', 'model_daily_requests.event_key',
+      'model_daily_notices.owner_key', 'model_daily_notices.notified_at',
     ]]);
     return { rows };
   };

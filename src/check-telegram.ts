@@ -29,7 +29,7 @@ type Dependencies = {
 
 const baseTables = [
   'ingress_inbox', 'notion_actions', 'channel_poll_cursors', 'reminder_deliveries', 'model_usage',
-  'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
+  'telegram_profiles', 'pending_clarifications', 'model_request_limits', 'model_daily_requests', 'model_daily_notices', 'telegram_erasure_confirmations', 'telegram_erased_subjects',
   'subscription_access',
   'notion_request_budget',
   'conversation_memory', 'one_off_reminders', 'meeting_coordination', 'event_sourcing_briefs', 'event_supplier_contacts', 'event_bookings',

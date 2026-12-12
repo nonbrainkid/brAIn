@@ -97,6 +97,8 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await pool.query(`INSERT INTO model_usage (owner_key,model,input_tokens,output_tokens,thinking_tokens,total_tokens)
     VALUES ($1,'gemini-fixture',1,1,0,2)`, [usage]);
   await pool.query(`INSERT INTO model_request_limits (owner_key,minute_bucket,attempts) VALUES ($1,statement_timestamp(),1)`, [usage]);
+  await pool.query(`INSERT INTO model_daily_requests (owner_key,day,event_key) VALUES ($1,'2026-11-17',$1)`, [usage]);
+  await pool.query(`INSERT INTO model_daily_notices (owner_key,notified_at) VALUES ($1,statement_timestamp())`, [usage]);
   await pool.query(`INSERT INTO reminder_deliveries (delivery_key,kind,state,attempts,updated_at,expires_at,subject_key)
     VALUES ($1,'briefing','sent',1,statement_timestamp(),statement_timestamp(),$1)`, [subject]);
   await pool.query(`INSERT INTO one_off_reminders (subject_key,id,event_key,sealed_reminder,scheduled_at,next_attempt_at)
@@ -186,7 +188,7 @@ if (nativeUrl) {
       assert.equal(await privacy.hasErased(separateBot), false);
       const cursor = await pool.query('SELECT event_id FROM ingress_inbox ORDER BY event_id');
       assert.deepEqual(cursor.rows.map(({ event_id }) => event_id), ['2', '4', '5']);
-      for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'telegram_profiles',
+      for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'model_daily_requests', 'model_daily_notices', 'telegram_profiles',
         'notion_connections', 'notion_connection_resources', 'notion_oauth_links', 'reminder_deliveries']) {
         assert.equal((await pool.query(`SELECT * FROM ${table}`)).rowCount, 2, table);
       }
@@ -265,7 +267,7 @@ if (nativeUrl) {
       } finally {
         client.release();
       }
-      for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'telegram_profiles',
+      for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'model_daily_requests', 'model_daily_notices', 'telegram_profiles',
         'notion_connections', 'notion_connection_resources', 'notion_oauth_links', 'google_connections', 'google_oauth_links', 'google_creates',
         'reminder_deliveries', 'one_off_reminders', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants',
         'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings']) {
