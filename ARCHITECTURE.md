@@ -33,6 +33,7 @@ brAIn uses one application for Telegram and WhatsApp. Transport adapters normali
 | `src/privacy-restore-cli.ts` and `src/privacy-restore-gate.ts` | Recovery hold, authenticated privacy receipts, and a cluster-bound checkpoint for transferring a final PostgreSQL dump. [Restore procedure](docs/PILOT_HOSTING.md#restore-without-bringing-deleted-data-back) |
 | `src/subscriptions.ts` and `src/manage-access.ts` | Database-backed subscription checks and the operator command to grant or revoke access. |
 | `src/agent.ts` and `src/write-policy.ts` | Command execution, query replies, exact approvals, and conflict-aware undo. |
+| `src/study-planner.ts`, `src/study-scheduler.ts`, `src/study-store.ts` and `src/study-planning-model.ts` | The smart study planner behind `STUDY_PLANNER_ENABLED`. It routes study-plan requests, builds a preview from the planning model's study units and a deterministic scheduler, and writes or undoes tagged Google Calendar blocks only after an owner-bound button. See [the smart planner](docs/SMART_PLANNER.md). |
 | `src/meeting-time-evidence.ts` | Backend evidence check for every newly created meeting's requested clock, before journal preparation or any writes. |
 | `src/calendar-availability-intent.ts` | Bounded chat phrasing for personal free-slot checks and meeting proposals. The same parser handles typed text and the first stable voice transcript. |
 | `src/action-journal.ts` | Encrypted action intents and results. Records a dispatch before a provider mutation and retains undo snapshots for 24 hours. |
