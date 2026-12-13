@@ -1,10 +1,10 @@
 # Brain view
 
-Status: 14 December 2026. Stage A is built behind `BRAIN_VIEW_ENABLED` (default off). It is not deployed and needs no migration. Stage B (the Mini App graph) is not built.
+Status: 14 December 2026. Stage A is built behind `BRAIN_VIEW_ENABLED` (default off). Stage B, the brain map Mini App, is built behind `BRAIN_WEBAPP_ENABLED` (default off, needs stage A on). Neither is deployed, and neither needs a migration.
 
 ## Goal
 
-The second brain gets a visible structure the owner can browse in the chat: folders, tags and the connections between notes. Stage B will draw the same structure as a graph in a Telegram Mini App. Both stages read one shared model.
+The second brain gets a visible structure the owner can browse in the chat: folders, tags and the connections between notes. Stage B draws the same structure as a graph in a Telegram Mini App. Both stages read one shared model.
 
 ## Stage A: what it does
 
@@ -33,7 +33,8 @@ The second brain gets a visible structure the owner can browse in the chat: fold
   - **Move menu:** the owner's folders (the current one marked ✓), «Без папки» and «➕ Новая папка».
 - **Rendering.**
   - Pages go out as Bot API rich messages (`sendRichMessage`, and `editMessageText` with `rich_message`).
-  - If Telegram refuses one with 400/404, the page goes out as plain text with an inline keyboard instead, and the process stops trying rich messages until it restarts.
+  - If Telegram refuses to edit a page with 400/404 (the message is too old, deleted, or not the bot's), the page goes out as a new rich message. Rich pages stay on.
+  - Rich pages turn off for the rest of the process only when `sendRichMessage` itself is refused with 400/404, or when an edit's error says rich messages are not supported. The page then goes out as plain text with an inline keyboard.
   - The plain page is complete on its own.
   - Copy is in Russian and English, following the reply language of the profile. Kazakh readers get the Russian page, like most note screens.
 
@@ -83,20 +84,106 @@ Every button is `bw:<action>:<ref>:<mac>`, at most 63 bytes (Telegram allows 64)
 
 - `BRAIN_VIEW_ENABLED=true` (exactly `true`) turns it on. Anything else, including unset, means off.
 - Off, brAIn behaves as before:
-  - `/brain` is ordinary text, `/help` does not list it, and the capture request carries no folders.
+  - `/brain` and `/note_folder_<id>` are ordinary text, `/help` does not list them, and the capture request carries no folders.
   - A leftover `bw:` button gets the neutral "no longer available" answer, and the answer to a folder prompt gets "not available".
 - No migration is needed; folders live in the existing sealed payload.
 
-## Stage B: Mini App graph (not built)
+## Stage B: the brain map Mini App
 
-- A Telegram Mini App draws the owner's notes as a graph: folders as clusters, explicit links as edges, and shared tags as weaker edges.
-- It reads the same snapshot: `loadBrainSnapshot(store, subject)` from `src/brain-view.ts`, which returns `BrainSnapshot`.
-  - The server derives `subject` from Telegram `initData`, verified with the bot token and freshness-checked. It never accepts a subject from the client.
-- Stage B adds:
-  - an HTTPS endpoint returning the snapshot JSON (no note bodies, only snippets);
-  - Mini App auth;
-  - a graph renderer;
-  - a «🧠 Граф» button on the overview page.
+### What it does
+
+- The `/brain` overview gets a «🧠 Карта мозга» / "🧠 Brain map" button. It comes first, in plain and rich pages, and also for an empty brain. It is a `web_app` inline button, so Telegram opens the page inside the app with the owner's signed launch data.
+- The page draws the owner's notes as a force graph on a canvas:
+  - notes are nodes, coloured by folder (with a legend); the radius grows with the number of connections;
+  - explicit links are solid accent lines; shared tags are faint dashed lines, with a toggle;
+  - pan, pinch-zoom, wheel zoom and node drag; the layout cools down and stops when it settles.
+- The top bar has search, folder chips and tag chips (filters), and a «Список» tab with a folders → notes tree.
+- Tapping a note opens a bottom sheet: title, folder, tags (tap one to filter), the snippet, then the full body (loaded only now), then linked notes (tap one to focus it). Telegram's back button closes the sheet.
+- Theme from Telegram's `themeParams`, with the brand colours as fallback (`#140C12` background, `#FF7AB6` accent). Safe areas are respected. Russian for `ru` and `kk` users, English otherwise.
+- States: loading; empty («Пока нет заметок — отправь голосовое в чат»); expired or refused launch data («Открой карту заново из бота»); network error with a retry button.
+
+### Architecture
+
+```
+Telegram app ── web_app button ──▶ GET  /app/brain            page (HTML), strict CSP, no inline code
+                                    GET  /app/brain/app.js     the client (src/brain-webapp/client.ts, compiled)
+                                    GET  /app/brain/app.css    the stylesheet
+   Authorization: tma <initData> ─▶ POST /app/brain/api/snapshot   {} → summaries of up to 500 notes, links, shared tags
+   Authorization: tma <initData> ─▶ POST /app/brain/api/note       {"id": "<uuid>"} → that note's full body
+```
+
+- The HTTP service (`src/http.ts`) registers the routes through `makeHttp({ brainWebApp })`. Without that option, none of the routes exist (404).
+- The API is read-only. It reads through the same `SecondBrain` store and `loadBrainSnapshot` as stage A.
+- The snapshot carries, per note, only the id, title, folder key, tag keys, date, a photo marker and a snippet of at most 160 characters. It also carries explicit links, shared-tag pairs, and folder and tag names with counts. It never carries a body.
+- The full body comes only from the note endpoint: the requested id, looked up in the verified owner's own notes, open notes only.
+- The client is vanilla TypeScript with no dependencies. The only external script is Telegram's `https://telegram.org/js/telegram-web-app.js`. Without it, the client reads `tgWebAppData` and `tgWebAppThemeParams` from `location.hash`.
+
+### Auth flow
+
+1. Telegram opens `https://<host>/app/brain` and hands the page `initData`: the launch parameters, signed by Telegram with the bot's token.
+2. The client sends it on every API call in the header `Authorization: tma <initData>`. It is never put into a URL, a cookie or storage.
+3. The server checks it exactly as [Telegram documents](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) (`src/brain-webapp-auth.ts`):
+   - parse the query string and refuse any repeated field, and anything over 4 096 characters;
+   - the data-check-string is every field except `hash`, as `key=value`, sorted by key, joined with `\n`;
+   - `secret_key = HMAC_SHA256(key "WebAppData", message bot_token)`; the expected hash is `hex(HMAC_SHA256(key secret_key, message data_check_string))`;
+   - compare it with `hash` (exactly 64 lowercase hex digits) using `timingSafeEqual`;
+   - then `auth_date` must be at most 1 hour old and at most 5 minutes in the future;
+   - `chat_type` must be absent, `sender` or `private`, and there must be no `chat` object (no group or channel launches);
+   - `user.id` must be a positive integer, and the user must not be a bot.
+4. The owner is `{ accountId: TELEGRAM_ACCOUNT_ID, senderId: String(user.id) }`. It maps to the same privacy subject the worker uses, and passes the same access check as the bot (subscription, `TELEGRAM_ACTIVE_USERS` or the Demo Day window). No access: 403 and no data.
+5. Only then does the store read anything, and only that subject's notes.
+
+### Which attack each check stops
+
+| Check | Attack it stops |
+| --- | --- |
+| HMAC over the sorted launch data with a key derived from the bot token | **A forged user id.** Someone edits `user` in their own initData to another person's Telegram id, or builds initData from scratch. Without the bot token they cannot produce a matching hash, so the request gets 401. |
+| `auth_date` at most 1 hour old, at most 5 minutes ahead | **Stolen or replayed initData.** A copy taken from a log, a screenshot or a shared device stops working within an hour. |
+| Repeated fields refused | **Parser confusion.** `user=…&user=…` could be checked against one value and used with the other. |
+| `chat_type` private/sender only, no `chat` | **A group launch.** A Mini App link opened inside a group never shows the notes. |
+| initData only in the `Authorization` header | **Leaks through URLs.** Query strings end up in proxy logs, browser history and `Referer` headers; headers do not. |
+| No cookies; a custom `Authorization` header; JSON bodies only (other types get 415); no CORS headers | **CSRF from another origin.** A hostile page cannot attach the owner's credentials (there are none to attach), cannot send the custom header without a preflight, and the preflight finds no route. |
+| CSP `default-src 'none'; script-src 'self' https://telegram.org; … frame-ancestors https://web.telegram.org`; no inline scripts or styles | **XSS and clickjacking.** Even if markup slipped into the page, an injected inline script or style would not run, and nothing could be sent to another host (`connect-src 'self'`). Only Telegram Web may frame the page. |
+| Titles, folders, tags and bodies are written with `textContent`, never `innerHTML` | **XSS via note titles.** A note titled `<img src=x onerror=…>` shows as text. A test checks the compiled client for `innerHTML` and similar sinks. |
+| The note endpoint looks the id up in the verified owner's notes only | **Reading another owner's note by id.** Another person's id is simply not found (404), the same answer as a made-up id. |
+| The snapshot has snippets only | **Over-sharing.** Full bodies leave the server only one at a time, on request. |
+| Body at most 8 KB (Caddy: 16 KB), per-user 30 requests a minute, 600 a minute for everyone together (checked before the HMAC) | **Resource exhaustion.** Floods are refused before any decryption. |
+| `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` on every answer, errors included | **Leaks through caches and sniffing.** No proxy or webview cache keeps a note. |
+| Nothing logged but one fixed sentence on a server error | **Leaks through logs.** initData, titles and bodies never reach a log. |
+
+### Flags
+
+- `BRAIN_WEBAPP_ENABLED=true` (exactly `true`) together with `BRAIN_VIEW_ENABLED=true` turns the Mini App on. Anything else means off.
+- `BRAIN_WEBAPP_URL` must then be `https://<host>/app/brain`: HTTPS, no credentials, no query, no fragment, at most 512 characters. Otherwise the HTTP service and the worker refuse to start.
+- The HTTP service then needs `TELEGRAM_BOT_TOKEN` to verify launch data.
+- Off: no `/app/brain` route (404) and no map button.
+
+### Caddy
+
+`deploy/Caddyfile` (pilot) and `deploy/Caddyfile.prod` route `/app/brain` and `/app/brain/*`, GET and POST only, with request bodies up to 16 KB, to `http:3000`. Every other path still gets 404. The production route does not import `api_csp`: the app sets the page's own CSP.
+
+### BotFather
+
+- The inline `web_app` button needs no BotFather setting: Telegram opens any HTTPS URL a bot puts in a `web_app` button.
+- Optional, to open the map from the chat's menu button as well: BotFather → the bot → Bot Settings → Menu Button, URL `https://<host>/app/brain`, title «Карта мозга». The same auth applies.
+- Optional, for a `t.me/<bot>/<app>` link: `/newapp`, the same URL. Launches from a group are refused by the `chat_type` check.
+
+### Deploy (not executed)
+
+1. Make sure `BRAIN_VIEW_ENABLED=true` is set and working.
+2. Set `BRAIN_WEBAPP_ENABLED=true` and `BRAIN_WEBAPP_URL=https://<public host>/app/brain` for both the HTTP service and the worker (the same settings file).
+3. Build and ship a release that contains `dist/src/brain-webapp/client.js` (the Dockerfile copies `dist/src`) and the updated Caddyfile.
+4. Restart the HTTP service, the worker and Caddy.
+5. Check: `GET https://<host>/app/brain` answers 200 with the CSP above; `POST /app/brain/api/snapshot` without a header answers 401.
+6. In the private chat, send `/brain` and tap «🧠 Карта мозга».
+7. To turn it off: set `BRAIN_WEBAPP_ENABLED=false` and restart both services.
+
+### Local preview
+
+`npm run build && node scripts/preview-brain-webapp.mjs` serves the page at `http://127.0.0.1:5178/app/brain` with 60 fictitious notes in 5 folders, and prints the URL to open.
+
+- It has no authentication, so it refuses any address other than 127.0.0.1, and it throws if imported.
+- `--lang en` switches the launch language, `--empty` shows the empty state, and `--port` picks the port.
 
 ## Files
 
@@ -105,10 +192,16 @@ Every button is `bw:<action>:<ref>:<mac>`, at most 63 bytes (Telegram allows 64)
 | `src/second-brain.ts` | `noteFolderSchema`, `groundedNoteFolder`, `parseNoteFolder`, `SecondBrain.setFolder`, `SecondBrain.brainNotes` |
 | `src/second-brain-gemini.ts` | Offers existing folders to the note editor and grounds its answer |
 | `src/brain-view.ts` | The read model (`buildBrainSnapshot`, `loadBrainSnapshot`, `brainFolderNames`) |
-| `src/brain-pages.ts` | Pages, signed buttons, the handler and rich delivery with plain fallback |
-| `src/telegram.ts` | `sendRich`, `editRich`, buttons sharing a row, the "message is not modified" signal |
-| `src/commands.ts` | `brain` and the prompted `note_folder` command |
-| `src/worker.ts` | Routing, the flag, and delivery |
+| `src/brain-pages.ts` | Pages, signed buttons, the map button, the handler and rich delivery with plain fallback |
+| `src/telegram.ts` | `sendRich`, `editRich`, buttons sharing a row, `web_app` buttons, the "message is not modified" and "rich unsupported" signals |
+| `src/commands.ts` | `brain` and the prompted `note_folder` command, both only while the flag is on |
+| `src/worker.ts` | Routing, the flags, and delivery |
+| `src/brain-webapp-auth.ts` | initData verification |
+| `src/brain-webapp.ts` | The Mini App routes, headers, limits and the web snapshot |
+| `src/brain-webapp-page.ts` | The page HTML, the stylesheet and the CSP |
+| `src/brain-webapp/client.ts` | The graph client (compiled to `dist/src/brain-webapp/client.js`) |
+| `src/config.ts` | `brainViewEnabled`, `brainWebAppSettings` |
+| `scripts/preview-brain-webapp.mjs` | Local preview with fictitious data (127.0.0.1 only) |
 
 ## Open risks
 
@@ -116,7 +209,10 @@ Every button is `bw:<action>:<ref>:<mac>`, at most 63 bytes (Telegram allows 64)
   - Folder and tag counts, pages and filing at capture cover only the newest 500 open notes.
   - An older note keeps its folder and still opens by id. A folder holding only older notes is missing from the overview until a newer note joins it.
   - The overview says when it is truncated.
-- **Cost per tap.** Every overview, folder, tag and move tap decrypts up to 500 notes. With the flag on, so does every edited note capture. This is fine for the pilot; stage B should add caching.
-- **Rich messages are new.** Any 400/404 from a rich call turns rich pages off until the worker restarts, including a 400 for an unrelated reason such as a message too old to edit. Pages then stay plain, which is fully usable.
-- **The command list is static.** `note_folder` is in the command registry even while the flag is off. Typing `/note_folder_<id>` by hand still gets a prompt, and its answer gets "not available". The bot never prints that command while the flag is off.
+- **Cost per tap.** Every overview, folder, tag and move tap decrypts up to 500 notes. With the flag on, so does every edited note capture. So does every map open. This is fine for the pilot; there is no caching yet.
+- **Rich messages are new.** A refused `sendRichMessage` (400/404, for any reason) turns rich pages off until the worker restarts. Pages then stay plain, which is fully usable.
+- **initData replay within the hour.** A leaked copy of the launch data works for up to an hour. Lowering the window makes long sessions reopen the map more often.
+- **Rate limits are in memory.** The per-user and global limits count per HTTP process and reset on restart. That is enough for one pilot process; several processes would need a shared counter.
+- **The layout is O(n²).** Repulsion compares every pair of nodes, bounded by the 500-note snapshot, a per-frame time budget and a tick cap. It has been tried only in a desktop browser with a phone-sized viewport, not on a real low-end phone; beyond 500 notes it would need a quadtree.
+- **Telegram's script.** The page loads `telegram-web-app.js` from telegram.org (allowed by the CSP). A compromise of that host would run in the page. Without it, the page still works from `location.hash`.
 - **8-character refs.** Two folders of one owner whose refs collide (48 bits) would open the first one. This is negligible at pilot scale.
