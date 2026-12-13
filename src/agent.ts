@@ -38,8 +38,8 @@ import { validateResearchPlan } from './research.js';
 
 export interface AgentReply {
   text: string;
-  /** Inline buttons, one per row; `sameRow` puts a button next to the one before it (Telegram). */
-  buttons?: { text: string; data: string; sameRow?: boolean }[];
+  /** Inline buttons, one per row; `sameRow` puts a button next to the one before it (Telegram). `webApp`: a Telegram Mini App button. */
+  buttons?: { text: string; data: string; sameRow?: boolean; webApp?: string }[];
   /** Tappable spans of `text` for channels that support them (Telegram). Other channels append the URL after the span. */
   links?: ReplyLink[];
   taskList?: TaskListContext;

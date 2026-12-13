@@ -575,3 +575,45 @@ test('with BRAIN_VIEW_ENABLED off the brain commands are not known commands', ()
     else process.env.BRAIN_VIEW_ENABLED = saved;
   }
 });
+
+test('the overview opens the brain map Mini App with a web_app button only while it is enabled', async () => {
+  const url = 'https://bot.example.com/app/brain';
+  const { store } = fakeStore(library());
+  const withMap = await brainViewCommand(typed('/brain'), options(store, { webAppUrl: url }));
+  assert.deepEqual(withMap!.buttons![0], { text: '🧠 Карта мозга', data: '', webApp: url });
+  // Every other button is still an owner-bound bw: button; only the first one is a web_app button.
+  assert.ok(withMap!.buttons!.slice(1).every((item) => item.webApp === undefined && verifyBrainButton(key, owner, item.data)));
+  const english = await brainViewCommand(typed('/brain'), options(store, { webAppUrl: url, language: async () => 'en' }));
+  assert.deepEqual(english!.buttons![0], { text: '🧠 Brain map', data: '', webApp: url });
+  // Back to the overview from a page (an edit) shows it too, and so does an empty brain.
+  const back = await brainViewCommand(press(brainButtonData(key, owner, 'o', '-')), options(store, { webAppUrl: url }));
+  assert.ok(back!.edit);
+  assert.equal(back!.buttons![0]!.webApp, url);
+  const empty = await brainViewCommand(typed('/brain'), options(fakeStore([]).store, { webAppUrl: url }));
+  assert.deepEqual(empty!.buttons, [{ text: '🧠 Карта мозга', data: '', webApp: url }]);
+  // Disabled (no URL): no web_app button anywhere.
+  const plain = await brainViewCommand(typed('/brain'), options(store));
+  assert.ok(plain!.buttons!.every((item) => item.webApp === undefined));
+  const folder = await brainViewCommand(press(brainButtonData(key, owner, 'F', '0')), options(store, { webAppUrl: url }));
+  assert.ok(folder!.buttons!.every((item) => item.webApp === undefined));
+});
+
+test('the Telegram client sends a web_app button in plain and rich pages and refuses an unsafe URL', async () => {
+  const sent: Record<string, unknown>[] = [];
+  const bot = new TelegramBot('12345:fake_token', async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return Response.json({ ok: true, result: { message_id: 8 } });
+  });
+  const url = 'https://bot.example.com/app/brain';
+  const buttons = [{ text: '🧠 Карта мозга', data: '', webApp: url }, { text: 'A', data: 'bw:a' }];
+  const keyboard = [[{ text: '🧠 Карта мозга', web_app: { url } }], [{ text: 'A', callback_data: 'bw:a' }]];
+  await bot.sendText('4242', 'Второй мозг', buttons);
+  await bot.sendRich('4242', { blocks: [{ type: 'heading', text: 'Второй мозг', size: 2 }] }, buttons);
+  await bot.editText('4242', 9, 'Второй мозг', buttons);
+  for (const body of sent) assert.deepEqual((body.reply_markup as { inline_keyboard: unknown }).inline_keyboard, keyboard);
+  for (const bad of ['http://bot.example.com/app/brain', 'https://user:pass@bot.example.com/app/brain', 'https://bot.example.com/app/brain#x',
+    'javascript:alert(1)', 'not a url', `https://bot.example.com/${'a'.repeat(600)}`]) {
+    await assert.rejects(bot.sendText('4242', 'x', [{ text: 'map', data: '', webApp: bad }]), { status: 400 }, bad);
+  }
+  assert.equal(sent.length, 3);
+});

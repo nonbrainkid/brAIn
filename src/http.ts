@@ -1,7 +1,7 @@
 import { demoWindowFromEnv } from './demo-access.js';
 import { isChannelAccountSender } from './channel-accounts.js';
-import { databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces, voiceAgentSettings,
-  whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { brainWebAppSettings, databasePool, inboxKey, requireEnv, telegramActiveUsers, telegramWebhookSecret, telegramWorkspaces,
+  voiceAgentSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
 import { defaultGeminiModel } from './gemini.js';
 import { configuredGroupDigest, configuredGroupSummarizer } from './group-digest-runtime.js';
 import { Inbox } from './inbox.js';
@@ -15,6 +15,7 @@ import { SubscriptionAccess } from './subscriptions.js';
 import { notionConfirmationReply } from './telegram-notion-commands.js';
 import { TelegramBot, telegramBotId } from './telegram.js';
 import { privacySubject } from './telegram-privacy.js';
+import { SecondBrain } from './second-brain.js';
 import { TelegramProfiles } from './telegram-profiles.js';
 import { VoiceSessionStore } from './voice-session-store.js';
 import { GeminiCallBrain } from './voice-third-party.js';
@@ -24,6 +25,8 @@ import { makeHttp } from './webhook.js';
 const whatsappCloud = whatsappCloudSettings();
 // Fails fast when a VOICE_* flag is on but Twilio or VOICE_WEBHOOK_BASE_URL is missing; every flag off registers no /voice route.
 const voiceAgent = voiceAgentSettings();
+// Fails fast when the brain map is on but BRAIN_WEBAPP_URL is not https://<host>/app/brain; off registers no /app/brain route.
+const brainWebApp = brainWebAppSettings();
 const pool = databasePool();
 const key = inboxKey();
 const inbox = new Inbox(pool, key);
@@ -31,7 +34,7 @@ const accountId = requireEnv('TELEGRAM_ACCOUNT_ID');
 const onboarding = configuredNotionOnboarding(pool, key);
 const google = configuredGoogleOnboarding(pool, key);
 const secret = process.env.TELEGRAM_WEBHOOK_SECRET ? telegramWebhookSecret() : undefined;
-const token = onboarding || google || secret ? requireEnv('TELEGRAM_BOT_TOKEN') : undefined;
+const token = onboarding || google || secret || brainWebApp.enabled ? requireEnv('TELEGRAM_BOT_TOKEN') : undefined;
 const telegram = token ? new TelegramBot(token) : undefined;
 const active = telegramActiveUsers();
 const subscriptions = new SubscriptionAccess(pool, key, (identity) => active.has(identity.senderId), demoWindowFromEnv());
@@ -105,6 +108,14 @@ const app = makeHttp({
       return { accountId, senderId, language: profile.language ?? 'ru', timezone: profile.timezone ?? 'Asia/Almaty' };
     },
     ...(voiceBrain ? { brain: voiceBrain } : {}),
+  } : undefined,
+  // The brain map Mini App: the owner is the Telegram user whose initData verified, mapped to the same subject and the same
+  // access check as in the worker (subscription, TELEGRAM_ACTIVE_USERS or the Demo Day window).
+  brainWebApp: brainWebApp.enabled && token ? {
+    botToken: token,
+    subjectFor: (senderId) => privacySubject(key, 'telegram', accountId, senderId),
+    hasAccess: (senderId) => subscriptions.hasAgentAccess({ provider: 'telegram', accountId, senderId }),
+    store: new SecondBrain(pool, key),
   } : undefined,
 });
 

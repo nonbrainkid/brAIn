@@ -128,6 +128,7 @@ const copy = {
     folderRules: 'Название папки: до 60 символов, только буквы, цифры, пробелы и дефисы. Попробуй ещё раз через «📁 Папка».',
     folderUsage: 'Открой заметку через /brain и нажми «📁 Папка».',
     unavailable: 'Эта команда сейчас недоступна.',
+    map: '🧠 Карта мозга',
   },
   en: {
     title: 'Second brain',
@@ -155,6 +156,7 @@ const copy = {
     folderRules: 'A folder name has up to 60 characters: letters, digits, spaces and hyphens only. Try again with “📁 Folder”.',
     folderUsage: 'Open a note with /brain and tap “📁 Folder”.',
     unavailable: 'This command is not available right now.',
+    map: '🧠 Brain map',
   },
 } as const;
 type Copy = (typeof copy)[PageLanguage];
@@ -223,6 +225,8 @@ export interface BrainPageContext {
   owner: BrainOwner;
   language: PageLanguage;
   timezone: string;
+  /** The brain map Mini App (BRAIN_WEBAPP_URL). Absent: the overview has no map button. */
+  webAppUrl?: string;
 }
 
 function button(context: BrainPageContext, text: string, action: Action, ref: string, sameRow = false): TelegramButton {
@@ -283,7 +287,9 @@ export function overviewPage(snapshot: BrainSnapshot, context: BrainPageContext)
     ...(snapshot.tags.length > overviewTagButtons ? [button(context, text.allTags, 'T', '0')] : []),
     ...snapshot.notes.slice(0, overviewRecent).map((note, index) => button(context, `${index + 1}. ${brainLine(note.title, buttonTitleLength)}`, 'n', hex(note.id))),
   ];
-  if (!snapshot.notes.length) return { title: text.title, sections: [{ lines: [text.noNotes] }], buttons: [] };
+  // The map button opens the Mini App (a web_app button, no callback data): first, and even for an empty brain.
+  const map: TelegramButton[] = context.webAppUrl ? [{ text: text.map, data: '', webApp: context.webAppUrl }] : [];
+  if (!snapshot.notes.length) return { title: text.title, sections: [{ lines: [text.noNotes] }], buttons: map };
   return {
     title: text.title,
     summary: text.totals(snapshot.notes.length, snapshot.folders.length, snapshot.tags.length),
@@ -293,7 +299,7 @@ export function overviewPage(snapshot: BrainSnapshot, context: BrainPageContext)
       { heading: text.recent, lines: snapshot.notes.slice(0, overviewRecent).map((note, index) => `${index + 1}. ${brainLine(note.title, 80)} · ${day(note.receivedAt, context)}`) },
     ],
     ...(snapshot.truncated ? { footer: text.truncated(brainNoteLimit) } : {}),
-    buttons,
+    buttons: [...map, ...buttons],
   };
 }
 
@@ -415,6 +421,8 @@ export interface BrainViewOptions {
   timezone: () => Promise<string | undefined>;
   /** Throws SubscriptionInactiveError without access; also checks the job lease before a write. */
   checkAccess: () => Promise<void>;
+  /** The brain map Mini App URL (BRAIN_WEBAPP_ENABLED and BRAIN_WEBAPP_URL). Absent: no map button on the overview. */
+  webAppUrl?: string;
 }
 
 const brainCommand = /^\/brain(?:@[\w_]+)?\s*$/iu;
@@ -449,7 +457,7 @@ export async function brainViewCommand(event: ChannelEvent, options: BrainViewOp
   if (!privateOwner(event)) return isButton ? expired : null;
   const owner = { accountId: event.accountId, senderId: event.senderId };
   const context: BrainPageContext = { key: options.key, owner, language: brainPageLanguage(language),
-    timezone: await options.timezone() ?? 'Asia/Almaty' };
+    timezone: await options.timezone() ?? 'Asia/Almaty', ...(options.webAppUrl ? { webAppUrl: options.webAppUrl } : {}) };
   if (isBrain) {
     await options.checkAccess();
     return pageReply(overviewPage(await loadBrainSnapshot(options.store, options.subject), context), false);

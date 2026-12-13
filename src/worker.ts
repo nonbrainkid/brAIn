@@ -15,7 +15,7 @@ import { emergencyHelpEnabled, EmergencyState, textEmergency } from './emergency
 import { emergencyReply, emergencyWeakLine } from './emergency-reply.js';
 import { ConversationMemory } from './conversation-memory.js';
 import { applyDailyLimit } from './daily-limit.js';
-import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, brainViewEnabled, studyPlannerEnabled, studyPlannerSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, brainViewEnabled, brainWebAppSettings, studyPlannerEnabled, studyPlannerSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
 import { countsAsGuestRequest, demoEndLabel, demoLimitsFromEnv, demoWindowFromEnv, DemoGuestUsage } from './demo-access.js';
 import { ChannelAccounts } from './channel-accounts.js';
 import { channelLinkCommand } from './channel-link-command.js';
@@ -175,6 +175,8 @@ const studyModel = studySettings && plannerKey
   ? new StudyPlanningModel(plannerKey, { model: studySettings.model, timeoutMs: studySettings.timeoutMs }, fetch) : null;
 // The brain view (docs/BRAIN_VIEW.md): off unless BRAIN_VIEW_ENABLED=true. Off: no /brain pages, no folder moves, no auto-folder.
 const brainView = brainViewEnabled();
+// The brain map Mini App (stage B): its button on the /brain overview only when the HTTP side serves /app/brain too.
+const brainWebApp = brainWebAppSettings();
 // Rich brain pages until Telegram refuses one; then plain pages for the rest of this process.
 const richPages: RichPageState = { enabled: true };
 const telegram = new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN'));
@@ -748,6 +750,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
   // The brain view: /brain, its owner-bound bw: buttons and the answer to its «Новая папка» prompt.
   const brainReply = await brainViewCommand(event, {
     enabled: brainView, key, subject, store: secondBrain, checkAccess,
+    ...(brainWebApp.enabled ? { webAppUrl: brainWebApp.url } : {}),
     language: async () => profileLanguage(await profiles.get(identity)),
     timezone: async () => (await profiles.get(identity)).timezone,
   }).catch((error: unknown) => {

@@ -243,14 +243,23 @@ function assertPrivateRecipient(chatId: string): void {
 const maxButtonsPerRow = 4;
 
 /** One button per row, except a button marked sameRow, which joins the row before it (up to four in a row). */
-function inlineKeyboard(buttons: readonly TelegramButton[]): Array<Array<{ text: string; callback_data: string }>> {
-  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+type InlineKeyboardCell = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
+
+/** A Mini App address a web_app button may open: HTTPS, no credentials, no fragment (Telegram appends its own launch data). */
+function webAppUrl(value: string): string | null {
+  const url = value.length <= 512 ? URL.parse(value) : null;
+  return url && url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.href : null;
+}
+
+function inlineKeyboard(buttons: readonly TelegramButton[]): InlineKeyboardCell[][] {
+  const rows: InlineKeyboardCell[][] = [];
   for (const button of buttons) {
-    if (!button.text.trim() || !callbackData.safeParse(button.data).success) {
+    const app = button.webApp === undefined ? undefined : webAppUrl(button.webApp);
+    if (!button.text.trim() || app === null || (app === undefined && !callbackData.safeParse(button.data).success)) {
       throw new TelegramBotApiError('Invalid Telegram inline button', 400);
     }
     const last = rows.at(-1);
-    const cell = { text: button.text, callback_data: button.data };
+    const cell: InlineKeyboardCell = app ? { text: button.text, web_app: { url: app } } : { text: button.text, callback_data: button.data };
     if (button.sameRow && last && last.length < maxButtonsPerRow) last.push(cell);
     else rows.push([cell]);
   }
@@ -304,9 +313,12 @@ const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic
 
 export interface TelegramButton {
   text: string;
+  /** callback_data. Ignored for a web_app button. */
   data: string;
   /** Put this button on the same row as the button before it. */
   sameRow?: boolean;
+  /** Opens this HTTPS address as a Mini App (web_app button) instead of sending callback data. Private chats only. */
+  webApp?: string;
 }
 
 export interface TelegramDocument {

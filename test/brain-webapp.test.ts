@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { initDataMaxAgeSeconds, initDataMaxSkewSeconds, maxInitDataLength, verifyInitData } from '../src/brain-webapp-auth.js';
+import { brainWebAppSettings } from '../src/config.js';
 import { brainWebAppApiCsp, brainWebAppCss, brainWebAppHtml, brainWebAppPageCsp } from '../src/brain-webapp-page.js';
 import { brainWebAppBodyLimit, brainWebAppSnapshot, loadBrainWebAppScript, WindowLimiter, type BrainWebAppOptions } from '../src/brain-webapp.js';
 import { buildBrainSnapshot } from '../src/brain-view.js';
@@ -399,6 +400,25 @@ test('the preview script refuses any address but 127.0.0.1, cannot be imported, 
   await walk(new URL('../../src/', import.meta.url));
   assert.ok(files.length > 10);
   assert.ok(files.every((text) => !text.includes('preview-brain-webapp')));
+});
+
+test('the Mini App is on only with both flags exactly "true" and an https://<host>/app/brain URL', () => {
+  const url = 'https://bot.example.com/app/brain';
+  const on = { BRAIN_VIEW_ENABLED: 'true', BRAIN_WEBAPP_ENABLED: 'true', BRAIN_WEBAPP_URL: url };
+  assert.deepEqual(brainWebAppSettings(on), { enabled: true, url });
+  assert.deepEqual(brainWebAppSettings({ ...on, BRAIN_WEBAPP_URL: ' https://BOT.example.com:8443/app/brain ' }),
+    { enabled: true, url: 'https://bot.example.com:8443/app/brain' });
+  assert.deepEqual(brainWebAppSettings({}), { enabled: false });
+  assert.deepEqual(brainWebAppSettings({ ...on, BRAIN_VIEW_ENABLED: 'false' }), { enabled: false });
+  assert.deepEqual(brainWebAppSettings({ ...on, BRAIN_WEBAPP_ENABLED: 'TRUE' }), { enabled: false });
+  assert.deepEqual(brainWebAppSettings({ ...on, BRAIN_WEBAPP_ENABLED: '1', BRAIN_WEBAPP_URL: 'junk' }), { enabled: false });
+  for (const bad of [undefined, '', 'http://bot.example.com/app/brain', 'https://bot.example.com/', 'https://bot.example.com/app/brain/',
+    'https://bot.example.com/app/brain?x=1', 'https://bot.example.com/app/brain#x', 'https://u:p@bot.example.com/app/brain', 'brain']) {
+    const env: Record<string, string> = { BRAIN_VIEW_ENABLED: 'true', BRAIN_WEBAPP_ENABLED: 'true', ...(bad === undefined ? {} : { BRAIN_WEBAPP_URL: bad }) };
+    // The message names the setting, never echoes the value.
+    assert.throws(() => brainWebAppSettings(env), { message: 'BRAIN_WEBAPP_URL must be https://<host>/app/brain when BRAIN_WEBAPP_ENABLED=true' },
+      String(bad));
+  }
 });
 
 const nativeUrl = process.env.BRAIN_TEST_DATABASE_URL;

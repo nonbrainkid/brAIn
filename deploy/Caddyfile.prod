@@ -58,6 +58,20 @@
 		reverse_proxy http:3000
 	}
 
+	# The brain map Mini App (BRAIN_WEBAPP_ENABLED, docs/BRAIN_VIEW.md): its page, script, stylesheet and two read-only POST
+	# endpoints, GET and POST only. The app answers 404 while the flag is off. No api_csp here: the app sets the page's own
+	# Content-Security-Policy (script from this origin and telegram.org, framed only by web.telegram.org) and no-store.
+	@brainapp {
+		method GET POST
+		path /app/brain /app/brain/*
+	}
+	handle @brainapp {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy http:3000
+	}
+
 	# Public pages that Google verification requires (static files, DRAFT until reviewed).
 	handle /privacy {
 		import page_csp

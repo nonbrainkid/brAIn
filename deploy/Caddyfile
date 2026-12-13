@@ -22,6 +22,18 @@
 	handle @oauth {
 		reverse_proxy http:3000
 	}
+	# The brain map Mini App (BRAIN_WEBAPP_ENABLED, docs/BRAIN_VIEW.md): its page, script, stylesheet and two read-only POST
+	# endpoints. The app answers 404 while the flag is off, and sets its own CSP, no-store and nosniff headers.
+	@brainapp {
+		method GET POST
+		path /app/brain /app/brain/*
+	}
+	handle @brainapp {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy http:3000
+	}
 	handle {
 		respond 404
 	}

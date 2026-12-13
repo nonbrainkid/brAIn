@@ -73,6 +73,23 @@ export function brainViewEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
   return env.BRAIN_VIEW_ENABLED?.trim() === 'true';
 }
 
+export type BrainWebAppSettings = { enabled: false } | { enabled: true; url: string };
+
+/**
+ * The brain map Mini App (docs/BRAIN_VIEW.md, stage B). On only when BRAIN_WEBAPP_ENABLED is exactly "true" AND the brain view
+ * itself is on (BRAIN_VIEW_ENABLED). Off: no /app/brain route exists (404) and /brain shows no map button. On, BRAIN_WEBAPP_URL
+ * must be the public HTTPS address of the page, https://<host>/app/brain, or startup fails. The error names the variable only.
+ */
+export function brainWebAppSettings(env: NodeJS.ProcessEnv = process.env): BrainWebAppSettings {
+  if (!brainViewEnabled(env) || env.BRAIN_WEBAPP_ENABLED?.trim() !== 'true') return { enabled: false };
+  const url = URL.parse(env.BRAIN_WEBAPP_URL?.trim() ?? '');
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/app/brain' || url.search || url.hash
+    || env.BRAIN_WEBAPP_URL!.trim().length > 512) {
+    throw new Error('BRAIN_WEBAPP_URL must be https://<host>/app/brain when BRAIN_WEBAPP_ENABLED=true');
+  }
+  return { enabled: true, url: `${url.origin}/app/brain` };
+}
+
 /**
  * The smart study planner (docs/SMART_PLANNER.md). GEMINI_PLANNING_MODEL (default gemini-3.8-flash) proposes study units
  * once per plan build, with STUDY_PLAN_TIMEOUT_MS (10000-300000, default 90000). STUDY_PLANS_PER_DAY (default 10) caps plan
