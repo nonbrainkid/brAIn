@@ -56,6 +56,25 @@ export function modelRequestsPerDay(): number {
   return result.data === 0 ? defaultModelRequestsPerDay : result.data;
 }
 
+export const defaultStudyPlanningModel = 'gemini-3.8-flash';
+
+export type StudyPlannerSettings = { model: string; timeoutMs: number; plansPerDay: number };
+
+/**
+ * The smart study planner (docs/SMART_PLANNER.md). GEMINI_PLANNING_MODEL (default gemini-3.8-flash) proposes study units
+ * once per plan build, with STUDY_PLAN_TIMEOUT_MS (10000-300000, default 90000). STUDY_PLANS_PER_DAY (default 10) caps plan
+ * builds per user and Almaty day, separately from MODEL_REQUESTS_PER_DAY; unset, empty or 0 means the default.
+ */
+export function studyPlannerSettings(env: NodeJS.ProcessEnv = process.env): StudyPlannerSettings {
+  const model = z.string().regex(/^gemini-[a-z0-9.-]{1,60}$/u).safeParse(env.GEMINI_PLANNING_MODEL?.trim() || defaultStudyPlanningModel);
+  if (!model.success) throw new Error('GEMINI_PLANNING_MODEL must be a Gemini model name');
+  const timeoutMs = z.coerce.number().int().min(10_000).max(300_000).safeParse(env.STUDY_PLAN_TIMEOUT_MS?.trim() || 90_000);
+  if (!timeoutMs.success) throw new Error('STUDY_PLAN_TIMEOUT_MS must be an integer from 10000 to 300000');
+  const plansPerDay = z.coerce.number().int().min(0).max(1000).safeParse(env.STUDY_PLANS_PER_DAY?.trim() || 10);
+  if (!plansPerDay.success) throw new Error('STUDY_PLANS_PER_DAY must be an integer from 1 to 1000');
+  return { model: model.data, timeoutMs: timeoutMs.data, plansPerDay: plansPerDay.data === 0 ? 10 : plansPerDay.data };
+}
+
 const dataSourceId = z.string().transform((value) => value.trim().toLowerCase().replaceAll('-', ''))
   .pipe(z.string().regex(/^[a-f0-9]{32}$/))
   .transform((value) => value.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5'));
