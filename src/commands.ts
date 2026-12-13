@@ -111,6 +111,8 @@ const entries: Array<[string, Options?]> = [
   ['event_email'], ['event_emails'], ['event_email_edit'], ['event_email_reply'], ['event_email_check'],
   // Provider listings (one per owner, so they need no id).
   ['provider_listing'], ['provider_publish'], ['provider_unlist'],
+  // The study planner (STUDY_PLANNER_ENABLED).
+  ['study_plan'], ['study_plan_undo'],
 ];
 
 const specs: CommandSpec[] = entries.map(([name, options = {}]) => ({

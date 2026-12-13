@@ -6,6 +6,7 @@ import { agentMessages, type AgentMessages } from './agent-messages.js';
 import { assistantCopy, cancelQuestionData, connectGoogleData, isCapabilitiesRequest, type Connections } from './assistant-copy.js';
 import type { ChannelEvent } from './channels.js';
 import type { ClarificationContext, Clarifications, PendingQuestion } from './clarifications.js';
+import { studyQuestionMarker, studyRequestFromPlan, type StudyPlanning, type StudyPlanRequest } from './study-planner.js';
 import type { Conversations } from './conversation-memory.js';
 import { isSilentTranscript, maxCompoundOperations, NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
 import { asksForCalendarTitles, calendarCancellationDays, calendarCancellationMessages, calendarCancellationWindow,
@@ -90,6 +91,8 @@ export interface AgentAccount {
   emergency?: (category: import('./emergency-detect.js').EmergencyCategory, language: import('./emergency-detect.js').EmergencyLanguage) => Promise<AgentReply>;
   /** Phone calls by the voice agent (docs/VOICE.md). Absent: the planner never sees the voice-call intent. */
   voiceCall?: import('./voice-command.js').VoiceCallPlanning;
+  /** The smart study planner (STUDY_PLANNER_ENABLED). Absent: nothing routes to it and the planner never sees the study-plan intent. */
+  studyPlan?: StudyPlanning;
   /** Which stores are linked, so replies can say plainly what is missing and offer to connect it. */
   connections?: Connections;
   /** Sets a one-off chat reminder. The key makes a retry return the reminder it already set. */
@@ -571,6 +574,19 @@ export class BrainAgent {
     if (event.input.kind === 'voice' && event.promptReply) return this.#promptedVoice(actionEvent, account, loadVoice, context);
 
     const claimed = await this.clarifications?.claim(actionEvent);
+    // Study plans go to the study planner before anything else reads the words (a «перестрой план» is not a task or a note).
+    const studyPlan = account.studyPlan && !attachment && !account.directPlan && this.#privateTelegram(event) && event.channel === undefined
+      && !claimed?.sameRequest ? account.studyPlan : undefined;
+    if (studyPlan && event.input.kind === 'text') {
+      const asked = claimed && claimed.input.kind === 'text' && (claimed.asked ?? claimed.question).startsWith(studyQuestionMarker)
+        ? claimed.input.text : undefined;
+      const routed = await studyPlan.route(event.input.text, asked !== undefined ? { studyRequest: asked } : claimed ? { other: true } : undefined);
+      if (routed) {
+        // A pending question about something else stays open for its own answer.
+        if (claimed && asked === undefined) await this.clarifications?.release?.(actionEvent);
+        return this.#runStudy(routed, studyPlan, actionEvent, account, messages);
+      }
+    }
     if (!attachment && !account.directPlan && this.#privateTelegram(event) && event.input.kind === 'text') {
       let content = event.input;
       let schedule = parseCalendarScheduleImport(content.text, event.receivedAt, account.timezone);
@@ -734,6 +750,11 @@ export class BrainAgent {
       && !forwardedMeetingText && !explicitAction) {
       input.voiceCall = true;
     }
+    // A study plan is offered only for a fresh private Telegram message (typed or spoken), never inside a call or a linked channel.
+    if (account.studyPlan && !directPlan && privateChat && event.provider === 'telegram' && event.channel === undefined && !pending
+      && !forwardedMeetingText && !explicitAction) {
+      input.studyPlan = true;
+    }
     // The emergency intent is offered for any fresh direct Telegram message, text or voice: it is a safety net, not an action.
     if (account.emergency && !directPlan && event.provider === 'telegram' && event.provenance === 'direct') input.emergency = true;
     const spokenMemory = async () => {
@@ -785,6 +806,14 @@ export class BrainAgent {
     if (remembered) return remembered;
     const reminder = await spokenOneOff();
     if (reminder) return reminder;
+    if (plan.kind === 'study-plan') {
+      // Only a preview: nothing reaches the calendar until the owner presses the button bound to them.
+      if (!account.studyPlan || !input.studyPlan) return this.#clarify(actionEvent, messages.instructionNeeded, messages, pending);
+      if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      return this.#runStudy(studyRequestFromPlan(plan, content.kind === 'text' ? content.text : heardText), account.studyPlan, actionEvent,
+        account, messages);
+    }
     if (this.#privateTelegram(event) && !forwardedMeetingText && !directPlan && content.kind === 'audio' && heardText) {
       const reminder = await account.remindAboutTask?.(heardText);
       if (reminder) return reminder;
@@ -1711,6 +1740,15 @@ export class BrainAgent {
       mutations.push(mutation);
     }
     return this.#acceptMutations(event, account, mutations, 'update', true);
+  }
+
+  async #runStudy(request: StudyPlanRequest, studyPlan: StudyPlanning, event: ChannelEvent, account: AgentAccount,
+    messages: AgentMessages): Promise<AgentReply> {
+    const outcome = await studyPlan.run(request, account.language ?? 'en');
+    if ('reply' in outcome) return outcome.reply;
+    // The planner's questions keep the request, so the answer builds the plan from both.
+    return this.#clarify({ ...event, input: { kind: 'text', text: outcome.request } },
+      `${studyQuestionMarker}${outcome.questions.join('\n')}`, messages);
   }
 
   #privateTelegram(event: ChannelEvent): boolean {

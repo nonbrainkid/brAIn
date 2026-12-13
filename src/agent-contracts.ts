@@ -134,6 +134,24 @@ export const voiceCallPlanSchema = z.strictObject({
   || (item.phone === undefined && item.goal === undefined && item.callee === undefined && item.calleeLanguage === undefined));
 export type VoiceCallPlan = z.infer<typeof voiceCallPlanSchema>;
 
+/**
+ * The smart study planner (docs/SMART_PLANNER.md): build, rebuild or change a multi-week study plan, show it or undo it.
+ * Only offered while STUDY_PLANNER_ENABLED is on. It is only a request: the planner proposes study units, code places them
+ * around the calendar, and nothing is written before the owner presses a button on the preview. `request` is the author's
+ * request in their own words; the optional fields are study preferences the author stated in this message.
+ */
+export const studyPlanPlanSchema = z.strictObject({
+  kind: z.literal('study-plan'),
+  mode: z.enum(['build', 'rebuild', 'change', 'show', 'undo']),
+  request: z.string().trim().max(2000),
+  maxHoursPerDay: z.number().min(0.5).max(16).optional(),
+  dayStart: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u).optional(),
+  dayEnd: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u).optional(),
+  daysOff: z.array(z.number().int().min(1).max(7)).max(6).optional(),
+  blockMinutes: z.number().int().min(30).max(120).optional(),
+});
+export type StudyPlanPlan = z.infer<typeof studyPlanPlanSchema>;
+
 const plan = z.discriminatedUnion('kind', [
   create, update, edit, cancel, complete,
   z.object({ kind: z.literal('batch'), entries: z.array(entry).min(2).max(5) }),
@@ -144,6 +162,7 @@ const plan = z.discriminatedUnion('kind', [
   researchPlanSchema,
   emergencyPlanSchema,
   voiceCallPlanSchema,
+  studyPlanPlanSchema,
   z.object({ kind: z.literal('clarify'), question: z.string().trim().min(1).max(220) }),
   // Only offered when the input enables it; brAIn asks the owner with a button before anything is stored.
   z.strictObject({ kind: z.literal('memory-offer'), fact: z.string().trim().min(1).max(300),
@@ -224,6 +243,8 @@ export interface PlannerInput {
   emergency?: boolean;
   /** Offer the phone-call intent (VOICE_LIVE_ENABLED or VOICE_THIRD_PARTY_CALLS_ENABLED, fresh private text only). */
   voiceCall?: boolean;
+  /** Offer the study-plan intent (STUDY_PLANNER_ENABLED, fresh private Telegram message only). */
+  studyPlan?: boolean;
 }
 
 export type UserMemoryFact = { text: string; kind: 'preference' | 'fact' | 'routine'; savedAt: string };

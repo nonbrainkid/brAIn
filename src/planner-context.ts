@@ -295,6 +295,25 @@ export function withVoiceCall(schema: object, input: Pick<PlannerInput, 'voiceCa
   return { ...schema, anyOf: [...schema.anyOf, voiceCallBranch] };
 }
 
+const studyPlanBranch = objectSchema({
+  kind: choices('study-plan'),
+  mode: choices('build', 'rebuild', 'change', 'show', 'undo'),
+  request: { ...text, maxLength: 2000,
+    description: 'The author’s study-plan request in their own words and language (courses, exam dates, what to change). Never invent facts.' },
+  maxHoursPerDay: { type: 'number', minimum: 0.5, maximum: 16, description: 'Only when the author limits study hours per day.' },
+  dayStart: { ...text, description: 'Only when stated: earliest local study time HH:MM (24-hour).' },
+  dayEnd: { ...text, description: 'Only when stated: latest local study time HH:MM (24-hour).' },
+  daysOff: { type: 'array', maxItems: 6, items: { type: 'integer', minimum: 1, maximum: 7 },
+    description: 'Only when stated: ISO weekdays without study (1 = Monday … 7 = Sunday).' },
+  blockMinutes: { type: 'integer', minimum: 30, maximum: 120, description: 'Only when stated: length of one study block in minutes.' },
+}, ['maxHoursPerDay', 'dayStart', 'dayEnd', 'daysOff', 'blockMinutes']);
+
+/** Adds the study-plan branch only when the caller enabled it, so every other call keeps its exact protocol. */
+export function withStudyPlan(schema: object, input: Pick<PlannerInput, 'studyPlan'>): object {
+  if (!input.studyPlan || !('anyOf' in schema) || !Array.isArray(schema.anyOf)) return schema;
+  return { ...schema, anyOf: [...schema.anyOf, studyPlanBranch] };
+}
+
 export function parsePlannerProposal(value: unknown): Plan | MemoryRead {
   const read = memoryRead.safeParse(value);
   return read.success ? read.data : parsePlan(value);
