@@ -86,12 +86,17 @@ Extracted course facts are stored once, so a rebuild does not pay to re-read eve
 4. The reply language flips to English on language-neutral messages such as "14:00" or slang. Keep the conversation's language unless a message is clearly written in another language.
 5. The morning briefing calls every event a "meeting" and uses English (`src/reminders.ts:21`). Use neutral wording ("Today's plan") in the user's language.
 6. "Rebuild a plan from Google Calendar" was answered from Tasks and Notion sources. After stage 1, route it to the planner.
+7. An empty (silent) voice message, sent the next morning as a reply to the bot's "send the note text" prompt, was answered with "could not find the meeting «304 кабинет электроника»". The model filled the silence with yesterday's unfinished clarification. Conversation memory keeps the last 6 exchanges for 24 hours (`src/conversation-memory.ts:46`, `migrations/016_conversation_memory.sql:7`). Fix this in three places:
+   - Input with no speech and no text gets "I heard nothing, please repeat" and never resolves an action from history.
+   - A reply to a signed bot prompt is routed by that prompt (here, note capture), not by older history.
+   - An unfinished clarification expires after about an hour. History older than a few hours is marked as earlier context, so it cannot complete a new action alone.
+8. Reminders are sent in English ("Reminder: … starts at 09:30") to a Russian-speaking user. This is the same root cause as 4 and 5.
 
 ## Stages and acceptance
 
 | Stage | Scope | Done when |
 | --- | --- | --- |
-| 0 | Log bugs 1–5 | Regression tests reproduce each case from the log and pass |
+| 0 | Log bugs 1–5, 7 and 8 | Regression tests reproduce each case from the log and pass |
 | 1 | Planner core: tables, preferences, scheduler, planning-model call, preview, confirm, undo, rebuild; input from chat text and calendar | Scheduler property tests (no overlaps, inside waking hours, every exam gets a review block, nothing silently dropped); end-to-end test with a fake calendar |
 | 2 | Files: PDF and photo syllabi into `study_courses` / `study_items` | Extraction test on synthetic syllabi in Russian, Kazakh and English |
 | 3 | Canvas: web-form connect, encrypted storage, GET-only client, sync, disconnect | Tests prove only allowlisted GET paths are callable, the token never appears in logs, and disconnect erases it |
