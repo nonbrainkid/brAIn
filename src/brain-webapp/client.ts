@@ -472,6 +472,8 @@ function reheat(target: number): void {
 
 const view = { x: 0, y: 0, k: 1 };
 let autoFit = true;
+/** Set once the settled layout has been fitted to the canvas (cleared on every load). */
+let settledFit = false;
 let width = 0;
 let height = 0;
 let ratio = 1;
@@ -505,7 +507,7 @@ function fit(smooth: boolean): void {
     minY = Math.min(minY, graph.y[i]! - r);
     maxY = Math.max(maxY, graph.y[i]! + r);
   }
-  const padding = 28;
+  const padding = 20;
   const k = Math.max(0.15, Math.min(2.2, (width - padding * 2) / Math.max(1, maxX - minX), (height - padding * 2 - 40) / Math.max(1, maxY - minY)));
   const x = width / 2 - (minX + maxX) / 2 * k;
   const y = (height - 40) / 2 - (minY + maxY) / 2 * k;
@@ -583,8 +585,24 @@ function frame(): void {
     do tick(graph); while (!settled() && performance.now() - started < budget);
     if (autoFit) fit(true);
     requestDraw();
+  } else if (autoFit && !settledFit) {
+    // The layout has settled: one exact fit of both axes, unless the user already panned or zoomed.
+    settledFit = true;
+    fit(false);
   }
   draw(graph, context);
+}
+
+type LabelBox = { centre: number; left: number; right: number; top: number; bottom: number };
+
+/** The screen box of a label of `textWidth` pixels centred at `centre` with its top edge at `top`. */
+function labelBox(textWidth: number, centre: number, top: number): LabelBox {
+  const half = textWidth / 2 + 3;
+  return { centre, left: centre - half, right: centre + half, top, bottom: top + 14 };
+}
+
+function labelsOverlap(a: LabelBox, b: LabelBox): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
 function shortTitle(title: string): string {
@@ -676,37 +694,40 @@ function draw(model: Graph, ctx: CanvasRenderingContext2D): void {
     ctx.stroke();
   }
 
-  // Labels in screen space, at most 45 per frame: the selected note, its neighbours, then the biggest visible ones.
+  // Labels in screen space, bounded per frame (at most ~90 forced and 400 candidates measured).
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.globalAlpha = 0.92;
   ctx.fillStyle = palette.text;
-  // Zoomed out only the few biggest notes get a label; zoomed in, up to 45.
-  const limit = view.k >= 0.9 ? 45 : view.k >= 0.55 ? 12 : 6;
+  // Forced labels (the selected note, its neighbours, search matches) are always drawn; the rest greedily by size, skipping any
+  // label whose box would overlap one already drawn. Zoomed in, more of them fit and so more are shown.
+  const limit = view.k >= 1.6 ? 120 : view.k >= 0.9 ? 60 : view.k >= 0.55 ? 24 : 12;
   const labelled = new Set<number>();
-  const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
-  const wanted: number[] = [];
-  if (selected >= 0) wanted.push(selected, ...(near ?? []));
-  if (filtering && (query || tagFilter !== null)) for (let i = 0; i < model.n && wanted.length < 45; i++) if (active[i]) wanted.push(i);
-  const fixedLabels = wanted.length;
-  let attempts = 0;
-  wanted.push(...model.byRadius);
-  for (const [position, i] of wanted.entries()) {
-    if (labelled.size >= Math.max(limit, Math.min(45, fixedLabels))) break;
-    if (labelled.has(i) || !visible(i) || (!lit(i) && i !== selected)) continue;
-    if (position >= fixedLabels && filtering && !active[i]) continue;
-    if (++attempts > 160) break;
+  const boxes: LabelBox[] = [];
+  const place = (i: number, force: boolean): void => {
     const label = shortTitle(model.notes[i]!.title);
-    const half = ctx.measureText(label).width / 2 + 2;
-    const sx = model.x[i]! * view.k + view.x;
-    const sy = (model.y[i]! + model.radius[i]!) * view.k + view.y + 3;
-    // A label that would overlap one already drawn is skipped (the selected note's always wins: it comes first).
-    if (boxes.some((box) => sx - half < box.right && sx + half > box.left && sy < box.bottom && sy + 14 > box.top)) continue;
-    boxes.push({ left: sx - half, right: sx + half, top: sy, bottom: sy + 14 });
+    const box = labelBox(ctx.measureText(label).width, model.x[i]! * view.k + view.x, (model.y[i]! + model.radius[i]!) * view.k + view.y + 3);
+    if (!force && boxes.some((other) => labelsOverlap(box, other))) return;
+    boxes.push(box);
     labelled.add(i);
-    ctx.fillText(label, sx, sy);
+    ctx.fillText(label, box.centre, box.top);
+  };
+  if (selected >= 0) {
+    if (visible(selected)) place(selected, true);
+    let forced = 0;
+    for (const i of near ?? []) if (i !== selected && visible(i) && lit(i) && ++forced <= 45) place(i, true);
+  }
+  if (filtering && (query || tagFilter !== null)) {
+    let forced = 0;
+    for (let i = 0; i < model.n && forced < 45; i++) if (active[i] && !labelled.has(i) && visible(i)) { place(i, true); forced++; }
+  }
+  let attempts = 0;
+  for (const i of model.byRadius) {
+    if (labelled.size >= limit + 45 || ++attempts > 400) break;
+    if (labelled.has(i) || !visible(i) || !lit(i) || (filtering && !active[i])) continue;
+    place(i, false);
   }
   ctx.globalAlpha = 1;
 }
@@ -941,6 +962,9 @@ function closeSheet(): void {
 
 ui.sheetClose.addEventListener('click', closeSheet);
 webApp?.BackButton?.onClick(closeSheet);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && (!ui.sheet.hidden || selected >= 0)) closeSheet();
+});
 
 // ---------- top bar, legend and list ----------
 
@@ -1023,6 +1047,7 @@ function renderList(): void {
 }
 
 function showTab(list: boolean): void {
+  closeSheet();
   ui.list.hidden = !list;
   ui.overlay.hidden = list;
   ui.tabGraph.classList.toggle('is-active', !list);
@@ -1091,6 +1116,7 @@ async function load(): Promise<void> {
   alpha = 1;
   ticks = 0;
   autoFit = true;
+  settledFit = false;
   renderChips(data);
   renderLegend(data);
   ui.notice.hidden = !data.truncated;
