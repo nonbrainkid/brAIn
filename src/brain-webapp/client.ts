@@ -707,8 +707,18 @@ function draw(model: Graph, ctx: CanvasRenderingContext2D): void {
   const labelled = new Set<number>();
   const boxes: LabelBox[] = [];
   const place = (i: number, force: boolean): void => {
-    const label = shortTitle(model.notes[i]!.title);
-    const box = labelBox(ctx.measureText(label).width, model.x[i]! * view.k + view.x, (model.y[i]! + model.radius[i]!) * view.k + view.y + 3);
+    let label = shortTitle(model.notes[i]!.title);
+    // Label coordinates are CSS px (the transform above applies the pixel ratio); keep the box inside the canvas with a margin.
+    const margin = 4;
+    const room = Math.max(0, width - margin * 2 - 6);
+    let textWidth = ctx.measureText(label).width;
+    while (textWidth > room && label.length > 1) {
+      label = `${label.replace(/…$/, '').slice(0, -1)}…`;
+      textWidth = ctx.measureText(label).width;
+    }
+    const wanted = model.x[i]! * view.k + view.x;
+    const centre = Math.min(Math.max(wanted, margin + textWidth / 2 + 3), Math.max(margin + textWidth / 2 + 3, width - margin - textWidth / 2 - 3));
+    const box = labelBox(textWidth, centre, (model.y[i]! + model.radius[i]!) * view.k + view.y + 3);
     if (!force && boxes.some((other) => labelsOverlap(box, other))) return;
     boxes.push(box);
     labelled.add(i);
