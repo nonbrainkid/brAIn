@@ -13,7 +13,7 @@ import { emergencyHelpEnabled, EmergencyState, textEmergency } from './emergency
 import { emergencyReply, emergencyWeakLine } from './emergency-reply.js';
 import { ConversationMemory } from './conversation-memory.js';
 import { applyDailyLimit } from './daily-limit.js';
-import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, studyPlannerEnabled, studyPlannerSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
 import { countsAsGuestRequest, demoEndLabel, demoLimitsFromEnv, demoWindowFromEnv, DemoGuestUsage } from './demo-access.js';
 import { ChannelAccounts } from './channel-accounts.js';
 import { channelLinkCommand } from './channel-link-command.js';
@@ -107,6 +107,9 @@ import { GroundedResearcher } from './research-grounding.js';
 import { schedulingPreferences } from './user-memory-rules.js';
 import { rescheduleSuggestions, sharedFreeBusyLimiter } from './colleague-availability.js';
 import { RsvpStore, rsvpRescheduleCommand } from './rsvp-tracking.js';
+import { studyPlanButton, studyPlanning, type StudyPlannerOptions } from './study-planner.js';
+import { StudyPlanningModel } from './study-planning-model.js';
+import { StudyStore } from './study-store.js';
 
 const pool = databasePool();
 const key = inboxKey();
@@ -162,6 +165,11 @@ const researcher = researchConfig.enabled && plannerKey
 const agent = planner ? new BrainAgent(planner, journal, Date.now, clarifications, conversations) : null;
 const noteWorkAgent = new BrainAgent({ plan: async () => { throw new Error('Note work requires a structured request'); } }, journal);
 const noteWriter = plannerKey ? new GeminiNoteWriter(plannerKey, model, fetch, fallbackModel) : null;
+// The smart study planner (docs/SMART_PLANNER.md): off unless STUDY_PLANNER_ENABLED=true. Off: no command, no buttons, no intent.
+const studySettings = studyPlannerEnabled() ? studyPlannerSettings() : null;
+const studyStore = studySettings ? new StudyStore(pool, key) : null;
+const studyModel = studySettings && plannerKey
+  ? new StudyPlanningModel(plannerKey, { model: studySettings.model, timeoutMs: studySettings.timeoutMs }, fetch) : null;
 const telegram = new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN'));
 const telegramAccount = requireEnv('TELEGRAM_ACCOUNT_ID');
 // Emergency help (EMERGENCY_HELP_ENABLED): the poller answers first; this is the fallback for what it missed, voice and the planner intent.
@@ -386,6 +394,24 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
     throw error;
   }) : null;
   if (researchButtonReply) return researchButtonReply;
+  // Study plans: the confirm, cancel and undo buttons here; requests reach the planner through the agent's studyPlan hook.
+  const studyOptions: StudyPlannerOptions | null = studyStore && studySettings ? {
+    key, subject, store: studyStore, model: studyModel, plansPerDay: studySettings.plansPerDay, checkAccess, allowModel,
+    calendar: async () => (await googleOnboarding?.get(identity, checkAccess))?.studyBlocks ?? null,
+    timezone: async () => (await profiles.get(identity)).timezone ?? 'Asia/Almaty',
+    language: async () => (await profiles.get(identity)).language,
+    reportUsage: reportResearchUsage,
+    // The progress line before the long planning call.
+    notify: async (text) => {
+      await lease.check();
+      await telegram.sendText(event.chatId, text);
+    },
+  } : null;
+  const studyButtonReply = studyOptions ? await studyPlanButton(event, studyOptions).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return guest(false);
+    throw error;
+  }) : null;
+  if (studyButtonReply) return studyButtonReply;
   // One screen for connections and rules. Every button reuses the handler that owns that action.
   const googleCommandOptions = {
     onboarding: googleOnboarding,
@@ -971,6 +997,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
       'Мои подключения и правила · /settings',
       'Разовое напоминание · /remind YYYY-MM-DD HH:MM <текст> · /reminders',
       ...(google ? ['Дедлайн задачи · «Напомни о ней за день до дедлайна в 19:00» после /tasks · /remind_task 1 19:00 #1'] : []),
+      ...(studyOptions ? ['Учебный план · «составь план подготовки к финалам» · /study_plan · /study_plan_undo'] : []),
       'Свободные окна · «Когда я свободен завтра?» · /free YYYY-MM-DD HH:MM-HH:MM минуты',
       'Предложить время встречи · /meet YYYY-MM-DD HH:MM-HH:MM минуты название',
       'Подрядчики · «найди фотографа в Алматы» или «найди видеографа в Алматы» · Брифы /events',
@@ -1040,6 +1067,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
       userMemory: userMemoryPlanning(memoryOptions),
       ...(researchButtons ? { research: researchPlanning({ ...researchButtons, workspace, facts: () => userMemories.promptFacts(subject) }) } : {}),
       ...(voicePlanning ? { voiceCall: voicePlanning } : {}),
+      ...(studyOptions ? { studyPlan: studyPlanning(event, studyOptions) } : {}),
       proposeNotification: async (preference) => {
         await lease.check();
         const token = await profiles.proposeNotification(identity, event.chatId, preference);
@@ -1350,6 +1378,7 @@ try {
         await starPayments?.purge();
         await channelAccounts.purge();
         await voiceStore?.purge();
+        await studyStore?.purge();
         purgeAt = Date.now() + 60_000;
       }
       if (voiceStore && Date.now() >= voiceSummaryAt) {
