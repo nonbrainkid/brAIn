@@ -5,6 +5,8 @@ import { BrainAgent, type AgentReply } from './agent.js';
 import { ownerAccessCommand } from './access-commands.js';
 import { agentMessages, demoGuestReply, guestReply } from './agent-messages.js';
 import { noteCommand, noteLinksCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
+import { brainViewCommand, deliverRichPage, type RichPageState } from './brain-pages.js';
+import { brainFolderNames } from './brain-view.js';
 import { isPhotoInput, notePhotoButtonData, notePhotoShowCommand, photoNoteCommand, type PhotoShowReply } from './note-photo.js';
 import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { calendarAvailabilityIntent } from './calendar-availability-intent.js';
@@ -13,7 +15,7 @@ import { emergencyHelpEnabled, EmergencyState, textEmergency } from './emergency
 import { emergencyReply, emergencyWeakLine } from './emergency-reply.js';
 import { ConversationMemory } from './conversation-memory.js';
 import { applyDailyLimit } from './daily-limit.js';
-import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, studyPlannerEnabled, studyPlannerSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
+import { channelAccountSettings, databasePool, gmailSettings, googleTestingMode, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, negotiationAutosendEnabled, requireEnv, semanticSearchSettings, brainViewEnabled, studyPlannerEnabled, studyPlannerSettings, telegramActiveUsers, telegramOwnerId, telegramStarsSettings, voiceAgentSettings, voiceCallSettings, whatsappCloudAccountId, whatsappCloudSettings } from './config.js';
 import { countsAsGuestRequest, demoEndLabel, demoLimitsFromEnv, demoWindowFromEnv, DemoGuestUsage } from './demo-access.js';
 import { ChannelAccounts } from './channel-accounts.js';
 import { channelLinkCommand } from './channel-link-command.js';
@@ -82,7 +84,7 @@ import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restor
 import { TelegramNotion, workspaceKey } from './telegram-notion.js';
 import { linkedLine } from './reply-links.js';
 import { telegramNotionCommand } from './telegram-notion-commands.js';
-import { TelegramBot, TelegramBotApiError, type TelegramButton } from './telegram.js';
+import { TelegramBot, TelegramBotApiError, type TelegramButton, type TelegramRichMessage } from './telegram.js';
 import { parseSettingsCommand, profileLanguage, TelegramProfiles } from './telegram-profiles.js';
 import { privacySubject, TelegramPrivacy } from './telegram-privacy.js';
 import { assertTelegramWorkerSchema } from './telegram-schema.js';
@@ -171,6 +173,10 @@ const studySettings = studyPlannerEnabled() ? studyPlannerSettings() : null;
 const studyStore = studySettings ? new StudyStore(pool, key) : null;
 const studyModel = studySettings && plannerKey
   ? new StudyPlanningModel(plannerKey, { model: studySettings.model, timeoutMs: studySettings.timeoutMs }, fetch) : null;
+// The brain view (docs/BRAIN_VIEW.md): off unless BRAIN_VIEW_ENABLED=true. Off: no /brain pages, no folder moves, no auto-folder.
+const brainView = brainViewEnabled();
+// Rich brain pages until Telegram refuses one; then plain pages for the rest of this process.
+const richPages: RichPageState = { enabled: true };
 const telegram = new TelegramBot(requireEnv('TELEGRAM_BOT_TOKEN'));
 const telegramAccount = requireEnv('TELEGRAM_ACCOUNT_ID');
 // Emergency help (EMERGENCY_HELP_ENABLED): the poller answers first; this is the fallback for what it missed, voice and the planner intent.
@@ -215,7 +221,8 @@ process.once('SIGTERM', stop);
 
 type NoteExportReply = NonNullable<Awaited<ReturnType<typeof noteExportCommand>>>;
 type TelegramReply = AgentReply & Pick<NoteExportReply, 'document' | 'beforeDocumentSend'> & Pick<PhotoShowReply, 'photo'>
-  & { emergencyHelp?: true; measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void>; edit?: true; followUp?: AgentReply };
+  & { emergencyHelp?: true; measuredAs?: AcceptedReplyKind; afterAccepted?: () => Promise<void>; edit?: true; followUp?: AgentReply;
+    rich?: TelegramRichMessage };
 const retryScheduled = Symbol('retry scheduled');
 
 async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLease, daily: { refused: boolean }): Promise<TelegramReply | typeof retryScheduled | null> {
@@ -738,6 +745,16 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
     throw error;
   });
   if (noteLinksReply) return noteLinksReply;
+  // The brain view: /brain, its owner-bound bw: buttons and the answer to its «Новая папка» prompt.
+  const brainReply = await brainViewCommand(event, {
+    enabled: brainView, key, subject, store: secondBrain, checkAccess,
+    language: async () => profileLanguage(await profiles.get(identity)),
+    timezone: async () => (await profiles.get(identity)).timezone,
+  }).catch((error: unknown) => {
+    if (error instanceof SubscriptionInactiveError) return { text: agentMessages(event.languageHint).inactive };
+    throw error;
+  });
+  if (brainReply) return brainReply;
   if (event.provenance === 'forwarded' && event.input.kind === 'text' && /^\/event-(?:brief|edit|link|email(?:-edit|-reply|-check)?|quote(?:-reply)?)(?:@\w+)?(?=\s|$)/iu.test(event.input.text.trim())) {
     return { text: 'Send the event command directly in this private chat. To attach a forwarded quote, reply to that message with /event_quote and its terms.' };
   }
@@ -1006,6 +1023,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
       'Разовое напоминание · /remind YYYY-MM-DD HH:MM <текст> · /reminders',
       ...(google ? ['Дедлайн задачи · «Напомни о ней за день до дедлайна в 19:00» после /tasks · /remind_task 1 19:00 #1'] : []),
       ...(studyOptions ? ['Учебный план · «составь план подготовки к финалам» · /study_plan · /study_plan_undo'] : []),
+      ...(brainView ? ['Второй мозг · папки, теги и связи заметок · /brain'] : []),
       'Свободные окна · «Когда я свободен завтра?» · /free YYYY-MM-DD HH:MM-HH:MM минуты',
       'Предложить время встречи · /meet YYYY-MM-DD HH:MM-HH:MM минуты название',
       'Подрядчики · «найди фотографа в Алматы» или «найди видеографа в Алматы» · Брифы /events',
@@ -1071,7 +1089,12 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
         usedLocalNotes = fallback !== null;
         return fallback;
       },
-      ...notePlanning(event, { store: secondBrain, subject, captureSourceKey, writer: noteWriter, workspace, allowModel, reportUsage }),
+      ...notePlanning(event, { store: secondBrain, subject, captureSourceKey, writer: noteWriter, workspace, allowModel, reportUsage,
+        // With the brain view on, the note editor may file a new note into one of the owner's existing folders.
+        ...(brainView ? { folders: () => brainFolderNames(secondBrain, subject).catch(() => {
+          console.warn('Brain folders could not be read for a note capture');
+          return [];
+        }) } : {}) }),
       userMemory: userMemoryPlanning(memoryOptions),
       ...(researchButtons ? { research: researchPlanning({ ...researchButtons, workspace, facts: () => userMemories.promptFacts(subject) }) } : {}),
       ...(voicePlanning ? { voiceCall: voicePlanning } : {}),
@@ -1278,10 +1301,17 @@ ${line}`;
     }
     terminalInputFailure = reply.measuredAs === 'input-provider-error';
     await lease.check();
-    if (reply.edit && event.callbackMessageId !== undefined) {
-      // The settings screen updates where it is. If Telegram refuses the edit, the new state goes out as a fresh message.
+    // A brain page goes out rich while Telegram accepts rich messages; otherwise its plain text takes the usual path below.
+    const sentRich = reply.rich !== undefined && await deliverRichPage(telegram, event.chatId,
+      reply.edit ? event.callbackMessageId : undefined, reply.rich, reply.buttons ?? [], richPages);
+    if (sentRich) {
+      // Delivered.
+    } else if (reply.edit && event.callbackMessageId !== undefined) {
+      // The settings screen updates where it is. If Telegram refuses the edit, the new state goes out as a fresh message;
+      // an edit that changes nothing (a double tap) is already on screen.
       await telegram.editText(event.chatId, event.callbackMessageId, reply.text, reply.buttons, reply.links)
-        .catch(() => telegram.sendText(event.chatId, reply.text, reply.buttons, reply.links));
+        .catch((error: unknown) => error instanceof TelegramBotApiError && error.notModified ? undefined
+          : telegram.sendText(event.chatId, reply.text, reply.buttons, reply.links));
     } else if (reply.locationRequest) await telegram.sendLocationRequest(event.chatId, reply.text, reply.locationRequest.button);
     else if (reply.contactRequest) await telegram.sendContactRequest(event.chatId, reply.text, reply.contactRequest.button);
     else await telegram.sendText(event.chatId, reply.text, reply.buttons, reply.links);

@@ -144,7 +144,7 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
   const { update_id, message: incoming, callback_query } = parsed.data;
   const envelope = { provider: 'telegram' as const, accountId, eventId: botId ? `${botId}:${update_id}` : String(update_id) };
   if (callback_query && !incoming) {
-    if (/^(?:c|d|u|nc|mv|mb|mi|mc|mgv|mgb|mgi|mgc|eb|es|eq|evr|sj|ss|bo|bv|ba|bc|bm|be|bi|nf|n|pi|ra|um|st|em|wl|tc|tn):/u.test(callback_query.data) && callback_query.message.forward_origin !== undefined) return null;
+    if (/^(?:c|d|u|nc|mv|mb|mi|mc|mgv|mgb|mgi|mgc|eb|es|eq|evr|sj|ss|bo|bv|ba|bc|bm|be|bi|nf|n|pi|ra|um|st|em|wl|tc|tn|bw):/u.test(callback_query.data) && callback_query.message.forward_origin !== undefined) return null;
     return {
       ...envelope,
       receivedAt: new Date().toISOString(),
@@ -227,6 +227,7 @@ const apiResponse = z.object({
   ok: z.boolean(),
   result: z.unknown().optional(),
   error_code: z.number().int().optional(),
+  description: z.string().max(2000).optional(),
   parameters: z.object({ retry_after: z.number().int().nonnegative().optional() }).optional(),
 });
 const privateMessageReceipt = z.object({ message_id: telegramId, chat: privateChat });
@@ -239,17 +240,59 @@ function assertPrivateRecipient(chatId: string): void {
   }
 }
 
-function textSendPayload(chatId: string, text: string, buttons: readonly TelegramButton[] = [], links?: readonly ReplyLink[]) {
-  const rows = buttons.map((button) => {
+const maxButtonsPerRow = 4;
+
+/** One button per row, except a button marked sameRow, which joins the row before it (up to four in a row). */
+function inlineKeyboard(buttons: readonly TelegramButton[]): Array<Array<{ text: string; callback_data: string }>> {
+  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+  for (const button of buttons) {
     if (!button.text.trim() || !callbackData.safeParse(button.data).success) {
       throw new TelegramBotApiError('Invalid Telegram inline button', 400);
     }
-    return [{ text: button.text, callback_data: button.data }];
-  });
+    const last = rows.at(-1);
+    const cell = { text: button.text, callback_data: button.data };
+    if (button.sameRow && last && last.length < maxButtonsPerRow) last.push(cell);
+    else rows.push([cell]);
+  }
+  return rows;
+}
+
+function textSendPayload(chatId: string, text: string, buttons: readonly TelegramButton[] = [], links?: readonly ReplyLink[]) {
+  const rows = inlineKeyboard(buttons);
   const entities = telegramLinkEntities(text, links);
   return { link_preview_options: { is_disabled: true }, chat_id: chatId, text,
     ...(entities.length ? { entities } : {}),
     ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}) };
+}
+
+/**
+ * The part of a Bot API rich message (InputRichMessage, Bot API 10.5) brAIn uses: blocks whose RichText is always a plain
+ * string. No html or markdown field is ever sent, so note text inside a block can never become markup or a link.
+ */
+export type TelegramRichBlock =
+  | { type: 'heading'; text: string; size: 2 | 3 }
+  | { type: 'paragraph'; text: string }
+  | { type: 'list'; items: Array<{ blocks: Array<{ type: 'paragraph'; text: string }> }> }
+  | { type: 'divider' }
+  | { type: 'footer'; text: string };
+export interface TelegramRichMessage { blocks: TelegramRichBlock[] }
+
+const maxRichBlocks = 40;
+const maxRichText = 4096;
+
+function richText(block: TelegramRichBlock): string[] {
+  if (block.type === 'divider') return [];
+  if (block.type === 'list') return block.items.flatMap((item) => item.blocks.map((inner) => inner.text));
+  return [block.text];
+}
+
+function richPayload(rich: TelegramRichMessage): Record<string, unknown> {
+  const texts = rich.blocks.flatMap(richText);
+  if (!rich.blocks.length || rich.blocks.length > maxRichBlocks || texts.some((text) => !text.trim())
+    || texts.reduce((total, text) => total + text.length, 0) > maxRichText) {
+    throw new TelegramBotApiError('Invalid Telegram rich message', 400);
+  }
+  return { blocks: rich.blocks, skip_entity_detection: true };
 }
 
 const voiceFile = z.object({
@@ -262,6 +305,8 @@ const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic
 export interface TelegramButton {
   text: string;
   data: string;
+  /** Put this button on the same row as the button before it. */
+  sameRow?: boolean;
 }
 
 export interface TelegramDocument {
@@ -275,6 +320,8 @@ export class TelegramBotApiError extends Error {
     message: string,
     public readonly status?: number,
     public readonly retryAfterSeconds?: number,
+    /** Telegram refused an edit because the message already shows exactly this content and these buttons. */
+    public readonly notModified = false,
   ) {
     super(message);
     this.name = 'TelegramBotApiError';
@@ -358,6 +405,22 @@ export class TelegramBot implements ChannelSender {
     const payload = textSendPayload(chatId, text, buttons, links);
     await this.#call('editMessageText', { ...payload, message_id: messageId,
       reply_markup: payload.reply_markup ?? { inline_keyboard: [] } });
+  }
+
+  /** A rich message (sendRichMessage) with inline buttons, in a private chat. */
+  async sendRich(chatId: string, rich: TelegramRichMessage, buttons: readonly TelegramButton[] = []): Promise<void> {
+    assertPrivateRecipient(chatId);
+    const rows = inlineKeyboard(buttons);
+    await this.#call('sendRichMessage', { chat_id: chatId, rich_message: richPayload(rich),
+      ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}) });
+  }
+
+  /** Replaces a private-chat message the bot sent with a rich message (editMessageText with rich_message). */
+  async editRich(chatId: string, messageId: number, rich: TelegramRichMessage, buttons: readonly TelegramButton[] = []): Promise<void> {
+    assertPrivateRecipient(chatId);
+    if (!Number.isSafeInteger(messageId) || messageId < 1) throw new TelegramBotApiError('Invalid Telegram message', 400);
+    await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, rich_message: richPayload(rich),
+      reply_markup: { inline_keyboard: inlineKeyboard(buttons) } });
   }
 
   /**
@@ -510,7 +573,7 @@ export class TelegramBot implements ChannelSender {
     return { bytes, mimeType: declared && imageTypes.has(declared) ? declared : 'image/jpeg' };
   }
 
-  async #call(method: 'sendMessage' | 'editMessageText' | 'sendDocument' | 'sendPhoto' | 'answerCallbackQuery' | 'getFile' | 'getMe' | 'sendInvoice'
+  async #call(method: 'sendMessage' | 'sendRichMessage' | 'editMessageText' | 'sendDocument' | 'sendPhoto' | 'answerCallbackQuery' | 'getFile' | 'getMe' | 'sendInvoice'
     | 'answerPreCheckoutQuery' | 'refundStarPayment', body: Record<string, unknown> | FormData,
     errorHandling: 'standard' | 'require-rejection' = 'standard'): Promise<unknown> {
     let response: Response;
@@ -539,6 +602,7 @@ export class TelegramBot implements ChannelSender {
       const retryAfter = result.success ? result.data.parameters?.retry_after : undefined;
       throw new TelegramBotApiError(`Telegram ${method} was rate limited`, 429, retryAfter);
     }
-    throw new TelegramBotApiError(`Telegram ${method} returned an error`, code ?? response.status);
+    const notModified = method === 'editMessageText' && result.success && /message is not modified/iu.test(result.data.description ?? '');
+    throw new TelegramBotApiError(`Telegram ${method} returned an error`, code ?? response.status, undefined, notModified);
   }
 }

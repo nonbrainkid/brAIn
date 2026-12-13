@@ -38,6 +38,7 @@ const prompts = {
   note: { ru: 'Пришли текст заметки ответом на это сообщение', en: 'Send the note text as a reply to this message', kk: 'Жазба мәтінін осы хабарламаға жауап ретінде жібер' },
   correct: { ru: 'Пришли исправленный текст ответом на это сообщение', en: 'Send the corrected text as a reply to this message', kk: 'Түзетілген мәтінді осы хабарламаға жауап ретінде жібер' },
   tags: { ru: 'Пришли теги через запятую (до 4) ответом на это сообщение. «clear» очистит теги', en: 'Send up to 4 tags, separated by commas, as a reply to this message. “clear” removes the tags', kk: 'Үтірмен бөлінген 4 теггке дейін осы хабарламаға жауап ретінде жібер. «clear» тегтерді өшіреді' },
+  folder: { ru: 'Пришли название новой папки ответом на это сообщение: до 60 символов, буквы, цифры, пробелы и дефисы. «clear» уберёт заметку из папки', en: 'Send the new folder name as a reply to this message: up to 60 characters, letters, digits, spaces and hyphens. “clear” takes the note out of its folder', kk: 'Жаңа папка атауын осы хабарламаға жауап ретінде жібер: 60 таңбаға дейін, әріптер, сандар, бос орын және дефис. «clear» жазбаны папкадан шығарады' },
   remind: { ru: 'Пришли напоминание ответом на это сообщение: ГГГГ-ММ-ДД ЧЧ:ММ текст', en: 'Send the reminder as a reply to this message: YYYY-MM-DD HH:MM text', kk: 'Еске салуды осы хабарламаға жауап ретінде жібер: ЖЖЖЖ-АА-КК СС:ММ мәтін' },
   moveTime: { ru: 'Пришли новое время ответом на это сообщение: ГГГГ-ММ-ДД ЧЧ:ММ', en: 'Send the new time as a reply to this message: YYYY-MM-DD HH:MM', kk: 'Жаңа уақытты осы хабарламаға жауап ретінде жібер: ЖЖЖЖ-АА-КК СС:ММ' },
   issue: { ru: 'Опиши проблему ответом на это сообщение', en: 'Describe the issue as a reply to this message', kk: 'Мәселені осы хабарламаға жауап ретінде сипатта' },
@@ -113,6 +114,8 @@ const entries: Array<[string, Options?]> = [
   ['provider_listing'], ['provider_publish'], ['provider_unlist'],
   // The study planner (STUDY_PLANNER_ENABLED).
   ['study_plan'], ['study_plan_undo'],
+  // The brain view (BRAIN_VIEW_ENABLED): the overview page and a folder name typed for one note.
+  ['brain'], ['note_folder', { id: 'note', prompt: prompts.folder }],
 ];
 
 const specs: CommandSpec[] = entries.map(([name, options = {}]) => ({

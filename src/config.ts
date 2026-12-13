@@ -66,6 +66,14 @@ export function studyPlannerEnabled(env: NodeJS.ProcessEnv = process.env): boole
 }
 
 /**
+ * BRAIN_VIEW_ENABLED: only the exact value "true" turns on the brain view (docs/BRAIN_VIEW.md): /brain, its buttons, moving
+ * notes into folders and filing new notes into existing folders. Off, brAIn behaves as before it existed.
+ */
+export function brainViewEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.BRAIN_VIEW_ENABLED?.trim() === 'true';
+}
+
+/**
  * The smart study planner (docs/SMART_PLANNER.md). GEMINI_PLANNING_MODEL (default gemini-3.8-flash) proposes study units
  * once per plan build, with STUDY_PLAN_TIMEOUT_MS (10000-300000, default 90000). STUDY_PLANS_PER_DAY (default 10) caps plan
  * builds per user and Almaty day, separately from MODEL_REQUESTS_PER_DAY; unset, empty or 0 means the default.
