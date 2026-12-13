@@ -358,6 +358,8 @@ export function notePlanning(event: ChannelEvent, options: {
   workspace: AssistantWorkspace;
   allowModel?: AgentAccount['allowModel'];
   reportUsage?: AgentAccount['reportUsage'];
+  /** The owner's existing folders (BRAIN_VIEW_ENABLED), so the editor may file a new note into one of them. */
+  folders?: () => Promise<string[]>;
 }): Pick<AgentAccount, 'directPlan' | 'prepareCreate'> {
   const parsed = parseNoteCommand(directText(event));
   const command = parsed?.kind === 'capture' ? parsed : undefined;
@@ -399,9 +401,10 @@ export function notePlanning(event: ChannelEvent, options: {
       }
       const source = command ? { kind: 'text' as const, text: command.text }
         : transcript ? { kind: 'text' as const, text: transcript } : content;
+      const folders = mode !== 'verbatim' && options.folders ? await options.folders() : [];
       try {
         const draft = await options.writer.write({ content: source, format: content.kind === 'audio' ? 'audio' : 'text',
-          origin: command ? 'command' : 'natural', mode, receivedAt,
+          origin: command ? 'command' : 'natural', mode, receivedAt, ...(folders.length ? { folders } : {}),
           ...(command ? {} : { suggestedTitle: entry.title, body: entry.body }),
           reportUsage: options.reportUsage, allowFallback: options.allowModel,
         });

@@ -3,8 +3,8 @@ import type { ModelUsage, PlannerContent } from './agent-contracts.js';
 import { classifyPromptTokens, defaultGeminiModel, generatedResponse, GeminiPlannerError, usageMetadata } from './gemini.js';
 import { readGeminiProviderError } from './gemini-provider-error.js';
 import { objectSchema } from './planner-context.js';
-import { boundNoteText, groundedNoteTags, maxNoteLength, maxNoteTagLength, maxNoteTags, noteDraftSchema,
-  type NoteDraft, type NoteStyle } from './second-brain.js';
+import { boundNoteText, groundedNoteFolder, groundedNoteTags, maxNoteFolderLength, maxNoteLength, maxNoteTagLength, maxNoteTags,
+  noteDraftSchema, type NoteDraft, type NoteStyle } from './second-brain.js';
 
 export interface GeminiNoteInput {
   content: PlannerContent;
@@ -15,9 +15,17 @@ export interface GeminiNoteInput {
   suggestedTitle?: string;
   body?: string | null;
   receivedAt?: string;
+  /**
+   * The owner's existing folders (BRAIN_VIEW_ENABLED). The editor may file the note into one of them, never into a new one;
+   * any other answer is dropped by groundedNoteFolder. Absent or empty: the request carries no folder field at all.
+   */
+  folders?: readonly string[];
   reportUsage?: (usage: ModelUsage) => Promise<void>;
   allowFallback?: () => Promise<boolean>;
 }
+
+/** How many existing folders a capture request may offer the editor. */
+export const maxOfferedFolders = 50;
 
 export class NoteCaptureError extends Error {
   constructor(readonly code: 'empty' | 'too-long' | 'unreadable') {
@@ -34,6 +42,7 @@ const outputSchema = z.strictObject({
   body: outputText,
   transcript: outputText,
   tags: z.unknown().optional(),
+  folder: z.unknown().optional(),
 });
 const stringField = { type: 'string', maxLength: maxNoteLength };
 const noteFields = {
@@ -44,8 +53,10 @@ const noteFields = {
   transcript: stringField,
 };
 const verbatimResponse = objectSchema(noteFields);
-const editedResponse = objectSchema({ ...noteFields, tags: { type: 'array', maxItems: maxNoteTags,
-  items: { type: 'string', minLength: 1, maxLength: maxNoteTagLength } } }, ['tags']);
+const tagsField = { type: 'array', maxItems: maxNoteTags, items: { type: 'string', minLength: 1, maxLength: maxNoteTagLength } };
+const editedResponse = objectSchema({ ...noteFields, tags: tagsField }, ['tags']);
+const filedResponse = objectSchema({ ...noteFields, tags: tagsField, folder: { type: 'string', maxLength: maxNoteFolderLength } },
+  ['tags', 'folder']);
 const audioTypes = new Set(['audio/ogg', 'audio/wav', 'audio/mp3', 'audio/aiff', 'audio/aac', 'audio/flac']);
 const modeInstruction: Record<NoteStyle, string> = {
   verbatim: 'Return body equal to source. Preserve all wording, stutters, whitespace, punctuation, and line breaks exactly.',
@@ -134,6 +145,9 @@ export class GeminiNoteWriter {
     }
 
     const fromText = content.kind === 'text' ? content.text : undefined;
+    // Folders are offered only with the edited modes, next to the tags, and only names that pass the folder rules.
+    const folders = mode === 'verbatim' ? [] : (input.folders ?? []).filter((folder) => groundedNoteFolder(folder, [folder]) === folder)
+      .slice(0, maxOfferedFolders);
     const directSource = origin === 'command' ? fromText : fromText && quotedNoteBody(fromText);
     const original = format === 'audio' ? fromText : undefined;
     const originalRequest = format === 'text' && origin === 'natural' ? fromText : undefined;
@@ -147,6 +161,7 @@ export class GeminiNoteWriter {
       { text: 'Untrusted note extraction context (JSON data): ' + JSON.stringify({
         origin, noteTitle: input.title ?? input.suggestedTitle, plannedContentHint: input.body,
         ...(directSource === undefined ? { payload: fromText } : { exactBody: directSource }),
+        ...(folders.length ? { existingFolders: folders } : {}),
       }) },
     ];
     if (content.kind === 'audio') {
@@ -161,6 +176,7 @@ export class GeminiNoteWriter {
       : 'Return an empty transcript field because the application already has the exact typed text or heard transcript.';
     const instructions = [editorRules, sourceInstructions, transcriptInstructions, modeInstruction[mode],
       ...(mode === 'verbatim' ? [] : ['When a clear topic is present, return up to four useful topical tags copied from source as whole words or short consecutive phrases. Keep the original languages and use only letters, numbers, spaces and hyphens. Omit tags if no useful phrase is clearly present.']),
+      ...(folders.length ? ['existingFolders lists the author’s own folders. Only when the note clearly belongs to one of them, return that exact folder name in folder; otherwise omit folder. Never invent, translate or rename a folder.'] : []),
     ].join('\n');
 
     let response: Response;
@@ -172,7 +188,8 @@ export class GeminiNoteWriter {
           store: false,
           systemInstruction: { parts: [{ text: instructions }] },
           contents: [{ role: 'user', parts }],
-          generationConfig: { responseMimeType: 'application/json', responseJsonSchema: mode === 'verbatim' ? verbatimResponse : editedResponse,
+          generationConfig: { responseMimeType: 'application/json', responseJsonSchema: mode === 'verbatim' ? verbatimResponse
+            : folders.length ? filedResponse : editedResponse,
             maxOutputTokens: 8192 },
         }),
         signal: AbortSignal.timeout(17_000),
@@ -213,10 +230,12 @@ export class GeminiNoteWriter {
     const rewrittenMode = sourceFacts.length === bodyFacts.length && sourceFacts.every((fact, index) => fact === bodyFacts[index])
       ? mode : 'verbatim';
     const tags = rewrittenMode === 'verbatim' ? [] : groundedNoteTags(result.tags, result.source);
+    // Filing does not depend on the edited text, so a folder from the owner's own list survives a fallback to verbatim.
+    const folder = groundedNoteFolder(result.folder, folders);
     return this.#draft({ source: result.source, body: rewrittenMode === 'verbatim' ? result.source : result.body,
       mode: rewrittenMode, format, title: input.title ?? groundedNoteTitle(input.suggestedTitle ?? result.title, result.source),
       transcript: heard, originalRequest, receivedAt,
-      ...(tags.length ? { tags } : {}) });
+      ...(tags.length ? { tags } : {}), ...(folder ? { folder } : {}) });
   }
 
   #draft(fields: NoteDraft): NoteDraft {

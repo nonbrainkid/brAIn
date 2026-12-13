@@ -11,20 +11,28 @@ export const defaultNoteStyle: NoteStyle = 'clean';
 export const maxNoteLength = 6000;
 export const maxNoteTags = 4;
 export const maxNoteTagLength = 40;
+export const maxNoteFolderLength = 60;
 export const maxExportNotes = 10;
 
 const noteStyle = z.enum(noteStyles);
 const noteId = z.uuid();
 const noteTitle = z.string().trim().min(1).max(180);
 const noteText = z.string().min(1).max(maxNoteLength).refine((value) => value.trim().length > 0);
-const noteTag = z.string().trim().min(1).max(maxNoteTagLength)
-  .regex(/^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[ -](?=[\p{L}\p{N}]))*$/u);
+// Letters and digits, single spaces or hyphens between them. Tags and folders share the rule.
+const noteLabel = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[ -](?=[\p{L}\p{N}]))*$/u;
+const noteTag = z.string().trim().min(1).max(maxNoteTagLength).regex(noteLabel);
 export const noteTagsSchema = z.array(noteTag).max(maxNoteTags);
+/**
+ * One folder per note. Like the tags it lives only inside the sealed payload: the database never holds a folder name, and a
+ * folder exists while at least one note is in it (docs/BRAIN_VIEW.md).
+ */
+export const noteFolderSchema = z.string().trim().min(1).max(maxNoteFolderLength).regex(noteLabel);
 export const noteDraftSchema = z.strictObject({
   title: noteTitle,
   source: noteText,
   body: noteText,
   tags: noteTagsSchema.optional(),
+  folder: noteFolderSchema.optional(),
   transcript: noteText.optional(),
   originalRequest: noteText.optional(),
   mode: noteStyle,
@@ -191,6 +199,28 @@ export function groundedNoteTags(value: unknown, source: string): string[] {
     if (authored.includes(` ${phrase} `) && !grounded.has(phrase)) grounded.set(phrase, tag.data);
   }
   return [...grounded.values()];
+}
+
+/** The comparison key of a tag or folder name: «Учёба», «учеба» and «УЧЁБА» are one label. */
+export function noteLabelKey(value: string): string {
+  return normalizeNoteText(value).trim();
+}
+
+/** A typed folder name with its spaces collapsed, or null when it breaks the folder rules. */
+export function parseNoteFolder(value: string): string | null {
+  const folder = noteFolderSchema.safeParse(value.replace(/\s+/gu, ' '));
+  return folder.success ? folder.data : null;
+}
+
+/**
+ * The folder a model picked for a new note, only when it is one of the owner's existing folders (in the owner's spelling).
+ * Anything else, including a folder the model made up, is dropped: users create folders themselves.
+ */
+export function groundedNoteFolder(value: unknown, folders: readonly string[]): string | undefined {
+  if (typeof value !== 'string' || value.length > maxNoteFolderLength * 2) return undefined;
+  const key = noteLabelKey(value);
+  if (!key) return undefined;
+  return folders.find((folder) => noteLabelKey(folder) === key && noteFolderSchema.safeParse(folder).success);
 }
 
 function terms(value: string): string[] {
@@ -399,6 +429,29 @@ export class SecondBrain {
     });
   }
 
+  /**
+   * One owner's newest open notes (at most `limit`, 1–1000) and the explicit links between them, read in one owner
+   * transaction. `truncated` says the owner has more open notes than were returned. The brain view builds on this.
+   */
+  async brainNotes(subjectKey: string, limit: number): Promise<NoteExportSnapshot & { truncated: boolean }> {
+    const size = z.number().int().min(1).max(1000).parse(limit);
+    return this.#write(subjectKey, undefined, async (client) => {
+      const { rows } = await client.query<NoteRow>(`
+        SELECT * FROM second_brain_notes WHERE subject_key = $1 AND status = 'open'
+        ORDER BY received_at DESC, id DESC LIMIT $2
+      `, [subjectKey, size + 1]);
+      const selected = rows.slice(0, size);
+      const ids = selected.map((row) => row.id);
+      const { rows: links } = ids.length ? await client.query<NoteExportSnapshot['links'][number]>(`
+        SELECT from_note_id AS "from", to_note_id AS "to"
+        FROM second_brain_note_links
+        WHERE subject_key = $1 AND from_note_id = ANY($2::uuid[]) AND to_note_id = ANY($2::uuid[])
+        ORDER BY from_note_id, to_note_id
+      `, [subjectKey, ids]) : { rows: [] };
+      return { notes: selected.map((row) => this.#note(subjectKey, row)), links, truncated: rows.length > size };
+    });
+  }
+
   async linkedNotes(subjectKey: string, id: string): Promise<SecondBrainNoteLinks | null> {
     if (!noteId.safeParse(id).success) return null;
     return this.#write(subjectKey, undefined, async (client) => {
@@ -602,6 +655,21 @@ export class SecondBrain {
     const checked = noteTagsSchema.parse(tags);
     const expected = z.iso.datetime().parse(expectedEditedAt);
     return this.#update(subjectKey, id, (before) => ({ payload: { ...before, tags: checked } }), expected, true);
+  }
+
+  /**
+   * Puts an open note into a folder, or takes it out of any folder (null). Owner-scoped like every edit, and with
+   * `expectedEditedAt` it refuses a note edited since (SecondBrainConflictError). A folder is filing, not content: the text
+   * revision (lastEditedAt), the search index, the semantic vector and the Docs, Notion and export copies stay as they are.
+   */
+  async setFolder(subjectKey: string, id: string, folder: string | null, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
+    const checked = folder === null ? undefined : noteFolderSchema.parse(folder);
+    const expected = expectedEditedAt === undefined ? undefined : z.iso.datetime().parse(expectedEditedAt);
+    return this.#update(subjectKey, id, (before) => {
+      if (before.folder === checked) return { payload: before, contentChanged: false };
+      const { folder: _previous, ...rest } = before;
+      return { payload: checked === undefined ? rest : { ...rest, folder: checked }, contentChanged: false };
+    }, expected, true);
   }
 
   async attachDocument(subjectKey: string, id: string, document: NoteDocument, expectedEditedAt?: string): Promise<SecondBrainNote | null> {
