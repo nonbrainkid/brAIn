@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>brAIn — логотип</title>
+<!-- Логотип brAIn, цвет «Мозг». Рендер: ?bg=dark (по умолчанию) | ?bg=none (прозрачный фон, белый текст) -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@800&display=swap" rel="stylesheet">
+<style>
+  :root { --brand:#FF7AB6; --brand-ink:#16070F; --ink:#110A0E; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:1000px; height:1000px; }
+  body { background:var(--ink); display:grid; place-items:center; }
+  body.none { background:transparent; }
+  .lockup { display:flex; flex-direction:column; align-items:center; gap:64px; }
+  .mark { width:400px; height:400px; }
+  .wordmark { font:800 188px/1 "Unbounded", sans-serif; letter-spacing:-.04em; color:#fff; }
+  .wordmark b { font-weight:800; color:var(--brand); }
+</style>
+</head>
+<body>
+  <div class="lockup">
+    <svg class="mark" viewBox="0 0 120 120" aria-hidden="true">
+      <rect width="120" height="120" rx="34" fill="#FF7AB6"/>
+      <g fill="#16070F"><rect x="24" y="47" width="12" height="26" rx="6"/><rect x="42" y="33" width="12" height="54" rx="6"/><rect x="60" y="41" width="12" height="38" rx="6"/><rect x="78" y="52" width="12" height="16" rx="6"/><circle cx="90" cy="30" r="8"/></g>
+    </svg>
+    <div class="wordmark">br<b>AI</b>n</div>
+  </div>
+  <script>if (new URLSearchParams(location.search).get('bg') === 'none') document.body.className = 'none';</script>
+</body>
+</html>

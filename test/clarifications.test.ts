@@ -40,3 +40,17 @@ test('forwarded invite facts round-trip inside encrypted clarification data and 
     input: original.input, receivedAt: original.receivedAt, question, sameRequest: false,
   });
 });
+
+test('a pending question stays answerable for the active exchange (one hour), not longer', async () => {
+  const expiries: unknown[] = [];
+  const pool = { query: async (sql: string, values: unknown[]) => {
+    assert.match(sql, /statement_timestamp\(\) \+ make_interval\(mins => \$5\)/u);
+    expiries.push(values[4]);
+    return { rows: [] };
+  } } as unknown as Pool;
+  await new ClarificationStore(pool, Buffer.alloc(32, 7)).save({
+    provider: 'telegram', accountId: 'test-account', chatId: '1', senderId: '1', eventId: '2',
+    provenance: 'direct', receivedAt: '2026-11-17T09:00:00Z', input: { kind: 'text', text: 'Add a lab review.' },
+  }, 'What time?');
+  assert.deepEqual(expiries, [60]);
+});

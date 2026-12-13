@@ -1,0 +1,22 @@
+services:
+  edge:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on:
+      http:
+        condition: service_healthy
+    environment:
+      PILOT_HTTPS_HOST: "${PILOT_HTTPS_HOST:?Set PILOT_HTTPS_HOST to one hostname without a scheme or port}"
+    ports:
+      - "${PILOT_HTTPS_BIND:-0.0.0.0}:${PILOT_HTTPS_HTTP_PORT:-80}:80"
+      - "${PILOT_HTTPS_BIND:-0.0.0.0}:${PILOT_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - pilot_caddy_data:/data
+      - pilot_caddy_config:/config
+    logging:
+      driver: local
+
+volumes:
+  pilot_caddy_data:
+  pilot_caddy_config:

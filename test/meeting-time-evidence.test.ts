@@ -253,3 +253,50 @@ test('invalid time, timezone, and unsupported runtime evidence fail closed witho
   assert.equal(current('At 15:00.', '15:00', undefined, { evidence: { source: 'current', quote: 'At 15:00.', referenceQuote: 'same time' } }), false);
   assert.equal(current('After lunch.', '13:00'), false);
 });
+
+test('“that time” names the most recent clock the author stated, in English, Russian and Kazakh', () => {
+  const conversation = [
+    { role: 'user' as const, text: 'Room 304 on 19 November at 14:00.', receivedAt: '2026-11-18T08:50:00Z' },
+    { role: 'assistant' as const, text: '[Reply delivered]', receivedAt: '2026-11-18T08:50:00Z' },
+    { role: 'user' as const, text: '14:00', receivedAt: '2026-11-18T08:55:00Z' },
+    { role: 'assistant' as const, text: '[Reply delivered]', receivedAt: '2026-11-18T08:55:00Z' },
+  ];
+  const input: MeetingTimeEvidenceInput = {
+    ...base, scheduledAt: at('14:00'), conversation, currentText: 'add it to exactly that time please',
+    evidence: { source: 'user-history', quote: '14:00', historyIndex: 2, referenceQuote: 'to exactly that time' },
+  };
+  assert.equal(hasSupportedMeetingTime(input), true);
+  for (const [text, reference] of [['Поставь на это время.', 'на это время'], ['Добавь на то же время.', 'на то же время'],
+    ['Сол уақытқа қос.', 'Сол уақытқа'], ['Book it for that same time.', 'for that same time']]) {
+    assert.equal(hasSupportedMeetingTime({ ...input, currentText: text, evidence: { ...input.evidence!, referenceQuote: reference } }), true, text);
+  }
+  // An older clock is not “that time” once the author has stated a newer one.
+  const moved = [...conversation, { role: 'user' as const, text: 'No, better at 16:00.', receivedAt: '2026-11-18T08:58:00Z' }];
+  assert.equal(hasSupportedMeetingTime({ ...input, conversation: moved }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, conversation: moved, scheduledAt: at('16:00'),
+    evidence: { ...input.evidence!, quote: '16:00', historyIndex: 4 } }), true);
+});
+
+test('a follow-up keeps the clock of the author’s unfinished request only inside the active exchange', () => {
+  const asked = '2026-11-18T08:58:00Z';
+  const conversation = [
+    { role: 'user' as const, text: '19 ноября в 14:00 304 кабинет электроника группа до нас', receivedAt: asked },
+    { role: 'assistant' as const, text: '[Reply delivered]', receivedAt: asked },
+  ];
+  const input: MeetingTimeEvidenceInput = {
+    ...base, scheduledAt: at('14:00'), conversation, lastWriteRequestAt: Number.NEGATIVE_INFINITY,
+    currentText: 'добавь в расписание с номером кабинета чтобы я у другой группы взял инфу какие вопросы придут на файнал',
+    evidence: { source: 'continued', quote: '14:00', historyIndex: 0 },
+  };
+  assert.equal(hasSupportedMeetingTime(input), true);
+  // Written since (or unknown), too old, a clock of its own, an assistant turn, a newer stated time or another clock: no.
+  assert.equal(hasSupportedMeetingTime({ ...input, lastWriteRequestAt: undefined }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, lastWriteRequestAt: Date.parse(asked) }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, now: '2026-11-18T09:58:01Z' }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, currentText: 'добавь в расписание на 15:00' }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, evidence: { ...input.evidence!, historyIndex: 1 } }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, evidence: { ...input.evidence!, referenceQuote: 'that time' } }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, scheduledAt: at('15:00') }), false);
+  assert.equal(hasSupportedMeetingTime({ ...input, conversation: [...conversation,
+    { role: 'user', text: 'лучше в 16:00', receivedAt: '2026-11-18T08:59:00Z' }] }), false);
+});

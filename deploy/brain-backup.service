@@ -1,0 +1,21 @@
+# systemd timer example. Install on the server:
+#   sudo cp deploy/brain-backup.service deploy/brain-backup.timer /etc/systemd/system/
+#   (edit WorkingDirectory/User below if your path differs)
+#   sudo systemctl daemon-reload && sudo systemctl enable --now brain-backup.timer
+#   systemctl list-timers brain-backup.timer ; journalctl -u brain-backup.service
+# Alternative (cron): 15 3 * * * cd /opt/brain && ./deploy/backup.sh >> /var/log/brain-backup.log 2>&1
+# Oracle Ubuntu images log in as "ubuntu", not "deploy": after copying run
+#   sudo sed -i 's/^User=deploy/User=ubuntu/' /etc/systemd/system/brain-backup.service
+[Unit]
+Description=brAIn database backup
+After=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/opt/brain
+Environment=BACKUP_DIR=/var/backups/brain
+Environment=BACKUP_KEEP_DAYS=14
+# Optional off-site settings + Object Storage keys live here (chmod 600). The leading "-" means the file may be absent.
+EnvironmentFile=-/etc/brain/backup.env
+ExecStart=/opt/brain/deploy/backup.sh

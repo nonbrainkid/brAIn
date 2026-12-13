@@ -1,0 +1,109 @@
+# brAIn: production stack for ONE small Linux VM (see docs/DEPLOY.md).
+# Run:  docker compose -f compose.prod.yaml up -d --build
+# Secrets live only in ./.env on the server (template: .env.production.example).
+# Only Caddy publishes ports (80/443). Postgres and the app are reachable
+# only on the internal compose network.
+
+x-app: &app
+  build: .
+  image: brain-app:prod
+  init: true
+  env_file:
+    - .env
+  environment: &app-env
+    # Inside the compose network the DB host is "db", not 127.0.0.1.
+    # Overrides DATABASE_URL from .env. POSTGRES_PASSWORD: use hex (openssl rand -hex 24).
+    DATABASE_URL: postgresql://brain:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/brain
+    NODE_ENV: production
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "5"
+
+x-app-service: &app-service
+  <<: *app
+  restart: unless-stopped
+  stop_grace_period: 60s
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  db:
+    image: postgres:17.9-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: brain
+      POSTGRES_USER: brain
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    # No "ports:" on purpose: the database is not reachable from the internet.
+    volumes:
+      - brain_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, brain, -d, brain]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: local
+
+  # One-shot: applies migrations/ and exits. App services wait for it.
+  migrate:
+    <<: *app
+    command: [node, dist/src/migrate.js]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  http:
+    <<: *app-service
+    command: [node, dist/src/http.js]
+    environment:
+      <<: *app-env
+      HTTP_HOST: 0.0.0.0
+      PORT: "3000"
+    expose:
+      - "3000"
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/healthz').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # Telegram long polling. Run on ONE machine only (see docs/DEPLOY.md, step "Switch").
+  poller:
+    <<: *app-service
+    command: [node, dist/src/telegram-poll.js]
+
+  worker:
+    <<: *app-service
+    command: [node, dist/src/worker.js]
+
+  reminders:
+    <<: *app-service
+    command: [node, dist/src/telegram-reminders.js]
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on:
+      http:
+        condition: service_healthy
+    environment:
+      SITE_HOST: "${SITE_HOST:?Set SITE_HOST in .env to your domain, no scheme or port}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - ./public/legal:/srv/legal:ro
+      - caddy_data:/data     # certificates: do not lose, Let's Encrypt rate limits
+      - caddy_config:/config
+    logging:
+      driver: local
+
+volumes:
+  brain_postgres:
+  caddy_data:
+  caddy_config:

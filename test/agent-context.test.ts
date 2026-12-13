@@ -38,6 +38,8 @@ function fixture(planner: Planner, searches: (search: MemorySearch) => Entry[] =
       const action = actions.get(id);
       return action?.ownerKey === owner(message) ? structuredClone(action) : null;
     },
+    recent: async (message) => [...actions.values()].filter((action) => action.ownerKey === owner(message))
+      .reverse().map((action) => structuredClone(action)),
     prepare: async (message, data) => {
       const action = { ...structuredClone(data), id: randomUUID(), ownerKey: owner(message), version: 0 };
       actions.set(action.id, action);
@@ -145,6 +147,65 @@ test('a memory-enabled planner cannot fall back to a title lookup by omitting th
   }
 });
 
+test('an immediate Google Calendar follow-up preserves the selected day and skips provider data in the model', async () => {
+  const googleMeeting: Entry = { kind: 'meeting', id: 'gcal:grant-one:test-event', storageLabel: 'Google Calendar',
+    title: 'Weekly project sync', scheduledAt: '2026-11-19T11:00:00+05:00', body: null, status: 'open', lastEditedAt: 'etag-one' };
+  let modelCalls = 0;
+  const run = fixture({ plan: async () => {
+    modelCalls++;
+    return { kind: 'update', recordKind: 'meeting', title: googleMeeting.title, scheduledAt: '2026-11-19T16:00:00+05:00' };
+  } });
+  run.entries.set(googleMeeting.id, googleMeeting);
+  run.workspace.findExact = async (_kind, title, source) => {
+    assert.equal(title, googleMeeting.title);
+    assert.match(source, /Weekly project sync/);
+    return [run.entries.get(googleMeeting.id)!];
+  };
+  const reply = await run.send(textEvent('1', 'Move "Weekly project sync" to November 19 at 16:00.'));
+  assert.match(reply.text, /Google Calendar/);
+  const followup = await run.send(textEvent('2', 'Перенеси её на 17:15'));
+  assert.match(followup.text, /17:15/);
+  assert.equal(modelCalls, 1);
+  assert.deepEqual(run.writes, [
+    { id: googleMeeting.id, changes: { scheduledAt: '2026-11-19T16:00:00+05:00' } },
+    { id: googleMeeting.id, changes: { scheduledAt: '2026-11-19T12:15:00.000Z' } },
+  ]);
+});
+
+test('an exact quoted target cannot be replaced by a planner-proposed Notion record', async () => {
+  const title = 'brAIn Google QA Event 20261120 R7Q4';
+  const googleMeeting: Entry = { kind: 'meeting', id: 'gcal:fixture:requested-event', storageLabel: 'Google Calendar',
+    title, scheduledAt: '2026-11-20T15:00:00+05:00', body: null, status: 'open' };
+  let guessedTitle = otherMeeting.title;
+  const run = fixture({ plan: async (input) => {
+    assert.equal(input.searchMemory, undefined);
+    return { kind: 'update', recordKind: 'meeting', title: guessedTitle, targetId: otherMeeting.id,
+      scheduledAt: '2026-11-20T16:30:00+05:00' };
+  } });
+  run.entries.set(googleMeeting.id, googleMeeting);
+  run.workspace.findExact = async (kind, requested) => {
+    assert.equal(kind, 'meeting');
+    assert.equal(requested, title);
+    return [run.entries.get(googleMeeting.id)!];
+  };
+  const request = `Move the meeting titled "${title}" to November 20, 2026 at 16:30.`;
+  assert.equal((await run.send(textEvent('21', request))).buttons, undefined);
+  assert.deepEqual(run.writes, []);
+  guessedTitle = title;
+  assert.match((await run.send(textEvent('22', request))).text, /Google Calendar/);
+  assert.deepEqual(run.writes, [{ id: googleMeeting.id, changes: { scheduledAt: '2026-11-20T16:30:00+05:00' } }]);
+  assert.deepEqual(run.entries.get(otherMeeting.id), otherMeeting);
+});
+
+test('a short connected Calendar follow-up without a proven target asks instead of guessing a workspace record', async () => {
+  const run = fixture({ plan: async () => assert.fail('An unbound follow-up cannot guess a target from memory') });
+  run.workspace.findExact = async () => assert.fail('No exact title was supplied');
+  const reply = await run.send(textEvent('1', 'Перенеси её на 17:15'));
+  assert.match(reply.text, /точное название встречи/);
+  assert.deepEqual(run.writes, []);
+  assert.deepEqual(run.memorySearches, []);
+});
+
 function undoEvent(id: string, reply: AgentReply) {
   const data = reply.buttons?.find((button) => button.data.startsWith('u:'))?.data;
   assert.ok(data, 'Expected a real Undo action callback');
@@ -220,7 +281,10 @@ test('answers link only to records returned by memory search and fabricated sour
       return { kind: 'answer', text: answer, sourceIds: sources };
     } });
     const reply = await run.send(textEvent('1', 'О чём поговорим с Богданом?'));
-    if (sources.length === 1 && sources[0] === meeting.id) assert.equal(reply.text, answer + '\n' + meeting.url);
+    if (sources.length === 1 && sources[0] === meeting.id) {
+      assert.equal(reply.text, answer + '\nИсточник · 1');
+      assert.deepEqual(reply.links, [{ offset: answer.length + 1, length: 'Источник · 1'.length, url: meeting.url }]);
+    }
     else {
       assert.equal(reply.text.includes(answer), false);
       assert.equal(reply.text.includes(meeting.url!), false);

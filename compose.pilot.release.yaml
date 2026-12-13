@@ -1,0 +1,15 @@
+x-release-app: &release-app
+  image: ${PILOT_RELEASE_APP_IMAGE:?Use the release.env that came with the imported pilot image}
+  platform: ${PILOT_RELEASE_PLATFORM:?Use the release.env that declares the target platform}
+  pull_policy: never
+  build: !reset null
+
+services:
+  migrate: *release-app
+  http:
+    <<: *release-app
+    healthcheck:
+      timeout: 15s
+  poller: *release-app
+  worker: *release-app
+  reminders: *release-app

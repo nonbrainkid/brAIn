@@ -10,7 +10,8 @@ const code = 'abcdefghijklmnop';
 function event(input: ChannelEvent['input'] = { kind: 'text', text: '/connect' }): ChannelEvent {
   return { provider: 'telegram', ...identity, chatId: identity.senderId, eventId: '9', receivedAt: '2026-11-18T00:00:00Z', provenance: 'direct', input };
 }
-function commandOptions(result: NotionConnectionStart = { kind: 'authorize', url: 'https://example.test/consent' }) {
+const authorizeUrl = 'https://api.notion.com/v1/oauth/authorize?client_id=fixture&state=s';
+function commandOptions(result: NotionConnectionStart = { kind: 'authorize', url: authorizeUrl }) {
   const calls: { begin: unknown[]; confirm: unknown[]; connected: unknown[]; leases: number } = { begin: [], confirm: [], connected: [], leases: 0 };
   const options = {
     accountId: identity.accountId,
@@ -33,11 +34,17 @@ test('connect reports connected/exchanging state and resends a pending confirmat
     [{ kind: 'exchanging' }, /still being processed/],
     [{ kind: 'awaiting_confirmation', confirmationCode: code }, /authorization is ready/],
     [{ kind: 'awaiting_confirmation' }, /authorization page/],
-    [{ kind: 'authorize', url: 'https://example.test/consent' }, /https:\/\/example.test\/consent/],
+    [{ kind: 'authorize', url: authorizeUrl }, /Connect Notion$/],
   ] as const) {
     const { options, calls } = commandOptions(state);
     const reply = await telegramNotionCommand(event(), options);
     assert.match(reply!.text, expected);
+    assert.doesNotMatch(reply!.text, /https?:/u);
+    assert.equal(reply!.links?.length ?? 0, state.kind === 'authorize' ? 1 : 0);
+    if (state.kind === 'authorize') {
+      const [link] = reply!.links!;
+      assert.deepEqual([reply!.text.slice(link!.offset, link!.offset + link!.length), link!.url, link!.policy], ['Connect Notion', authorizeUrl, 'notion-oauth']);
+    }
     assert.deepEqual(calls.begin, [identity]);
     assert.deepEqual(calls.confirm, []);
     if (state.kind === 'awaiting_confirmation' && 'confirmationCode' in state) {
@@ -117,4 +124,14 @@ test('Telegram delivers the short Notion inline payload and rejects group/bot ca
     { from: { id: 101, is_bot: false }, message: { chat: { id: -100123, type: 'group' } } },
     { from: { id: 101, is_bot: false }, message: { chat: { id: 101, type: 'private' }, forward_origin: { type: 'user' } } },
   ]) assert.equal(parseTelegramUpdate({ update_id: 9, callback_query: { id: 'id', data: `nc:${code}`, ...callback } }, identity.accountId), null);
+});
+
+test('a Notion authorize link is only shown for the provider authorize endpoint, and never as raw text', async () => {
+  for (const url of ['https://example.test/consent', 'https://api.notion.com/v1/pages', 'http://api.notion.com/v1/oauth/authorize',
+    'https://api.notion.com:444/v1/oauth/authorize', 'https://app.notion.com/v1/oauth/authorize']) {
+    const { options } = commandOptions({ kind: 'authorize', url });
+    const reply = await telegramNotionCommand(event(), options);
+    assert.equal(reply!.links, undefined);
+    assert.doesNotMatch(reply!.text, /https?:|Connect Notion/u);
+  }
 });

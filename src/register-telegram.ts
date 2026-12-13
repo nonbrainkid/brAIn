@@ -1,4 +1,4 @@
-import { requireEnv, telegramWebhookSecret } from './config.js';
+import { requireEnv, telegramAllowedUpdates, telegramWebhookSecret } from './config.js';
 
 try {
   const token = requireEnv('TELEGRAM_BOT_TOKEN');
@@ -12,7 +12,7 @@ try {
     body: JSON.stringify({
       url: webhook.toString(),
       secret_token: telegramWebhookSecret(),
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: telegramAllowedUpdates(),
     }),
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),

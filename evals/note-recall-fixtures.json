@@ -1,0 +1,196 @@
+{
+  "notes": [
+    {
+      "key": "lark-demo-slides",
+      "owner": "pilot-a",
+      "title": "Ласточка · материалы для демо",
+      "body": "Айдана попросила прислать три слайда к пятнице, 20 ноября, если прототип заработает. Слайды должны показать проблему, один сценарий и его результат.",
+      "source": "Айдана сказала, что к пятнице, двадцатого ноября, ей нужны три слайда, если прототип уже будет работать. Проблема, один сценарий и результат, вот эти три.",
+      "tags": ["Ласточка", "экспо"],
+      "receivedAt": "2026-11-16T08:10:00.000Z"
+    },
+    {
+      "key": "lark-poster-photos",
+      "owner": "pilot-a",
+      "title": "Ласточка · фотографии для стенда",
+      "body": "Для печатного плаката нужны четыре фотографии устройства. Макет для типографии смотрит Айдана. Он не зависит от готовности прототипа.",
+      "source": "Для печатного стенда нужно четыре фото железки. Айдана может проверить макет. Даже если прототип ещё не работает, плакат всё равно печатаем.",
+      "tags": ["Ласточка", "типография"],
+      "receivedAt": "2026-11-17T09:20:00.000Z"
+    },
+    {
+      "key": "voice-relay-sensor",
+      "owner": "pilot-a",
+      "title": "Запасной датчик в теплице",
+      "body": "Перед калибровкой вынуть батарейку на десять секунд. Затем сравнить показания с измерителем на втором столе.",
+      "source": "Запасной датчик СМВ-42 в теплице. Так, перед калибровкой вынимаем батарейку на десять секунд и после сверяем со вторым столом, с тем измерителем.",
+      "tags": ["теплица", "оборудование"],
+      "receivedAt": "2026-11-02T07:05:00.000Z"
+    },
+    {
+      "key": "juniper-room-initial",
+      "owner": "pilot-a",
+      "title": "Juniper workshop room",
+      "body": "Hold room B-204 for the Juniper repair workshop on 24 November, 14:30–16:00. Ask the library desk to put the soldering mats by the door.",
+      "source": "Juniper repair workshop booked provisionally for B-204 on November twenty-fourth, 2:30 to 4 p.m. The library desk can leave soldering mats by the door.",
+      "tags": ["Juniper", "room"],
+      "receivedAt": "2026-11-05T11:10:00.000Z"
+    },
+    {
+      "key": "juniper-room-revised",
+      "owner": "pilot-a",
+      "title": "Juniper workshop room",
+      "body": "Correction for the Juniper workshop on 24 November. Room C-107 replaces B-204 because the latter is being painted. Keep 14:30–16:00. Pick up the key at reception.",
+      "source": "Correction on Juniper, the 24 November workshop. Go to C-107 instead of B-204 because they're painting it. Two thirty to four is unchanged. Reception has the key.",
+      "tags": ["Juniper", "room"],
+      "receivedAt": "2026-11-12T12:35:00.000Z"
+    },
+    {
+      "key": "quiet-recording-setup",
+      "owner": "pilot-a",
+      "title": "Тыныш бөлмедегі аудиожазба",
+      "body": "Желдеткішті уақытша сөндіріп, бос бөлменің он секундтық дыбысын жазып алу керек. Петличканы жағадан бір қарыс төмен қыстыру қажет.",
+      "source": "Аудио жазуды бастамай тұрып желдеткішті сөндіреміз. Бөлме бос кезде он секунд жазып алайық. Петличканы жағадан бір қарыс төмен қыстыр.",
+      "tags": ["аудио", "жазба"],
+      "receivedAt": "2026-11-09T03:50:00.000Z"
+    },
+    {
+      "key": "microphone-charge",
+      "owner": "pilot-a",
+      "title": "Микрофондарды зарядтау",
+      "body": "Екі сымсыз микрофонды кешке толық зарядтап қою керек. Қуат кабельдері сұр қорапта жатыр. Келесі таңертең батарея деңгейін тексереміз.",
+      "source": "Екі сымсыз микрофон бар, кешке зарядқа қоямыз. Сұр қораптың ішінде кабельдері. Таңертең батареясына қараймын.",
+      "tags": ["аудио", "жабдық"],
+      "receivedAt": "2026-11-18T15:30:00.000Z"
+    },
+    {
+      "key": "seed-library-return",
+      "owner": "pilot-a",
+      "title": "Тұқым қорын толықтыру",
+      "body": "Кітапханадағы тұқым қорына желтоқсанның басында алты қалта қызанақ тұқымын әкелеміз. Бұрыш тұқымына әзірге сұраныс жоқ.",
+      "source": "Желтоқсан басталғанда кітапханадағы тұқым қорына қызанақтан алты қалта апару керек. Бұрышты қазір сұраған жоқ.",
+      "tags": ["тұқым", "кітапхана"],
+      "receivedAt": "2026-11-08T06:25:00.000Z"
+    },
+    {
+      "key": "palette-proof-paper",
+      "owner": "pilot-a",
+      "title": "Paper sample for Palette",
+      "body": "Choose the uncoated ivory card for the Palette postcard. The coated sample reflected the display lamp and made the small lettering hard to read.",
+      "source": "Use the uncoated ivory stock for the Palette postcard. The glossy one caught glare from the display lamp and the small type was difficult to read.",
+      "tags": ["Palette", "образец", "бумага"],
+      "receivedAt": "2026-11-04T10:50:00.000Z"
+    },
+    {
+      "key": "palette-print-quote",
+      "owner": "pilot-a",
+      "title": "Palette postcard print estimate",
+      "body": "The print shop quoted 18,000 tenge for 120 postcards. The estimate includes double-sided printing and excludes courier delivery. Ask for a proof before paying.",
+      "source": "For one hundred twenty Palette postcards the shop gave eighteen thousand tenge, both sides, courier separate. We'll ask for a proof before paying.",
+      "tags": ["Palette", "смета"],
+      "receivedAt": "2026-11-06T12:40:00.000Z"
+    },
+    {
+      "key": "sparrow-visitor-wifi",
+      "owner": "pilot-a",
+      "title": "Sparrow · Wi-Fi for visitors",
+      "body": "Print the guest network QR on a separate card. Put the card on the check-in table. Confirm the QR works on mobile before opening the doors.",
+      "source": "Sparrow meetup: make a separate card with the guest Wi-Fi QR. It goes on the check-in table. Scan it with a phone before the doors open.",
+      "tags": ["Sparrow", "гости", "check-in"],
+      "receivedAt": "2026-11-15T05:10:00.000Z"
+    },
+    {
+      "key": "sparrow-power-strip",
+      "owner": "pilot-a",
+      "title": "Sparrow · power at check-in",
+      "body": "Reserve one six-socket extension lead under the check-in desk. Tape the cable to the floor on the wall side. The venue already has a spare in the AV cabinet.",
+      "source": "We need that six-socket extension under check-in, tape the cable on the wall side. Sparrow. The venue's spare is in the AV cupboard.",
+      "tags": ["Sparrow", "check-in", "оборудование"],
+      "receivedAt": "2026-11-15T09:15:00.000Z"
+    },
+    {
+      "key": "mint-mentor-email",
+      "owner": "pilot-a",
+      "title": "Mint mentor recap",
+      "body": "Финансовую таблицу Азамат посмотрит только после короткого интервью с покупателем. First send a three-bullet recap, сосын табличканы жібереміз.",
+      "source": "По Mint Азамат говорит, customer interview first. Сначала три пункта ему в письме, сосын табличканы жібереміз. Саму финансовую пока не отправляй.",
+      "tags": ["Mint", "ментор"],
+      "receivedAt": "2026-11-19T08:00:00.000Z"
+    },
+    {
+      "key": "steppe-courier-dropoff",
+      "owner": "pilot-a",
+      "title": "Steppe sample delivery",
+      "body": "Курьеру нужен боковой вход с зелёной дверью. Do not use the main entrance. Қорапты күзетшіге қалдыруға болады. Ask for a photo of the handoff.",
+      "source": "Для Steppe направь курьера сбоку, зелёная дверь, не главный вход. Қорапты күзетшіге қалдыруға болады. Пусть потом пришлёт фото передачи.",
+      "tags": ["Steppe", "доставка"],
+      "receivedAt": "2026-11-10T09:15:00.000Z"
+    },
+    {
+      "key": "clay-workshop-ventilation",
+      "owner": "pilot-a",
+      "title": "Керамика · проветривание",
+      "body": "После покрытия изделий глазурью открыть верхнюю фрамугу на пятнадцать минут. Нижнее окно оставляем закрытым из-за пыли с улицы.",
+      "source": "Когда глазурь нанесли, открываем верхнюю фрамугу минут на пятнадцать. Нижнее окно не трогаем, там с улицы пыль.",
+      "tags": ["керамика", "проветривание"],
+      "receivedAt": "2026-11-14T13:25:00.000Z"
+    },
+    {
+      "key": "lark-demo-slides-other",
+      "owner": "pilot-b",
+      "title": "Ласточка · материалы для демо",
+      "body": "Айдане отправить пять слайдов к субботе, 21 ноября. Прототип для этой встречи не нужен.",
+      "source": "К субботе, двадцать первого ноября, Айдане отправим пять слайдов. Прототип на эту встречу не нужен.",
+      "tags": ["Ласточка", "экспо"],
+      "receivedAt": "2026-11-18T08:20:00.000Z"
+    },
+    {
+      "key": "juniper-room-other",
+      "owner": "pilot-b",
+      "title": "Juniper workshop room",
+      "body": "Take room E-302 for a separate Juniper networking session on 26 November. A portable speaker is available at the desk.",
+      "source": "For my Juniper networking session on November 26, use E-302. The desk has a portable speaker.",
+      "tags": ["Juniper", "room"],
+      "receivedAt": "2026-11-13T11:50:00.000Z"
+    },
+    {
+      "key": "archive-passcode-other",
+      "owner": "pilot-b",
+      "title": "Boreal archive check",
+      "body": "The Boreal archive handoff includes a code word, cobalt lantern. Put the signed checklist in the envelope marked A-17.",
+      "source": "Boreal archive handoff: cobalt lantern is the code word, and A-17 is the envelope for that signed checklist.",
+      "tags": ["Boreal", "архив"],
+      "receivedAt": "2026-11-14T06:30:00.000Z"
+    }
+  ],
+  "queries": [
+    {"text": "Сколько слайдов Айдана попросила для Ласточки, если прототип заработает?", "owner": "pilot-a", "expected": ["lark-demo-slides"], "language": "ru", "kind": "exact"},
+    {"text": "How many visuals does Aidana need for the presentation if the demo works?", "owner": "pilot-a", "expected": ["lark-demo-slides"], "language": "en", "kind": "paraphrase"},
+    {"text": "Құрылғы әлі жұмыс істемесе де стендке қандай материал дайындаймыз?", "owner": "pilot-a", "expected": ["lark-poster-photos"], "language": "kk", "kind": "paraphrase"},
+    {"text": "СМВ-42", "owner": "pilot-a", "expected": ["voice-relay-sensor"], "language": "ru", "kind": "exact"},
+    {"text": "How do I reset the spare probe before comparing its readings?", "owner": "pilot-a", "expected": ["voice-relay-sensor"], "language": "en", "kind": "paraphrase"},
+    {"text": "Juniper workshop room", "owner": "pilot-a", "expected": ["juniper-room-initial"], "language": "en", "kind": "exact", "start": "2026-11-05T11:10:00.000Z", "end": "2026-11-12T12:35:00.000Z"},
+    {"text": "В какой кабинет перенесли занятие по ремонту, пока красят прежний?", "owner": "pilot-a", "expected": ["juniper-room-revised"], "language": "ru", "kind": "paraphrase"},
+    {"text": "Juniper workshop room", "owner": "pilot-a", "expected": ["juniper-room-revised", "juniper-room-initial"], "language": "en", "kind": "exact"},
+    {"text": "Juniper workshop room", "owner": "pilot-a", "expected": [], "language": "en", "kind": "no-answer", "start": "2026-11-12T12:35:00.001Z", "end": "2026-11-14T00:00:00.000Z"},
+    {"text": "Тыныш бөлмедегі аудиожазба", "owner": "pilot-a", "expected": ["quiet-recording-setup"], "language": "kk", "kind": "exact"},
+    {"text": "What should I switch off to reduce background noise before recording?", "owner": "pilot-a", "expected": ["quiet-recording-setup"], "language": "en", "kind": "paraphrase"},
+    {"text": "Беспроводные микрофоны: где искать charging cables?", "owner": "pilot-a", "expected": ["microphone-charge"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "How many packets of tomato seed are we donating at the start of December?", "owner": "pilot-a", "expected": ["seed-library-return"], "language": "en", "kind": "paraphrase"},
+    {"text": "образец", "owner": "pilot-a", "expected": ["palette-proof-paper"], "language": "ru", "kind": "exact"},
+    {"text": "Қай қағазда жарық шағылыспайды, postcard үшін?", "owner": "pilot-a", "expected": ["palette-proof-paper"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "18,000 tenge for 120 postcards", "owner": "pilot-a", "expected": ["palette-print-quote"], "language": "en", "kind": "exact"},
+    {"text": "Sparrow қонақтары интернетке қалай кіреді?", "owner": "pilot-a", "expected": ["sparrow-visitor-wifi"], "language": "mixed", "kind": "paraphrase"},
+    {"text": "Where is the six-socket extension lead for Sparrow?", "owner": "pilot-a", "expected": ["sparrow-power-strip"], "language": "en", "kind": "exact"},
+    {"text": "Азаматқа цифрлармен файлды жібермес бұрын не істеу керек?", "owner": "pilot-a", "expected": ["mint-mentor-email"], "language": "kk", "kind": "paraphrase"},
+    {"text": "Where can the courier leave the sample when the main door is closed?", "owner": "pilot-a", "expected": ["steppe-courier-dropoff"], "language": "en", "kind": "paraphrase"},
+    {"text": "How should we air the clay studio after applying the finish?", "owner": "pilot-a", "expected": ["clay-workshop-ventilation"], "language": "en", "kind": "paraphrase"},
+    {"text": "Сколько слайдов Айдане нужно для Ласточки?", "owner": "pilot-b", "expected": ["lark-demo-slides-other"], "language": "ru", "kind": "exact"},
+    {"text": "Juniper workshop room", "owner": "pilot-b", "expected": ["juniper-room-other"], "language": "en", "kind": "exact"},
+    {"text": "What was the code word for Boreal archive?", "owner": "pilot-a", "expected": [], "language": "en", "kind": "no-answer"},
+    {"text": "Palette-қа арналған қағаздың түсі қандай?", "owner": "pilot-b", "expected": [], "language": "kk", "kind": "no-answer"},
+    {"text": "Where did we store the spare tripod for Cedar?", "owner": "pilot-a", "expected": [], "language": "en", "kind": "no-answer"},
+    {"text": "Покажи заметку с пополнением запаса кофейных зёрен в библиотеке", "owner": "pilot-a", "expected": [], "language": "ru", "kind": "no-answer"},
+    {"text": "Wi-Fi QR қайда, for the Maple meetup?", "owner": "pilot-a", "expected": [], "language": "mixed", "kind": "no-answer"}
+  ]
+}

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { MemorySearch, RecordKind } from '../src/agent-contracts.js';
-import { NotionApi, NotionWorkspaceError } from '../src/notion-api.js';
+import { NotionApi, NotionWorkspaceError, notionPublicationMarkerPrefix } from '../src/notion-api.js';
 import { createNotionWorkspace, makeNotionServer } from '../src/notion-mcp.js';
 
 const sources = {
@@ -14,10 +14,14 @@ const config = { token: 'fixture-memory-token', dataSourceIds: sources };
 const personId = '976f3d21-15e7-473c-8f1b-83d113a14b60';
 const editedAt = '2026-11-17T09:00:00Z';
 const richText = (text: string) => text ? [{ plain_text: text }] : [];
+const legacyNotes = { or: [
+  { property: 'brAIn Action ID', rich_text: { is_empty: true } },
+  { property: 'brAIn Action ID', rich_text: { does_not_contain: notionPublicationMarkerPrefix } },
+] };
 
 function page(kind: RecordKind, index: number, options: {
   id?: string; name?: string; body?: string; aliases?: string[]; people?: string[]; source?: string;
-  time?: string; editedAt?: string; archived?: boolean; status?: 'Open' | 'Cancelled' | 'Done';
+  time?: string; editedAt?: string; archived?: boolean; status?: 'Open' | 'Cancelled' | 'Done'; action?: string;
 } = {}) {
   return {
     object: 'page', id: options.id ?? `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
@@ -25,7 +29,7 @@ function page(kind: RecordKind, index: number, options: {
     in_trash: options.archived ?? false, last_edited_time: options.editedAt ?? editedAt,
     properties: {
       Name: { title: richText(options.name ?? `${kind} ${index}`) }, Details: { rich_text: richText(options.body ?? '') },
-      'brAIn Action ID': { rich_text: [] },
+      'brAIn Action ID': { rich_text: richText(options.action ?? '') },
       ...(kind === 'person' ? { Aliases: { rich_text: richText(options.aliases?.join('\n') ?? '') } } : {}),
       ...(kind === 'meeting' || kind === 'task' ? {
         [kind === 'meeting' ? 'When' : 'Due']: { date: { start: options.time ?? '2026-11-20T15:00:00+05:00' } },
@@ -187,7 +191,7 @@ test('empty memory searches inspect only bound sources with a fair forty-record 
     assert.ok(kind);
     called.push(kind);
     const body = JSON.parse(String(init?.body));
-    assert.equal(body.filter, undefined);
+    assert.deepEqual(body.filter, kind === 'note' ? legacyNotes : undefined);
     assert.equal(body.page_size, 10);
     assert.deepEqual(body.sorts, [{ timestamp: 'last_edited_time', direction: 'descending' }]);
     return result(Array.from({ length: 13 }, (_, index) => page(kind, index + 1,
@@ -210,6 +214,7 @@ test('notes use edited-time ranges and invalid memory requests make no provider 
   const api = new NotionApi(config, async (url, init) => {
     assert.equal(String(url), `https://api.notion.com/v1/data_sources/${sources.note}/query`);
     assert.deepEqual(JSON.parse(String(init?.body)).filter, { and: [
+      legacyNotes,
       { timestamp: 'last_edited_time', last_edited_time: { on_or_after: start } },
       { timestamp: 'last_edited_time', last_edited_time: { before: end } },
     ] });
@@ -220,6 +225,32 @@ test('notes use edited-time ranges and invalid memory requests make no provider 
   await assert.rejects(invalid.searchMemory({ query: '', start: end, end: start }), rejected);
   await assert.rejects(invalid.searchMemory({ query: 'a'.repeat(181) }), rejected);
   await assert.rejects(invalid.searchMemory({ query: '', sourceId: sources.note } as unknown as MemorySearch), rejected);
+});
+
+test('an external copy cannot reappear in vault recall or become a legacy Notion target', async () => {
+  const marker = notionPublicationMarkerPrefix + 'f'.repeat(64);
+  const copy = page('note', 1, { name: 'Old source', body: 'forgotten data', action: marker });
+  const legacy = page('note', 2, { name: 'Nearby note', body: 'retained legacy data' });
+  let queries = 0;
+  const api = new NotionApi(config, async (url, init) => {
+    if (init?.method === 'GET') {
+      assert.equal(String(url), `https://api.notion.com/v1/pages/${copy.id}`);
+      return Response.json(copy);
+    }
+    const { filter } = JSON.parse(String(init?.body));
+    queries += 1;
+    if (queries === 2) {
+      assert.deepEqual(filter, legacyNotes);
+      return result([copy, legacy]);
+    }
+    assert.deepEqual(filter.and.at(-1), legacyNotes);
+    return result([copy]);
+  });
+  assert.deepEqual((await api.searchMemory({ query: 'Old source', kinds: ['note'] })).map(({ id }) => id), [legacy.id]);
+  assert.deepEqual(await api.findByTitle('note', 'Old source'), []);
+  assert.equal(await api.get('note', copy.id), null);
+  assert.equal(await api.findByAction('note', marker), null);
+  assert.equal(queries, 3);
 });
 
 test('memory MCP publishes a read-only tool and validates caller arguments', async (t) => {

@@ -77,11 +77,11 @@ interface ConnectionRow { sealed_credentials: Buffer }
 
 type AuthorizationFilter = (identity: NotionConnectionIdentity) => boolean | Promise<boolean>;
 
-async function lockNotionOwner(client: PoolClient, ownerKey: string): Promise<void> {
+async function lockNotionOwner(client: Pick<PoolClient, 'query'>, ownerKey: string): Promise<void> {
   await client.query("SELECT pg_advisory_xact_lock(('x' || substr($1::text, 1, 16))::bit(64)::bigint)", [ownerKey]);
 }
 
-async function deleteNotionOwner(client: PoolClient, ownerKey: string): Promise<boolean> {
+export async function deleteNotionConnectionByOwnerKey(client: Pick<PoolClient, 'query'>, ownerKey: string): Promise<boolean> {
   await lockNotionOwner(client, ownerKey);
   const pending = await client.query('DELETE FROM notion_oauth_links WHERE owner_key = $1', [ownerKey]);
   const active = await client.query('DELETE FROM notion_connections WHERE owner_key = $1', [ownerKey]);
@@ -89,10 +89,21 @@ async function deleteNotionOwner(client: PoolClient, ownerKey: string): Promise<
 }
 
 export async function deleteNotionConnectionInTransaction(client: PoolClient, key: Buffer, identity: NotionConnectionIdentity): Promise<boolean> {
-  const { accountId, senderId } = identitySchema.parse(identity);
+  return deleteNotionConnectionByOwnerKey(client, notionConnectionOwnerKey(key, identity));
+}
+
+export function notionConnectionOwnerKey(key: Buffer, identity: NotionConnectionIdentity): string {
   const indexKey = Buffer.from(hkdfSync('sha256', key, '', 'brAIn Notion OAuth indexing v1', 32));
-  const ownerKey = createHmac('sha256', indexKey).update(JSON.stringify(['telegram', accountId, senderId])).digest('hex');
-  return deleteNotionOwner(client, ownerKey);
+  return owner(indexKey, identity);
+}
+
+function owner(indexKey: Buffer, identity: NotionConnectionIdentity): string {
+  const { accountId, senderId } = identitySchema.parse(identity);
+  return hash(indexKey, 'telegram', accountId, senderId);
+}
+
+function hash(indexKey: Buffer, ...parts: string[]): string {
+  return createHmac('sha256', indexKey).update(JSON.stringify(parts)).digest('hex');
 }
 
 export function validateOAuthOptions(options: OAuthOptions): void {
@@ -283,12 +294,20 @@ export class NotionOnboarding {
     return row ? linkedWorkspace(this.#credentials(ownerKey, row)) : null;
   }
 
-  async refresh(identity: NotionConnectionIdentity, rejectedToken: string): Promise<NotionLinkedWorkspace | null> {
+  async getForPublication(identity: NotionConnectionIdentity): Promise<(NotionLinkedWorkspace & { generation: string }) | null> {
+    const ownerKey = this.#ownerKey(identity);
+    const { rows: [row] } = await this.pool.query<ConnectionRow & { generation: string }>(
+      'SELECT sealed_credentials, generation FROM notion_connections WHERE owner_key = $1', [ownerKey],
+    );
+    return row ? { ...linkedWorkspace(this.#credentials(ownerKey, row)), generation: row.generation } : null;
+  }
+
+  async refresh(identity: NotionConnectionIdentity, rejectedToken: string, generation?: string): Promise<NotionLinkedWorkspace | null> {
     const ownerKey = this.#ownerKey(identity);
     return this.#transaction(async (client) => {
       const { rows: [row] } = await client.query<ConnectionRow>(`
-        SELECT sealed_credentials FROM notion_connections WHERE owner_key = $1 FOR UPDATE
-      `, [ownerKey]);
+        SELECT sealed_credentials FROM notion_connections WHERE owner_key = $1${generation === undefined ? '' : ' AND generation = $2'} FOR UPDATE
+      `, generation === undefined ? [ownerKey] : [ownerKey, generation]);
       if (!row) return null;
       const credentials = this.#credentials(ownerKey, row);
       if (credentials.token !== rejectedToken) return linkedWorkspace(credentials);
@@ -309,7 +328,7 @@ export class NotionOnboarding {
 
   async disconnect(identity: NotionConnectionIdentity): Promise<boolean> {
     const ownerKey = this.#ownerKey(identity);
-    return this.#transaction((client) => deleteNotionOwner(client, ownerKey));
+    return this.#transaction((client) => deleteNotionConnectionByOwnerKey(client, ownerKey));
   }
 
   async purge(): Promise<void> {
@@ -364,12 +383,11 @@ export class NotionOnboarding {
   }
 
   #ownerKey(identity: NotionConnectionIdentity): string {
-    const { accountId, senderId } = identitySchema.parse(identity);
-    return this.#hash('telegram', accountId, senderId);
+    return owner(this.#indexKey, identity);
   }
 
   #hash(...parts: string[]): string {
-    return createHmac('sha256', this.#indexKey).update(JSON.stringify(parts)).digest('hex');
+    return hash(this.#indexKey, ...parts);
   }
 
   #credentials(ownerKey: string, row: ConnectionRow): Credentials {

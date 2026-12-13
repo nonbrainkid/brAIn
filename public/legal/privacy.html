@@ -1,0 +1,109 @@
+<!doctype html>
+<!--
+  DRAFT / ЧЕРНОВИК. НЕ ОПУБЛИКОВАНО. Для проверки владельцем и юристом.
+  This is a draft prepared by an AI assistant. It is NOT legal advice and has not been
+  reviewed by a lawyer. Replace every {{PLACEHOLDER}} ({{OPERATOR_NAME}}, {{CONTACT_EMAIL}},
+  {{DOMAIN}}, {{HOSTING_PROVIDER}}, {{HOSTING_COUNTRY}}, {{EFFECTIVE_DATE}}) and make sure
+  every statement matches what the product really does before publishing.
+-->
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>brAIn: Privacy Policy / Политика конфиденциальности</title><link rel="stylesheet" href="/style.css"></head>
+<body><header><a href="/">brAIn</a></header>
+<main>
+<p class="draft"><b>DRAFT / ЧЕРНОВИК.</b> Документ на проверке у владельца и юриста; не является юридической консультацией. This draft is under owner/legal review.</p>
+<p class="lang"><a href="#ru">Русский</a><a href="#en">English</a></p>
+
+<section class="l" id="ru" lang="ru">
+<h1>Политика конфиденциальности brAIn</h1>
+<p>Действует с {{EFFECTIVE_DATE}}. Оператор: {{OPERATOR_NAME}}, сайт {{DOMAIN}}, контакт: {{CONTACT_EMAIL}}.</p>
+
+<h2>1. Что мы храним и зачем</h2>
+<table>
+<tr><th>Данные</th><th>Зачем</th></tr>
+<tr><td>Telegram ID и имя пользователя, язык, часовой пояс</td><td>Чтобы узнать вас и отвечать вам в чате.</td></tr>
+<tr><td>Текст сообщений, заметки, расшифровки голосовых сообщений (сами аудиофайлы не храним дольше, чем нужно для расшифровки)</td><td>Сохранить заметки, найти в них задачи и встречи, ответить на вопросы по ним.</td></tr>
+<tr><td>Напоминания, задачи, расписание, статусы «Прочитано»</td><td>Прислать напоминание вовремя.</td></tr>
+<tr><td>Токены доступа Google и Notion (хранятся в зашифрованном виде)</td><td>Работать с вашим Google Календарём, Google Задачами, файлами Google Docs, созданными brAIn, и вашим Notion от вашего имени.</td></tr>
+<tr><td>Память о предпочтениях (например, «не работаю по воскресеньям»)</td><td>Учитывать ваши привычки. Вы можете посмотреть, исправить и удалить.</td></tr>
+<tr><td>Номер телефона, только если вы включили напоминания звонком</td><td>Позвонить, если напоминание не прочитано.</td></tr>
+<tr><td>Записи об оплатах Telegram Stars (сумма, время, идентификатор платежа)</td><td>Выдать доступ, вести учёт, оформить возврат. Данные карты мы не получаем: платёж проходит через Telegram.</td></tr>
+<tr><td>Технические журналы и счётчики использования</td><td>Безопасность, диагностика и учёт расходов.</td></tr>
+</table>
+
+<h2>2. Данные Google</h2>
+<p>Если вы подключаете Google, brAIn запрашивает только доступ: к событиям календарей, которыми вы владеете; к вашим задачам Google Tasks; к файлам Google Drive/Docs, которые создаёт сама brAIn (область drive.file). Мы не читаем остальные файлы Drive и не читаем почту.</p>
+<p><b>Limited Use.</b> Использование brAIn информации, полученной от Google API, и её передача другим соответствуют <a href="https://developers.google.com/terms/api-services-user-data-policy#additional_requirements_for_specific_api_scopes">Политике Google API Services по данным пользователей</a>, включая требования Limited Use. Мы используем данные Google только для предоставления и улучшения заметных вам функций brAIn, не передаём и не продаём их третьим лицам, кроме случаев, нужных для работы функции, по закону или для безопасности, не используем их для рекламы и для обучения общих (не персонализированных) моделей ИИ. Люди читают данные Google только с вашего согласия, для безопасности или по закону.</p>
+
+<h2>3. Кому передаём (субобработчики)</h2>
+<ul>
+<li>Google (Gemini API): расшифровка голоса и понимание текста; Google APIs: Календарь, Задачи, Docs.</li>
+<li>Notion Labs: если вы подключили Notion.</li>
+<li>Telegram: доставка сообщений и платежи Stars.</li>
+<li>{{HOSTING_PROVIDER}} ({{HOSTING_COUNTRY}}): хостинг серверов и резервных копий.</li>
+<li>Провайдер телефонных звонков: только если вы включили звонки. {{CALL_PROVIDER}}</li>
+</ul>
+<p>Мы не продаём персональные данные.</p>
+
+<h2>4. Сколько храним</h2>
+<p>Данные хранятся, пока вы пользуетесь brAIn. Токены Google и Notion удаляются при отключении интеграции. Резервные копии хранятся до {{BACKUP_RETENTION_DAYS}} дней. Записи об оплатах храним столько, сколько требует закон об учёте. Если вы не заходили {{INACTIVITY_MONTHS}} месяцев, мы можем удалить аккаунт.</p>
+
+<h2>5. Ваши права и удаление</h2>
+<p>Вы можете в любой момент: посмотреть и исправить память о вас; отключить Google или Notion в боте и на странице <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>; запросить выгрузку или полное удаление данных письмом на {{CONTACT_EMAIL}}. Удаляем в течение {{DELETION_DAYS}} дней, копии исчезают по сроку из раздела 4.</p>
+
+<h2>6. Безопасность</h2>
+<p>Токены и заметки шифруются на сервере, доступ к базе данных закрыт из интернета, соединения защищены HTTPS. Ни одна система не безопасна на 100%; о серьёзной утечке мы сообщим вам и регулятору в срок по закону.</p>
+
+<h2>7. Дети</h2>
+<p>brAIn не предназначен для лиц младше {{MIN_AGE}} лет.</p>
+
+<h2>8. Изменения и контакты</h2>
+<p>Об изменениях мы сообщим в боте и обновим дату выше. Вопросы: {{CONTACT_EMAIL}}.</p>
+</section>
+
+<section class="l" id="en" lang="en">
+<h1>brAIn Privacy Policy</h1>
+<p>Effective {{EFFECTIVE_DATE}}. Operator: {{OPERATOR_NAME}}, website {{DOMAIN}}, contact: {{CONTACT_EMAIL}}.</p>
+
+<h2>1. What we store and why</h2>
+<table>
+<tr><th>Data</th><th>Purpose</th></tr>
+<tr><td>Telegram ID and username, language, time zone</td><td>To recognise you and reply in chat.</td></tr>
+<tr><td>Message text, notes, voice transcripts (audio is not kept longer than needed to transcribe it)</td><td>To save notes, extract tasks and meetings, and answer questions about them.</td></tr>
+<tr><td>Reminders, tasks, schedules, "read" confirmations</td><td>To deliver reminders on time.</td></tr>
+<tr><td>Google and Notion access tokens (stored encrypted)</td><td>To act in your Google Calendar, Google Tasks, Google Docs files created by brAIn, and your Notion on your behalf.</td></tr>
+<tr><td>Per-user memories (e.g. "I do not work on Sundays")</td><td>To respect your preferences. You can view, correct and delete them.</td></tr>
+<tr><td>Phone number, only if you enable call reminders</td><td>To call you if a reminder is not acknowledged.</td></tr>
+<tr><td>Telegram Stars payment records (amount, time, payment ID)</td><td>To grant access, keep accounts, and process refunds. We never receive card details; payment runs through Telegram.</td></tr>
+<tr><td>Technical logs and usage counters</td><td>Security, diagnostics, cost tracking.</td></tr>
+</table>
+
+<h2>2. Google user data</h2>
+<p>If you connect Google, brAIn requests access only to: events on calendars you own; your Google Tasks; and files in Google Drive/Docs created by brAIn itself (drive.file scope). We do not read your other Drive files or your email.</p>
+<p><b>Limited Use.</b> brAIn's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy#additional_requirements_for_specific_api_scopes">Google API Services User Data Policy</a>, including the Limited Use requirements. We use Google user data only to provide and improve user-facing features visible in brAIn; we do not transfer or sell it to third parties except as needed to provide those features, to comply with law, or for security; we do not use it for advertising; we do not use it to develop, improve or train generalized AI/ML models. Humans do not read Google user data unless you give consent, it is needed for security, or the law requires it.</p>
+
+<h2>3. Sub-processors</h2>
+<ul>
+<li>Google (Gemini API): voice transcription and language understanding; Google APIs: Calendar, Tasks, Docs.</li>
+<li>Notion Labs: if you connect Notion.</li>
+<li>Telegram: message delivery and Stars payments.</li>
+<li>{{HOSTING_PROVIDER}} ({{HOSTING_COUNTRY}}): server and backup hosting.</li>
+<li>Telephony provider: only if you enable call reminders. {{CALL_PROVIDER}}</li>
+</ul>
+<p>We do not sell personal data.</p>
+
+<h2>4. Retention</h2>
+<p>Data is kept while you use brAIn. Google and Notion tokens are deleted when you disconnect the integration. Backups are kept up to {{BACKUP_RETENTION_DAYS}} days. Payment records are kept as long as accounting law requires. After {{INACTIVITY_MONTHS}} months of inactivity we may delete the account.</p>
+
+<h2>5. Your rights and deletion</h2>
+<p>You may at any time view and correct your memories; disconnect Google or Notion in the bot and at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>; and request an export or full deletion by emailing {{CONTACT_EMAIL}}. We delete within {{DELETION_DAYS}} days; backup copies expire per section 4.</p>
+
+<h2>6. Security</h2>
+<p>Tokens and notes are encrypted on the server, the database is not reachable from the internet, and connections use HTTPS. No system is 100% secure; we will notify you and the regulator of a serious breach as required by law.</p>
+
+<h2>7. Children</h2>
+<p>brAIn is not intended for people under {{MIN_AGE}}.</p>
+
+<h2>8. Changes and contact</h2>
+<p>We will announce changes in the bot and update the date above. Questions: {{CONTACT_EMAIL}}.</p>
+</section>
+</main><footer>{{OPERATOR_NAME}} · {{DOMAIN}} · <a href="/terms">Terms / Условия</a></footer></body></html>

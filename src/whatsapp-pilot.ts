@@ -7,26 +7,40 @@ import { formatActionHistory, isActionHistoryCommand } from './action-history.js
 import { ActionJournal } from './action-journal.js';
 import { BrainAgent, type AgentReply } from './agent.js';
 import { agentMessages } from './agent-messages.js';
+import { noteCommand, notePlanning, NoteRateLimitError } from './assistant-notes.js';
+import { AssistantWorkspace, type NoteVault } from './assistant-workspace.js';
 import { ClarificationStore } from './clarifications.js';
+import { inlineReplyLinks } from './reply-links.js';
 import { ConversationMemory } from './conversation-memory.js';
 import type { ChannelEvent, ChannelSender } from './channels.js';
-import { databasePool, inboxKey, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
+import { applyDailyLimit } from './daily-limit.js';
+import { databasePool, inboxKey, modelRequestsPerDay, modelRequestsPerMinute, parseWorkspaceSettings, requireEnv } from './config.js';
 import { GeminiPlanner, GeminiPlannerError } from './gemini.js';
+import { normalizeCommandText } from './commands.js';
+import { finishTappedCommand } from './short-ids.js';
+import { googleConnectionCommand, googleTaskListCommand, recordGoogleTaskListRead } from './google-commands.js';
+import { configuredGoogleOnboarding } from './google-oauth.js';
 import { Inbox, type InboxJob } from './inbox.js';
 import { JobLease, JobLeaseLostError } from './job-lease.js';
 import { createNotionWorkspace, NotionWorkspaceError } from './notion-mcp.js';
 import { createNotionBudgetedFetch } from './notion-request-budget.js';
+import { acquirePrivacyRuntime, PrivacyRestoreGateError } from './privacy-restore-gate.js';
 import { UsageLedger } from './usage-ledger.js';
+import { memoryButtonCommand, userMemoryCommand, userMemoryPlanning, UserMemoryStore } from './user-memory.js';
 import { privacySubject } from './telegram-privacy.js';
 import { SubscriptionAccess, SubscriptionInactiveError } from './subscriptions.js';
+import { SecondBrain } from './second-brain.js';
+import { GeminiNoteWriter, NoteCaptureError } from './second-brain-gemini.js';
 import { WahaMediaError, WahaSender } from './waha.js';
 import { makeWahaWebhook } from './waha-webhook.js';
 import { WhatsAppAgent, WhatsAppAgentError } from './whatsapp-agent.js';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const outgoingDecision = new RegExp('^([cd]):(' + uuid + ')$|^(u):(' + uuid + '):([0-4])$', 'u');
-const incomingDecision = new RegExp('^/(confirm|decline) (' + uuid + ')$|^/(undo) (' + uuid + '):([0-4])$', 'u');
+const outgoingDecision = new RegExp('^([cd]):(' + uuid + ')$|^(u):(' + uuid + '):([0-7])$', 'u');
+const incomingDecision = new RegExp('^/(confirm|decline) (' + uuid + ')$|^/(undo) (' + uuid + '):([0-7])$', 'u');
 const commands = { c: 'confirm', d: 'decline', u: 'undo' } as const;
+// WhatsApp has no inline buttons. A saved note's Telegram buttons become the matching note commands.
+const noteButton = new RegExp('^n:([so]):(' + uuid + ')$', 'u');
 
 class WhatsAppPilotError extends Error {}
 
@@ -66,13 +80,18 @@ export async function resolveWhatsAppShortUndo(event: ChannelEvent, journal: Pic
 
 export function renderWhatsAppReply(reply: AgentReply): string {
   const lines = (reply.buttons ?? []).flatMap((button) => {
+    const note = noteButton.exec(button.data);
+    if (note) return [`${button.text}: /note_${note[1] === 'o' ? 'original' : 'show'} ${note[2]}`];
+    const memory = memoryButtonCommand(button.data);
+    if (memory) return [`${button.text}: ${memory}`];
     const match = outgoingDecision.exec(button.data);
     if (!match) return [];
     const code = (match[1] ?? match[3]) as keyof typeof commands;
     const reference = code === 'u' ? `${match[4]}:${match[5]}` : match[2];
     return [`${button.text}: /${commands[code]} ${reference}`];
   });
-  return lines.length ? `${reply.text}\n\nSend one of these commands:\n${lines.join('\n')}` : reply.text;
+  const text = inlineReplyLinks(reply.text, reply.links);
+  return lines.length ? `${text}\n\nSend one of these commands:\n${lines.join('\n')}` : text;
 }
 
 export async function pollWhatsAppOnce(options: {
@@ -144,7 +163,7 @@ export async function processWhatsAppJob(options: {
   inbox: Pick<Inbox, 'renew' | 'retry' | 'complete'>;
   pool: Pick<Pool, 'query'>;
   api: ChannelSender;
-  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply>;
+  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply | null>;
   isActive: () => Promise<boolean>;
 }): Promise<void> {
   const { job, inbox, pool, api, replyFor, isActive } = options;
@@ -158,7 +177,14 @@ export async function processWhatsAppJob(options: {
     try {
       await lease.check();
       try {
-        text = renderWhatsAppReply(await replyFor(event, () => lease.check()));
+        const reply = await replyFor(event, () => lease.check());
+        if (!reply) {
+          // A silent drop, such as a repeat of the daily-limit notice inside its 10-minute window.
+          await lease.check();
+          await inbox.complete(id, leaseId);
+          return;
+        }
+        text = renderWhatsAppReply(reply);
       } catch (error) {
         if (!retryableInputFailure(event, error)) throw error;
         // Planning and voice fetch failures precede mutations. Keep the lease if a retry
@@ -212,7 +238,7 @@ async function workerLoop(options: {
   creatorId: string;
   acceptedAt: number;
   signal: AbortSignal;
-  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply>;
+  replyFor: (event: ChannelEvent, checkLease: () => Promise<void>) => Promise<AgentReply | null>;
   isActive: () => Promise<boolean>;
 }): Promise<void> {
   const { api, pool, inbox, journal, usage, clarifications, conversations, accountId, creatorId, acceptedAt, signal, replyFor, isActive } = options;
@@ -285,14 +311,22 @@ async function main(useWaha: boolean): Promise<void> {
   const active = process.env[`${prefix}_SUBSCRIPTION_ACTIVE`] === 'true';
   const settings = readWorkspace(`${prefix}_WORKSPACE_JSON`);
   const key = inboxKey();
-  const planner = new GeminiPlanner(requireEnv('GEMINI_API_KEY'), process.env.GEMINI_MODEL?.trim() || undefined);
+  const plannerKey = requireEnv('GEMINI_API_KEY');
+  const model = process.env.GEMINI_MODEL?.trim() || undefined;
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || undefined;
+  const planner = new GeminiPlanner(plannerKey, model, fetch, fallbackModel);
+  const noteWriter = new GeminiNoteWriter(plannerKey, model, fetch, fallbackModel);
   const pool = databasePool();
+  const secondBrain = new SecondBrain(pool, key);
+  const userMemories = new UserMemoryStore(pool, key);
+  const googleOnboarding = configuredGoogleOnboarding(pool, key);
   const subscriptions = new SubscriptionAccess(pool, key, () => active);
   const isActive = () => subscriptions.isActive({ provider: 'whatsapp', accountId, senderId: creatorId });
   const inbox = new Inbox(pool, key);
   const journal = new ActionJournal(pool, key);
   const usage = new UsageLedger(pool, key);
   const modelLimit = modelRequestsPerMinute();
+  const dailyModelLimit = modelRequestsPerDay();
   const clarifications = new ClarificationStore(pool, key);
   const conversations = new ConversationMemory(pool, key);
   const brain = new BrainAgent(planner, journal, Date.now, clarifications, conversations);
@@ -304,7 +338,9 @@ async function main(useWaha: boolean): Promise<void> {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 
+  let releasePrivacyRuntime: (() => Promise<void>) | undefined;
   try {
+    releasePrivacyRuntime = await acquirePrivacyRuntime(pool);
     const connection = await pool.connect();
     connection.on('error', () => {
       console.error('WhatsApp worker lost its PostgreSQL session.');
@@ -319,9 +355,44 @@ async function main(useWaha: boolean): Promise<void> {
       let webhook: ReturnType<typeof makeWahaWebhook> | undefined;
       try {
         if (waha) webhook = makeWahaWebhook({ ...waha, accountId, acceptedAt, enqueue: (event) => inbox.enqueue(event) });
-        const replyFor = async (event: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply> => {
+        const replyForEvent = async (received: ChannelEvent, checkLease: () => Promise<void>, daily: { refused: boolean }): Promise<AgentReply> => {
           await checkLease();
           if (!await isActive()) return { text: 'Your brAIn access is inactive.' };
+          // The same single normalisation as Telegram: any accepted spelling of a command, and a tapped short id of the sender's own note.
+          const typed = received.input.kind === 'text' ? { ...received, input: { kind: 'text' as const, text: normalizeCommandText(received.input.text) } } : received;
+          const tapped = await finishTappedCommand(typed, { language: async () => received.languageHint ?? 'en', active: isActive, prompts: false,
+            resolvers: { note: (prefix, limit) => secondBrain.idsByPrefix(privacySubject(key, 'whatsapp', accountId, received.senderId), prefix, limit) } });
+          if ('reply' in tapped) return tapped.reply;
+          const event = tapped.event;
+          const checkAccess = async () => {
+            await checkLease();
+            if (!await isActive()) throw new SubscriptionInactiveError();
+          };
+          const googleReply = await googleConnectionCommand(event, { onboarding: googleOnboarding, isActive, checkLease: checkAccess });
+          if (googleReply) return googleReply;
+          const google = await googleOnboarding?.get({ provider: 'whatsapp', accountId, senderId: event.senderId }, checkAccess) ?? undefined;
+          const subject = privacySubject(key, 'whatsapp', accountId, event.senderId);
+          const memoryOptions = { subject, store: userMemories, checkAccess };
+          const memoryReply = await userMemoryCommand(event, memoryOptions);
+          if (memoryReply) return memoryReply;
+          const taskReply = await googleTaskListCommand(event, google);
+          if (taskReply) {
+            await checkAccess();
+            await recordGoogleTaskListRead(conversations, { ...event, accountId: binding }, subject);
+            return taskReply;
+          }
+          const allowModel = async () => {
+            await checkAccess();
+            const outcome = await usage.allowModelRequest(event, modelLimit, dailyModelLimit);
+            if (outcome === 'daily-limit') daily.refused = true;
+            return outcome === 'allowed';
+          };
+          const reportUsage = (metrics: Parameters<UsageLedger['record']>[1]) =>
+            usage.record(event, metrics).catch(() => console.error('Model usage recording failed'));
+          const vault: NoteVault = { store: secondBrain, subject };
+          const noteReply = await noteCommand(event, { store: secondBrain, vault, google, checkLease: checkAccess,
+            writer: noteWriter, allowModel, reportUsage });
+          if (noteReply) return noteReply;
           let scoped = decodeWhatsAppDecision({ ...event, accountId: binding });
           if (isActionHistoryCommand(scoped)) return { text: formatActionHistory(await journal.recent(scoped)) };
           const shortUndo = await resolveWhatsAppShortUndo(scoped, journal);
@@ -330,21 +401,29 @@ async function main(useWaha: boolean): Promise<void> {
           if (scoped.input.kind === 'text' && /^\/(confirm|decline|undo)\b/u.test(scoped.input.text.trim())) {
             return { text: 'Send the full approval or undo command exactly as shown.' };
           }
-          const workspace = await createNotionWorkspace(settings, createNotionBudgetedFetch(pool, key, fetch, { beforeDispatch: checkLease }));
+          const legacy = await createNotionWorkspace(settings, createNotionBudgetedFetch(pool, key, fetch, { beforeDispatch: checkAccess }));
+          const workspace = new AssistantWorkspace({ notion: legacy, google, vault, timezone: settings.timezone, now: event.receivedAt,
+            googleAiGrounding: process.env.GOOGLE_WORKSPACE_AI_GROUNDING === 'true' });
           try {
             return await brain.respond(scoped, {
               workspace, timezone: settings.timezone, requireApproval: !waha, supportsPeople: Boolean(settings.dataSourceIds.person),
               isActive,
               checkLease,
-              subjectKey: privacySubject(key, 'whatsapp', accountId, event.senderId),
-              allowModel: () => usage.allowAttempt(event, modelLimit),
-              reportUsage: (metrics) => usage.record(event, metrics).catch(() => console.error('Model usage recording failed')),
+              subjectKey: subject,
+              linkPeople: !google,
+              privateReplies: Boolean(google),
+              allowModel,
+              reportUsage,
+              userMemory: userMemoryPlanning(memoryOptions),
+              ...notePlanning(event, { store: secondBrain, subject, writer: noteWriter, workspace, allowModel, reportUsage }),
             }, async (id) => {
               await checkLease();
               if (!await isActive()) throw new SubscriptionInactiveError();
               return api.downloadVoice(id);
             });
           } catch (error) {
+            if (error instanceof NoteRateLimitError) return { text: agentMessages().rateLimited };
+            if (error instanceof NoteCaptureError) return { text: 'Не удалось разобрать заметку. Попробуй короче или отправь /note и её текст.' };
             if (error instanceof SubscriptionInactiveError) return { text: 'Your brAIn access is inactive.' };
             if (event.input.kind === 'voice' && (error instanceof WhatsAppAgentError || error instanceof WahaMediaError)
               && [400, 404, 413, 415, 422].includes(error.status ?? 0)) {
@@ -358,8 +437,19 @@ async function main(useWaha: boolean): Promise<void> {
             }
             throw error;
           } finally {
-            await workspace.close();
+            await legacy.close();
           }
+        };
+        // A model call refused by the daily cap ends in the generic "too many requests" reply. That reply becomes the daily-limit
+        // notice, sent at most once per 10 minutes and otherwise dropped. Any other reply, such as a note saved as typed, stays.
+        const replyFor = async (received: ChannelEvent, checkLease: () => Promise<void>): Promise<AgentReply | null> => {
+          const daily = { refused: false };
+          const reply = await replyForEvent(received, checkLease, daily);
+          if (!daily.refused) return reply;
+          return applyDailyLimit(reply, {
+            ledger: usage, event: received, limit: dailyModelLimit, beforeNotice: () => checkLease(),
+            language: async () => received.languageHint ?? 'en',
+          });
         };
         if (webhook && waha) await webhook.listen({ host: waha.host, port: waha.port });
         console.log(waha ? 'WAHA sandbox listening' : 'WhatsApp Agent pilot started');
@@ -383,6 +473,7 @@ async function main(useWaha: boolean): Promise<void> {
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    await releasePrivacyRuntime?.();
     await pool.end();
   }
 }
@@ -393,7 +484,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (args.length && (args.length !== 1 || args[0] !== '--waha')) throw new WhatsAppPilotError('Use the official command or start:waha-pilot.');
     await main(args[0] === '--waha');
   } catch (error) {
-    console.error(error instanceof WhatsAppPilotError ? error.message : 'WhatsApp pilot could not start or continue. Check configuration and PostgreSQL.');
+    console.error(error instanceof WhatsAppPilotError || error instanceof PrivacyRestoreGateError
+      ? error.message : 'WhatsApp pilot could not start or continue. Check configuration and PostgreSQL.');
     process.exitCode = 1;
   }
 }

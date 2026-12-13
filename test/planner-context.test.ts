@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePlan } from '../src/agent-contracts.js';
-import { plannerResponseSchema, proposalSchema, validateFinalReferences, validateMemorySearch,
-  type MemoryCandidate } from '../src/planner-context.js';
+import { historyContext, historyLabel, plannerResponseSchema, proposalSchema, recentHistoryText, validateFinalReferences,
+  validateMemorySearch, type MemoryCandidate } from '../src/planner-context.js';
 
 type Schema = { anyOf?: Schema[]; properties?: Record<string, Schema>; required?: string[]; enum?: string[];
-  items?: Schema; additionalProperties?: boolean };
+  items?: Schema; additionalProperties?: boolean; maxLength?: number };
 const schema = (canRead: boolean, candidates?: ReadonlyMap<string, MemoryCandidate>) =>
   proposalSchema(plannerResponseSchema, canRead, candidates) as Schema;
 const kind = (branch: Schema) => branch.properties?.kind?.enum?.[0];
@@ -123,4 +123,41 @@ test('providers ignoring enum restrictions still fail existing ID validation', (
   assert.throws(() => validateFinalReferences(parsePlan({ kind: 'answer', text: 'Claim', sourceIds: ['invented'] }), admitted, true), /invalid memory reference/);
   assert.doesNotThrow(() => validateFinalReferences(parsePlan({ kind: 'cancel', recordKind: 'meeting', title: 'Existing', targetId: 'meeting' }), admitted, true));
   assert.doesNotThrow(() => validateFinalReferences(parsePlan({ kind: 'answer', text: 'Claim', sourceIds: ['cancelled'] }), admitted, true));
+});
+
+test('history turns are labelled by age so the planner never resumes an expired exchange', () => {
+  const now = '2026-12-12T12:00:00.000Z';
+  const ago = (minutes: number) => new Date(Date.parse(now) - minutes * 60_000).toISOString();
+  const text = recentHistoryText({ content: { kind: 'text', text: 'Add it to my schedule' }, timezone: 'Asia/Almaty', now,
+    conversation: [
+      { role: 'user', text: 'Electronics in room 304 at 14:00', receivedAt: ago(22 * 60) },
+      { role: 'assistant', text: 'What exact time should I use?', receivedAt: ago(22 * 60) },
+      { role: 'user', text: 'Lab report', receivedAt: ago(90) },
+      { role: 'user', text: 'Tomorrow at 10:00', receivedAt: ago(5) },
+      { role: 'user', text: 'Malformed', receivedAt: 'not a time' },
+    ] });
+  assert.ok(text?.startsWith(historyLabel));
+  const history = JSON.parse(text!.slice(historyLabel.length)) as Array<{ text: string; context: string }>;
+  assert.deepEqual(history.map(({ context }) => context),
+    ['earlier-background', 'earlier-background', 'closed-exchange', 'current-exchange', 'earlier-background']);
+  assert.equal(historyContext(ago(60), now), 'current-exchange');
+  assert.equal(historyContext(ago(61), now), 'closed-exchange');
+  assert.equal(historyContext(ago(180), now), 'closed-exchange');
+  assert.equal(historyContext(ago(181), now), 'earlier-background');
+});
+
+test('a meeting location is optional, bounded, meetings only, and offered in the create schema', () => {
+  const meeting = { kind: 'meeting', title: 'Электроника: узнать у другой группы вопросы к файналу',
+    scheduledAt: '2026-12-23T14:00:00+05:00', body: null, timeEvidence: { source: 'current', quote: '14:00' } };
+  assert.deepEqual(parsePlan({ kind: 'create', entry: { ...meeting, location: ' кабинет 304 ' } }),
+    { kind: 'create', entry: { ...meeting, location: 'кабинет 304' } });
+  for (const location of ['', 'x'.repeat(201)]) {
+    assert.throws(() => parsePlan({ kind: 'create', entry: { ...meeting, location } }));
+  }
+  assert.throws(() => parsePlan({ kind: 'create', entry: { kind: 'task', title: 'Lab', scheduledAt: null, body: null, location: 'room 304' } }));
+  const entrySchema = one(schema(false), 'create').properties!.entry!;
+  assert.equal(entrySchema.properties!.location!.maxLength, 200);
+  assert.equal(entrySchema.required!.includes('location'), false);
+  assert.deepEqual(entrySchema.properties!.timeEvidence!.anyOf!.map((branch) => branch.properties!.source!.enum),
+    [['current', 'earlier', 'forwarded'], ['user-history'], ['continued']]);
 });

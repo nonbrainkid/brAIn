@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Journal, JournalAction } from '../src/action-journal.js';
 import { NotionWorkspaceError, type Entry, type Plan, type PlannerInput, type Workspace } from '../src/agent-contracts.js';
+import { agentMessages, guestReply } from '../src/agent-messages.js';
 import { BrainAgent, type AgentAccount } from '../src/agent.js';
 import type { ChannelEvent } from '../src/channels.js';
 import type { Clarifications } from '../src/clarifications.js';
@@ -74,9 +75,9 @@ test('Russian approvals, results, dates and undo preserve the original record an
     { text: 'Подтвердить', data: `c:${actionId}` }, { text: 'Отклонить', data: `d:${actionId}` },
   ]);
   const result = await bot.receive(decision(`c:${actionId}`));
-  assert.equal(result.text, `Добавлено · ${meeting.title} · ${formattedTime('ru-RU')}`);
+  assert.equal(result.text, `Добавил встречу «${meeting.title}»: пятница, 20 ноября в 15:00.`);
   assert.deepEqual(result.buttons, [{ text: 'Отменить изменение', data: `u:${actionId}:0` }]);
-  assert.equal((await bot.receive(decision(`u:${actionId}:0`))).text, `Изменение отменено · ${meeting.title}`);
+  assert.equal((await bot.receive(decision(`u:${actionId}:0`))).text, `Отменил изменение: «${meeting.title}».`);
   assert.equal(bot.inputs[0]?.replyLanguage, 'ru');
 });
 
@@ -85,7 +86,7 @@ test('Kazakh forwarded and query replies localize deterministic text without ren
   assert.equal((await bot.receive({ ...event, provenance: 'forwarded' })).text,
     'Кездесуді қосу үшін қайта жіберілген хабарламаға «Осы кездесуді күнтізбеме қос» деп жауап беріңіз.');
   assert.equal(bot.inputs.length, 0);
-  assert.equal((await bot.receive()).text, 'Notion жүйесінде сәйкес жазба табылмады.');
+  assert.equal((await bot.receive()).text, 'Мерзімі өткен тапсырма жоқ.');
   bot.seed(meeting);
   assert.equal((await bot.receive()).text, `• ${meeting.title} · ${formattedTime('kk-KZ')}`);
 });
@@ -114,13 +115,36 @@ test('a known undo conflict stays retryable while an unknown outcome waits for v
   assert.match((await conflicting.receive(decision(`u:${actionId}:0`))).text, /Проверьте её/);
   assert.equal(conflicting.stage(), 'applied');
   conflicting.archiveError(null);
-  assert.equal((await conflicting.receive(decision(`u:${actionId}:0`))).text, `Изменение отменено · ${meeting.title}`);
+  assert.equal((await conflicting.receive(decision(`u:${actionId}:0`))).text, `Отменил изменение: «${meeting.title}».`);
 
   const ambiguous = fixture(createMeeting, {});
   await ambiguous.receive();
   ambiguous.archiveError(new NotionWorkspaceError('unknown'));
-  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Undo result is unverified. Check Notion before trying again.');
+  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Отмена не подтверждена. Проверьте запись в Notion перед повтором.');
   assert.equal(ambiguous.stage(), 'undoing');
-  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Undo result is unverified. Check Notion before trying again.');
+  assert.equal((await ambiguous.receive(decision(`u:${actionId}:0`))).text, 'Отмена не подтверждена. Проверьте запись в Notion перед повтором.');
   assert.equal(ambiguous.archiveCalls(), 1);
+});
+
+test('a guest without access is welcomed in Russian by default and gets their own code to send the founder', () => {
+  const code = '987654321';
+  assert.equal(guestReply(undefined, code, true), [
+    'Здравствуйте! Я brAIn — ассистент в Telegram. Пишите или наговаривайте мне, как другу, на казахском, русском или английском, '
+      + 'а я всё запомню, поставлю задачи, выделю время в Google и напомню, когда нужно.',
+    '',
+    'Сейчас brAIn работает в закрытом пилоте. Чтобы попасть, напишите основателю, Даниялу, в Telegram @code_enjoyer и пришлите код: 987654321',
+  ].join('\n'));
+  assert.equal(guestReply(undefined, code, false), 'Сейчас brAIn работает в закрытом пилоте, и у вас пока нет доступа. '
+    + 'Чтобы попасть, напишите основателю, Даниялу, в Telegram @code_enjoyer и пришлите код: 987654321');
+  assert.equal(guestReply('ru', code, true), guestReply(undefined, code, true));
+  assert.match(guestReply('en', code, true), /^Hello! I’m brAIn, an assistant in Telegram\./u);
+  assert.match(guestReply('kk', code, false), /^Қазір brAIn жабық пилот режимінде жұмыс істейді/u);
+  for (const language of ['en', 'ru', 'kk'] as const) {
+    for (const start of [true, false]) {
+      const text = guestReply(language, code, start);
+      assert.ok(text.endsWith(`@code_enjoyer ${language === 'en' ? 'and send this code' : language === 'ru' ? 'и пришлите код' : 'жазып, мына кодты жіберіңіз'}: ${code}`));
+      assert.doesNotMatch(text, /\/export|\/whoami/u);
+    }
+  }
+  assert.match(agentMessages('ru').inactive, /\/export/u);
 });

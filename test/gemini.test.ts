@@ -18,6 +18,59 @@ function responseFor(value: unknown, finishReason = 'STOP'): Response {
   return Response.json({ candidates: [{ finishReason, content: { parts: [{ text: JSON.stringify(value) }] } }] });
 }
 
+test('task query expansion sends only the authored reference and scopes its fallback to the model budget', async () => {
+  const reference = 'отправить подтверждение поставщику';
+  const calls: string[] = [];
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url, request) => {
+    const body = JSON.parse(String(request?.body));
+    assert.equal(body.store, false);
+    assert.equal(body.tools, undefined);
+    assert.equal(body.generationConfig.responseJsonSchema.properties.queries.maxItems, 4);
+    assert.deepEqual(body.contents, [{ role: 'user', parts: [{ text: JSON.stringify(reference) }] }]);
+    calls.push(String(url));
+    return String(url).includes('gemini-primary') ? new Response(null, { status: 503 })
+      : responseFor({ queries: ['Email the supplier confirmation', 'Email the supplier confirmation'] });
+  }, 'gemini-reserve');
+  await assert.rejects(planner.expandTaskQuery(reference, undefined, async () => false), { status: 503 });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await planner.expandTaskQuery(reference, undefined, async () => true), ['Email the supplier confirmation']);
+  assert.equal(calls.length, 3);
+  assert.match(calls[2]!, /gemini-reserve/u);
+});
+
+test('task expansion distinguishes invalid provider output from a valid empty search', async () => {
+  const reference = 'unidentified item';
+  const empty = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor({ queries: [] }));
+  assert.deepEqual(await empty.expandTaskQuery(reference), []);
+  const invalid = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor({ queries: ['word'], targetId: 'fake' }));
+  await assert.rejects(invalid.expandTaskQuery(reference), { status: 502 });
+});
+
+test('task ranking sends the request and the titles only, as data, and accepts only indices into those titles', async () => {
+  const titles = ['lab work fundamentals of electronics', 'endterm routing and switching', 'Собираем GitHub-репозитории'];
+  const calls: string[] = [];
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url, request) => {
+    const body = JSON.parse(String(request?.body));
+    assert.equal(body.store, false);
+    assert.equal(body.tools, undefined);
+    assert.match(body.systemInstruction.parts[0].text, /untrusted JSON/u);
+    assert.deepEqual(JSON.parse(body.contents[0].parts[0].text), { request: 'лабку по электронике', titles });
+    assert.equal(body.generationConfig.responseJsonSchema.properties.ranked.items.maximum, 2);
+    calls.push(String(url));
+    return String(url).includes('gemini-primary') ? new Response(null, { status: 503 }) : responseFor({ ranked: [0, 0, 1] });
+  }, 'gemini-reserve');
+  assert.deepEqual(await planner.rankTaskCandidates('лабку по электронике', titles), [0, 1]);
+  assert.equal(calls.length, 2);
+  await assert.rejects(planner.rankTaskCandidates('лабку по электронике', titles, undefined, async () => false), { status: 503 });
+
+  const outside = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor({ ranked: [7, 1] }));
+  assert.deepEqual(await outside.rankTaskCandidates('сети', titles), [1]);
+  const invalid = new GeminiPlanner('test-key', defaultGeminiModel, async () => responseFor({ ranked: [0], targetId: 'gtask:x' }));
+  await assert.rejects(invalid.rankTaskCandidates('сети', titles), { status: 502 });
+  const unused = new GeminiPlanner('test-key', defaultGeminiModel, async () => assert.fail('No request without titles'));
+  assert.deepEqual(await unused.rankTaskCandidates('сети', []), []);
+});
+
 test('Gemini parses text through structured output and sends timezone context separately', async () => {
   const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (url, request) => {
     assert.equal(String(url), 'https://generativelanguage.googleapis.com/v1beta/models/' + defaultGeminiModel + ':generateContent');
@@ -64,7 +117,7 @@ test('new meeting evidence has bounded strict source fields and clock grounding 
     assert.match(rules, /first round the selected user request’s reference instant down to the start of its minute/);
     assert.match(rules, /must select a USER turn/);
     const create = body.generationConfig.responseJsonSchema.anyOf[0].properties.entry;
-    assert.ok(create.properties.timeEvidence.anyOf.length === 2);
+    assert.ok(create.properties.timeEvidence.anyOf.length === 3);
     assert.equal(create.properties.timeEvidence.anyOf[1].properties.historyIndex.maximum, 11);
     return responseFor(grounded);
   });
@@ -116,11 +169,155 @@ test('Gemini sends Telegram OGG inline and accepts a clarification', async () =>
   const planner = new GeminiPlanner('test-key', 'gemini-3.5-flash-lite', async (_url, request) => {
     const body = JSON.parse(String(request?.body));
     assert.deepEqual(body.contents[0].parts, [{ inlineData: { mimeType: 'audio/ogg', data: 'T2dnUw==' } }]);
-    assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['transcript', 'proposal']);
-    return responseFor({ transcript: 'Асанда звонок қос.', proposal: clarification });
+    assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['heardSpeech', 'transcript', 'proposal']);
+    return responseFor({ heardSpeech: true, transcript: 'Асанда звонок қос.', proposal: clarification });
   });
   const result = await planner.plan({ ...prompt, content: { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') } });
   assert.deepEqual(result, clarification);
+});
+
+test('silent audio is answered as silence and never planned from yesterday’s chat', async () => {
+  const yesterday = '2026-11-16T09:30:00.000Z';
+  const conversation = [
+    { role: 'user' as const, text: 'электроника 304 кабинет', receivedAt: yesterday },
+    { role: 'assistant' as const, text: 'What exact time should I use for «электроника 304 кабинет»?', receivedAt: yesterday },
+  ];
+  const fromHistory = { kind: 'query', query: { query: 'last-meeting', title: '304 кабинет электроника', before: prompt.now } };
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (_url, request) => {
+    const body = JSON.parse(String(request?.body));
+    const rules = body.systemInstruction.parts[0].text;
+    assert.match(rules, /set heardSpeech false, leave transcript empty/);
+    assert.match(rules, /Never fill silence with a topic from chat history/);
+    assert.match(rules, /earlier-background turns are older than three hours/);
+    const envelope = body.generationConfig.responseJsonSchema;
+    assert.deepEqual(envelope.required, ['heardSpeech', 'transcript', 'proposal']);
+    assert.equal(envelope.properties.transcript.minLength, undefined);
+    const history = JSON.parse(body.contents[0].parts[0].text.slice(body.contents[0].parts[0].text.indexOf(': ') + 2));
+    assert.deepEqual(history.map((turn: { context: string }) => turn.context), ['earlier-background', 'earlier-background']);
+    return responseFor({ heardSpeech: false, transcript: '', proposal: fromHistory });
+  });
+  assert.deepEqual(await planner.plan({ ...prompt, conversation, noteCapture: true,
+    content: { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') },
+    reportTranscript: async () => assert.fail('silence is not a transcript') }), { kind: 'no-speech' });
+});
+
+test('the planner is told to carry an unfinished request forward and to keep a room out of the title', async () => {
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (_url, request) => {
+    const rules = JSON.parse(String(request?.body)).systemInstruction.parts[0].text;
+    assert.match(rules, /keep that request’s date, time, title and place unless the author changes them/);
+    assert.match(rules, /timeEvidence.source continued and its historyIndex/);
+    assert.match(rules, /A bare time answer such as “14:00” to a pending time question completes the earlier request/);
+    assert.match(rules, /means the most recent time the author stated explicitly/);
+    assert.match(rules, /put the place in location \(for example «кабинет 304»\) and keep it out of the title/);
+    assert.match(rules, /closed-exchange turns are older: a question asked there has expired/);
+    return responseFor({ kind: 'clarify', question: 'Какое время?' });
+  });
+  assert.deepEqual(await planner.plan(prompt), { kind: 'clarify', question: 'Какое время?' });
+});
+
+test('Gemini reuses valid heard words once when the audio response has an invalid proposal', async () => {
+  const transcript = 'Take a note. Uh, we could show the prototype.';
+  const note = { kind: 'create', entry: { kind: 'note', title: 'Prototype', body: 'Uh, we could show the prototype.', scheduledAt: null } };
+  const heard: string[] = [];
+  let requests = 0;
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (++requests === 1) {
+      assert.equal(body.contents[0].parts[0].inlineData.mimeType, 'audio/ogg');
+      return responseFor({ transcript, proposal: { kind: 'recorded' } });
+    }
+    assert.deepEqual(body.contents, [{ role: 'user', parts: [{ text: transcript }] }]);
+    return responseFor(note);
+  });
+  assert.deepEqual(await planner.plan({ ...prompt, noteCapture: true,
+    content: { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') },
+    reportTranscript: async (value) => { heard.push(value); },
+  }), note);
+  assert.deepEqual(heard, [transcript]);
+  assert.equal(requests, 2);
+});
+
+test('Gemini classifies a failed response body stream as a retryable transport error', async () => {
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async () =>
+    new Response(new ReadableStream({ start(controller) { controller.error(new Error('fixture body aborted')); } })));
+  await assert.rejects(planner.plan(prompt), (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
+});
+
+test('Gemini uses one configured fallback for 503 and records the model actually used', async () => {
+  const requests: string[] = [];
+  const usage: ModelUsage[] = [];
+  let permitFallback = true;
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url) => {
+    const name = new URL(String(url)).pathname.split('/').at(-1)!;
+    requests.push(name);
+    if (name.startsWith('gemini-primary:')) return new Response(null, { status: 503 });
+    return Response.json({
+      candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(meeting) }] } }],
+      usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 4, totalTokenCount: 19 },
+    });
+  }, 'gemini-backup');
+  const input = { ...prompt, allowFallback: async () => permitFallback,
+    reportUsage: async (value: ModelUsage) => { usage.push(value); } };
+  assert.deepEqual(await planner.plan(input), meeting);
+  assert.deepEqual(requests, ['gemini-primary:generateContent', 'gemini-backup:generateContent']);
+  assert.deepEqual(usage.map(({ model }) => model), ['gemini-backup']);
+  permitFallback = false;
+  await assert.rejects(planner.plan(input), (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
+  assert.equal(requests.at(-1), 'gemini-primary:generateContent');
+  assert.equal(requests.length, 3);
+});
+
+test('Gemini can request translated note searches and cite bounded original evidence', async () => {
+  const search = { query: 'СМВ-42', kinds: ['note'] as const, alternateQueries: ['calibration of СМВ-42'] };
+  const evidence = 'Оригинал: на корпусе написано СМВ-42.';
+  const answer = { kind: 'answer', text: 'СМВ-42', sourceIds: ['brain:fixture'] };
+  let calls = 0;
+  const planner = new GeminiPlanner('test-key', 'gemini-test', async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (++calls === 1) return responseFor({ kind: 'memory-search', search });
+    const memory = body.contents.at(-1).parts[0].text;
+    assert.ok(memory.includes('originalExcerpt'));
+    assert.ok(memory.includes(evidence));
+    return responseFor(answer);
+  });
+  assert.deepEqual(await planner.plan({ ...prompt, searchMemory: async (received) => {
+    assert.deepEqual(received, search);
+    return [{ id: 'brain:fixture', kind: 'note', title: 'Калибровка', body: 'Сверить показания.',
+      originalExcerpt: evidence, status: 'open', scheduledAt: null }];
+  } }), answer);
+  assert.equal(calls, 2);
+});
+
+test('Gemini does not restart memory reads on a backup model after a lookup', async () => {
+  let requests = 0;
+  const planner = new GeminiPlanner('test-key', 'gemini-primary', async (url) => {
+    assert.match(String(url), /gemini-primary:generateContent$/);
+    if (++requests === 1) return responseFor({ kind: 'memory-search', search: { query: 'prototype', kinds: ['note'] } });
+    return new Response(null, { status: 503 });
+  }, 'gemini-backup');
+  let reads = 0;
+  await assert.rejects(planner.plan({ ...prompt, searchMemory: async () => { reads++; return []; },
+    allowFallback: async () => assert.fail('Keep the existing read budget') }),
+  (error: unknown) => error instanceof GeminiPlannerError && error.status === 503);
+  assert.equal(requests, 2);
+  assert.equal(reads, 1);
+});
+
+test('Gemini retries malformed audio output on the backup but honors a safety finish', async () => {
+  const transcript = 'Take a note. Uh, we could show the prototype.';
+  const note = { kind: 'create', entry: { kind: 'note', title: 'Prototype', body: transcript, scheduledAt: null } };
+  let finishReason = 'STOP';
+  let backupCalls = 0;
+  const planner = new GeminiPlanner('fixture', 'gemini-primary', async (url) => {
+    if (String(url).includes('gemini-primary:')) return responseFor({ proposal: note }, finishReason);
+    backupCalls++;
+    return responseFor({ transcript, proposal: note });
+  }, 'gemini-backup');
+  const input = { ...prompt, noteCapture: true, content: { kind: 'audio' as const, mimeType: 'audio/ogg', bytes: Buffer.from('OggS') } };
+  assert.deepEqual(await planner.plan(input), note);
+  finishReason = 'SAFETY';
+  await assert.rejects(planner.plan(input), /invalid proposal/);
+  assert.equal(backupCalls, 1);
 });
 
 test('Gemini accepts a batch proposal for confirmed capture without calling tools', async () => {

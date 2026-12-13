@@ -10,11 +10,15 @@ const notificationToken = /^[A-Za-z0-9_-]{22}$/u;
 const settingsSchema = z.object({
   timezone: z.string().optional(),
   language: languageSchema.optional(),
+  /** The language the user last clearly wrote in. Used only when no language was chosen with /language. */
+  observedLanguage: languageSchema.optional(),
   reminderMinutes: z.number().int().min(1).max(120).nullable().optional(),
   briefingTime: z.string().regex(timePattern).nullable().optional(),
 });
 
 export type TelegramSettings = z.infer<typeof settingsSchema>;
+/** The language to write to the user outside a chat reply (reminders, briefings): the chosen one, else the one they last wrote in. */
+export const profileLanguage = (settings: TelegramSettings): BotLanguage | undefined => settings.language ?? settings.observedLanguage;
 export interface TelegramIdentity { accountId: string; senderId: string }
 
 export class TelegramProfiles {
@@ -48,6 +52,15 @@ export class TelegramProfiles {
       ON CONFLICT (owner_key) DO UPDATE SET settings = telegram_profiles.settings || EXCLUDED.settings,
         pending_notification = NULL, pending_notification_hash = NULL, pending_notification_expires_at = NULL
     `, [this.owner(identity), JSON.stringify(settings)]);
+  }
+
+  /** Remembers the language of a clear message. Unlike update(), it leaves a pending notification proposal alone. */
+  async observeLanguage(identity: TelegramIdentity, language: BotLanguage): Promise<void> {
+    await this.pool.query(`
+      INSERT INTO telegram_profiles (owner_key, settings) VALUES ($1, $2)
+      ON CONFLICT (owner_key) DO UPDATE SET settings = telegram_profiles.settings || EXCLUDED.settings
+      WHERE telegram_profiles.settings->>'observedLanguage' IS DISTINCT FROM $3
+    `, [this.owner(identity), JSON.stringify({ observedLanguage: languageSchema.parse(language) }), language]);
   }
 
   async proposeNotification(identity: TelegramIdentity, chatId: string, preference: NotificationPreference): Promise<string> {

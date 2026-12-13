@@ -16,7 +16,9 @@ export function formatActionHistory(actions: readonly JournalAction[]): string {
         : stage === 'conflict' || stage === 'rejected' ? 'Skipped' : 'Unverified';
     const kind = mutation.kind === 'create' ? 'Added' : mutation.changes.status === 'cancelled' ? 'Cancelled'
       : mutation.changes.status === 'done' ? 'Completed' : 'Updated';
-    return `• ${state} · ${kind} · ${record.title.replace(/[\r\n]+/g, ' ')}`;
+    const scope = mutation.kind === 'change' && mutation.split ? ' · This and following'
+      : mutation.kind === 'change' && mutation.before.series ? ' · Entire series' : '';
+    return `• ${state} · ${kind} · ${record.title.replace(/[\r\n]+/g, ' ')}${scope}`;
   })).slice(0, 10);
   return lines.length ? `Last 24 hours\n${lines.join('\n')}` : 'No recent Notion actions.';
 }

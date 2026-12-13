@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<!-- Логотип brAIn на прозрачном фоне для видео, 1200×400.
+     ?v=dark — тёмная надпись для светлого фона, ?v=light — белая для тёмного. «AI» всегда фирменный розовый #FF7AB6.
+     Рендер: chrome --headless=new --default-background-color=00000000 --window-size=1200,400 --screenshot=... "file:///.../logo.html?v=dark" -->
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@800&display=swap" rel="stylesheet">
+<style>
+  html, body { margin:0; width:1200px; height:400px; overflow:hidden; background:transparent; }
+  body { display:grid; place-items:center; }
+  .wordmark { font:800 230px/1 "Unbounded","Arial Black",sans-serif; letter-spacing:.035em; color:#16070F; transform:translateY(-6px); }
+  .light .wordmark { color:#FFFFFF; }
+  .wordmark b { font-weight:800; color:#FF7AB6; margin:0 .07em 0 .02em; }
+</style>
+</head>
+<body>
+  <div class="wordmark">br<b>AI</b>n</div>
+  <script>if (new URLSearchParams(location.search).get('v') === 'light') document.body.classList.add('light');</script>
+</body>
+</html>
