@@ -65,6 +65,11 @@ export type StudyPlannerSettings = { model: string; timeoutMs: number; plansPerD
  * once per plan build, with STUDY_PLAN_TIMEOUT_MS (10000-300000, default 90000). STUDY_PLANS_PER_DAY (default 10) caps plan
  * builds per user and Almaty day, separately from MODEL_REQUESTS_PER_DAY; unset, empty or 0 means the default.
  */
+/** STUDY_PLANNER_ENABLED: only the exact value "true" turns the study planner on. Off, brAIn behaves as before it existed. */
+export function studyPlannerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.STUDY_PLANNER_ENABLED?.trim() === 'true';
+}
+
 export function studyPlannerSettings(env: NodeJS.ProcessEnv = process.env): StudyPlannerSettings {
   const model = z.string().regex(/^gemini-[a-z0-9.-]{1,60}$/u).safeParse(env.GEMINI_PLANNING_MODEL?.trim() || defaultStudyPlanningModel);
   if (!model.success) throw new Error('GEMINI_PLANNING_MODEL must be a Gemini model name');

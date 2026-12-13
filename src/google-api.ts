@@ -126,6 +126,12 @@ const rawBusyPage = z.object({
   accessRole: z.literal('owner'), timeZone: timezone, items: z.array(rawBusyEvent).max(busyPageSize),
   nextPageToken: z.string().min(1).max(4096).optional(), error: z.never().optional(),
 });
+const studyBusyPageSize = 250;
+const rawStudyBusyEvent = rawBusyEvent.extend({
+  summary: z.string().optional(),
+  extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).optional(),
+});
+const rawStudyBusyPage = rawBusyPage.extend({ items: z.array(rawStudyBusyEvent).max(studyBusyPageSize) });
 const rawActiveHoldPage = z.object({
   accessRole: z.literal('owner'), items: z.array(rawEvent.pick({ id: true })).max(2),
   nextPageToken: z.string().min(1).max(4096).optional(), error: z.never().optional(),
@@ -338,6 +344,33 @@ export function googleAvailabilityFields(withVersion = false): string {
   return `nextPageToken,accessRole,timeZone,items(id${withVersion ? ',etag' : ''},start(date,dateTime),end(date,dateTime),status,transparency,attendees(self,responseStatus),attendeesOmitted)`;
 }
 
+/** One study block that brAIn wrote for a study plan (docs/SMART_PLANNER.md). */
+export interface GoogleStudyBlock { id: string; planId: string; index: number; title: string; start: string; end: string }
+export interface GoogleStudyBlockInput {
+  planId: string; index: number; title: string; description?: string; start: string; end: string; timeZone: string;
+}
+/** A busy period of the primary calendar; `block` is set when the event is one of brAIn's own study blocks. */
+export interface GoogleStudyBusy { start: string; end: string; block?: GoogleStudyBlock }
+/**
+ * The study planner's only calendar access. It creates events tagged `brAInPlan=<plan id>` and `brAInPlanBlock=<n>` with an
+ * id derived from the plan and block, and it deletes only such events: an event without this plan's tag and derived id is
+ * never changed, whatever a course text or a model says.
+ */
+export interface GoogleStudyBlocks {
+  /** Busy periods over the window (at most 190 days), in the same way as the free-time check, with study blocks marked. */
+  busy(timeMin: string, timeMax: string): Promise<GoogleStudyBusy[]>;
+  /** Every live event of the plan in the window. */
+  list(planId: string, timeMin: string, timeMax: string): Promise<GoogleStudyBlock[]>;
+  /** Creates one block. Retry-safe: a block that already exists is returned instead of a duplicate. */
+  create(input: GoogleStudyBlockInput): Promise<GoogleStudyBlock>;
+  /**
+   * Deletes one block of the plan. `kept` when the event is not this plan's own block, cannot be written, or (with
+   * `expected`) no longer has the stored title and times because the owner edited it; `gone` when it was already deleted.
+   */
+  remove(block: Pick<GoogleStudyBlock, 'id' | 'planId' | 'index'>, expected?: Pick<GoogleStudyBlock, 'title' | 'start' | 'end'>):
+    Promise<'deleted' | 'gone' | 'kept'>;
+}
+
 export interface EventListing {
   timeMin: string;
   timeMax: string;
@@ -362,6 +395,16 @@ const groupInvitationMarkerKey = 'brAInGroupInvite';
 const bookingMoveMarkerKey = 'brAInBookingMove';
 const invitedMeetingMoveKey = 'brAInMeetingMove';
 const groupInvitedMeetingMoveKey = 'brAInGroupMove';
+const studyPlanKey = 'brAInPlan';
+const studyBlockKey = 'brAInPlanBlock';
+const studyPlanId = z.uuid().transform((value) => value.toLowerCase());
+const studyBlockIndex = z.number().int().min(0).max(499);
+const studyBusyFields = 'nextPageToken,accessRole,timeZone,items(id,summary,start(date,dateTime),end(date,dateTime),status,transparency,'
+  + 'attendees(self,responseStatus),attendeesOmitted,extendedProperties(private))';
+type StudyEventData = {
+  id: string; status?: string; summary?: string; start?: { dateTime?: string }; end?: { dateTime?: string };
+  extendedProperties?: { private?: Record<string, string> };
+};
 
 export interface GoogleWorkspace {
   readonly binding: string;
@@ -387,6 +430,7 @@ export interface GoogleWorkspace {
   readonly invitedMeetingChanges?: GoogleInvitedMeetingChanges;
   readonly groupInvitedMeetingChanges?: GoogleGroupInvitedMeetingChanges;
   readonly bookingCancellations?: GoogleBookingCancellations;
+  readonly studyBlocks?: GoogleStudyBlocks;
   readonly bookingReschedules?: GoogleBookingReschedules;
   readonly occurrenceCancellations?: GoogleOccurrenceCancellations;
   updateEvent(id: string, patch: GoogleEventPatch, expectedEtag?: string, occurrence?: GoogleEventOccurrence): Promise<GoogleEvent>;
@@ -943,6 +987,123 @@ export class GoogleApi implements GoogleWorkspace {
       if (!reminders.success || reminders.data.useDefault || reminders.data.overrides?.length) return null;
     }
     return asEvent(event);
+  }
+
+  readonly studyBlocks: GoogleStudyBlocks = {
+    busy: (timeMin, timeMax) => this.#studyBusy(timeMin, timeMax),
+    list: async (planId, timeMin, timeMax) => {
+      const plan = validated(studyPlanId, planId);
+      validated(timestamp, timeMin);
+      validated(timestamp, timeMax);
+      if (Date.parse(timeMin) >= Date.parse(timeMax)) invalid();
+      const records = await this.#list(calendar, 'items', rawEvent, 500, 'maxResults', {
+        timeMin, timeMax, singleEvents: 'true', showDeleted: 'false', privateExtendedProperty: `${studyPlanKey}=${plan}`,
+      }, true, 250);
+      return records.map((event) => this.#studyBlock(event, plan)).filter((block): block is GoogleStudyBlock => block !== null);
+    },
+    create: async (input) => {
+      const plan = validated(studyPlanId, input.planId);
+      const index = validated(studyBlockIndex, input.index);
+      this.#validateInterval(validated(timestamp, input.start), validated(timestamp, input.end));
+      const id = this.#studyBlockId(plan, index);
+      const body = {
+        id, summary: validated(briefTitle, input.title),
+        start: eventEndpointWrite(input.start, input.timeZone), end: eventEndpointWrite(input.end, input.timeZone),
+        ...(input.description === undefined ? {} : { description: validated(noteBody, input.description) }),
+        extendedProperties: { private: { brAInOperation: id, [studyPlanKey]: plan, [studyBlockKey]: String(index) } },
+      };
+      try {
+        const created = this.#studyBlock(await this.#json(withQuery(calendar, { sendUpdates: 'none' }), rawEvent, this.#write('POST', body)), plan);
+        if (!created || created.index !== index) throw new GoogleApiError(502, 'uncertain');
+        return created;
+      } catch (error) {
+        // A retried write finds the block it already created under the same derived id.
+        if (!(error instanceof GoogleApiError) || !([0, 409].includes(error.status) || error.status >= 500)) throw error;
+        const existing = await this.#readEvent(id).catch((readError: unknown) => {
+          if (readError instanceof GoogleApiError) return null;
+          throw readError;
+        });
+        const block = existing ? this.#studyBlock(existing, plan) : null;
+        if (block?.index === index) return block;
+        throw error;
+      }
+    },
+    remove: async (target, expected) => {
+      const plan = validated(studyPlanId, target.planId);
+      const index = validated(studyBlockIndex, target.index);
+      const id = this.#studyBlockId(plan, index);
+      // Only the block's own derived id is ever read or deleted.
+      if (target.id !== id) return 'kept';
+      const event = await this.#readEvent(id);
+      if (!event || event.status === 'cancelled') return 'gone';
+      const block = this.#studyBlock(event, plan);
+      if (!block || block.index !== index || !allowsCalendarEventWrite(event) || event.recurringEventId !== undefined) return 'kept';
+      if (expected && (block.title !== expected.title || Date.parse(block.start) !== Date.parse(expected.start)
+        || Date.parse(block.end) !== Date.parse(expected.end))) return 'kept';
+      try {
+        // The version read above: an edit made in between makes Google refuse the delete (412) instead of losing it.
+        const response = await this.#send(withQuery(`${calendar}/${encodedId(id)}`, { sendUpdates: 'none' }),
+          this.#write('DELETE', undefined, event.etag));
+        await response.body?.cancel().catch(() => undefined);
+        return 'deleted';
+      } catch (error) {
+        if (isMissing(error)) return 'gone';
+        if (error instanceof GoogleApiError && error.status === 412) return 'kept';
+        throw error;
+      }
+    },
+  };
+
+  #studyBlockId(planId: string, index: number): string {
+    return this.#operation('event', `study-plan:${planId}:${index}`);
+  }
+
+  /** The event as one of this plan's blocks, or null when its tag, block number or derived id does not match. */
+  #studyBlock(event: StudyEventData, planId?: string): GoogleStudyBlock | null {
+    const properties = event.extendedProperties?.private;
+    const plan = studyPlanId.safeParse(properties?.[studyPlanKey]);
+    const marker = properties?.[studyBlockKey];
+    if (!plan.success || (planId !== undefined && plan.data !== planId) || !marker || !/^(?:0|[1-9][0-9]{0,2})$/u.test(marker)) return null;
+    const index = Number(marker);
+    const start = event.start?.dateTime;
+    const end = event.end?.dateTime;
+    if (index > 499 || event.status === 'cancelled' || !start || !end || event.id !== this.#studyBlockId(plan.data, index)) return null;
+    return { id: event.id, planId: plan.data, index, title: event.summary ?? '', start, end };
+  }
+
+  async #studyBusy(timeMin: string, timeMax: string): Promise<GoogleStudyBusy[]> {
+    const from = Date.parse(validated(timestamp, timeMin));
+    const until = Date.parse(validated(timestamp, timeMax));
+    if (!Number.isFinite(from) || !Number.isFinite(until) || from >= until || until - from > 190 * 86_400_000) invalid();
+    const range = {
+      timeMin: new Date(Math.floor(from / 1000) * 1000).toISOString(),
+      timeMax: new Date(Math.ceil(until / 1000) * 1000).toISOString(),
+      singleEvents: 'true', showDeleted: 'false', showHiddenInvitations: 'true', maxResults: String(studyBusyPageSize), fields: studyBusyFields,
+    };
+    const eventIds = new Set<string>();
+    const pageTokens = new Set<string>();
+    const busy: GoogleStudyBusy[] = [];
+    let pageToken: string | undefined;
+    let calendarTimezone: string | undefined;
+    for (let pageNumber = 0; pageNumber < 20; pageNumber += 1) {
+      const page = await this.#json(withQuery(calendar, { ...range, ...(pageToken ? { pageToken } : {}) }), rawStudyBusyPage);
+      if (calendarTimezone !== undefined && calendarTimezone !== page.timeZone) throw new GoogleApiError(502, 'uncertain');
+      calendarTimezone = page.timeZone;
+      const clock = localClock(calendarTimezone);
+      for (const event of page.items) {
+        if (eventIds.has(event.id)) throw new GoogleApiError(502, 'uncertain');
+        eventIds.add(event.id);
+        const interval = busyInterval(event, clock);
+        if (!interval || interval[0] >= until || interval[1] <= from) continue;
+        const block = this.#studyBlock(event);
+        busy.push({ start: new Date(interval[0]).toISOString(), end: new Date(interval[1]).toISOString(), ...(block ? { block } : {}) });
+      }
+      pageToken = page.nextPageToken;
+      if (!pageToken) return busy.sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
+      if (pageTokens.has(pageToken)) break;
+      pageTokens.add(pageToken);
+    }
+    throw new GoogleApiError(502, 'uncertain');
   }
 
   readonly bookingCancellations: GoogleBookingCancellations = {
