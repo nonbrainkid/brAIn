@@ -179,6 +179,17 @@ test('the startup guard checks note links and other required columns with a read
       'demo_guest_destinations.subject_key', 'demo_guest_destinations.sealed_sender', 'demo_guest_destinations.expires_at',
       'model_daily_requests.owner_key', 'model_daily_requests.day', 'model_daily_requests.event_key',
       'model_daily_notices.owner_key', 'model_daily_notices.notified_at',
+      'study_courses.subject_key', 'study_courses.id', 'study_courses.title_key', 'study_courses.source', 'study_courses.external_id',
+      'study_courses.exam_at', 'study_courses.priority', 'study_courses.sealed_course', 'study_courses.updated_at',
+      'study_items.subject_key', 'study_items.id', 'study_items.course_id', 'study_items.kind', 'study_items.due_at', 'study_items.source',
+      'study_items.external_id', 'study_items.sealed_item', 'study_items.updated_at',
+      'study_preferences.subject_key', 'study_preferences.settings',
+      'study_plans.subject_key', 'study_plans.id', 'study_plans.state', 'study_plans.horizon_start', 'study_plans.horizon_end',
+      'study_plans.replaces_plan_id', 'study_plans.sealed_snapshot', 'study_plans.state_changed_at',
+      'study_plan_blocks.subject_key', 'study_plan_blocks.plan_id', 'study_plan_blocks.block_index', 'study_plan_blocks.starts_at',
+      'study_plan_blocks.ends_at', 'study_plan_blocks.course_id', 'study_plan_blocks.state', 'study_plan_blocks.google_event_id',
+      'study_plan_blocks.sealed_block',
+      'study_plan_builds.subject_key', 'study_plan_builds.day', 'study_plan_builds.event_key',
     ]]);
     return { rows };
   };

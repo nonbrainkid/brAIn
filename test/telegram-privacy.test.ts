@@ -127,6 +127,10 @@ async function seed(pool: pg.Pool, identity: typeof sender): Promise<void> {
   await pool.query('INSERT INTO voice_blocked_numbers (subject_key,number_hash,sealed_number) VALUES ($1,$2,$3)',
     [subject, randomBytes(32), randomBytes(48)]);
   await pool.query('INSERT INTO voice_settings (subject_key,sealed_name) VALUES ($1,$2)', [subject, randomBytes(48)]);
+  // Study planner: a course and the owner's study preferences (migration 064).
+  await pool.query(`INSERT INTO study_courses (subject_key,id,title_key,source,priority,sealed_course) VALUES ($1,$2,$3,'chat',3,$4)`,
+    [subject, randomUUID(), randomBytes(32).toString('hex'), randomBytes(48)]);
+  await pool.query(`INSERT INTO study_preferences (subject_key,settings) VALUES ($1,'{}'::jsonb)`, [subject]);
 }
 
 const nativeUrl = process.env.BRAIN_TEST_DATABASE_URL;
@@ -201,7 +205,8 @@ if (nativeUrl) {
       const keptNoteSubjects = [other, separateBot]
         .map(({ accountId, senderId }) => privacySubject(key, 'telegram', accountId, senderId)).sort();
       for (const table of ['demo_guest_destinations', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants', 'one_off_reminders',
-        'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings']) {
+        'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings', 'study_courses',
+        'study_preferences']) {
         const rows = (await pool.query(`SELECT subject_key FROM ${table} ORDER BY subject_key`)).rows;
         assert.deepEqual(rows.map(({ subject_key }) => subject_key), keptNoteSubjects, table);
       }
@@ -270,7 +275,8 @@ if (nativeUrl) {
       for (const table of ['notion_actions', 'pending_clarifications', 'conversation_memory', 'model_usage', 'model_request_limits', 'model_daily_requests', 'model_daily_notices', 'telegram_profiles',
         'notion_connections', 'notion_connection_resources', 'notion_oauth_links', 'google_connections', 'google_oauth_links', 'google_creates',
         'reminder_deliveries', 'one_off_reminders', 'second_brain_notes', 'second_brain_preferences', 'second_brain_github_grants',
-        'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings']) {
+        'user_memories', 'user_memory_prompts', 'voice_sessions', 'voice_blocked_numbers', 'voice_settings', 'study_courses',
+        'study_preferences']) {
         assert.equal((await pool.query(`SELECT 1 FROM ${table}`)).rowCount, 2, table);
       }
       assert.deepEqual((await pool.query('SELECT event_id FROM ingress_inbox ORDER BY event_id')).rows.map(({ event_id }) => event_id), ['4', '5']);

@@ -14,6 +14,7 @@ import { deleteMeetingCoordination } from './meeting-coordination-store.js';
 import { deleteNegotiations } from './negotiation-store.js';
 import { deleteNotionConnectionByOwnerKey, notionConnectionOwnerKey, type NotionConnectionIdentity } from './notion-oauth.js';
 import { deleteSecondBrainData } from './second-brain.js';
+import { deleteStudyData } from './study-store.js';
 import { deleteVoiceData } from './voice-session-store.js';
 
 const erasureCommand = /^\/delete-my-data(?:@[\w_]+)?$/u;
@@ -101,6 +102,8 @@ export async function purgeTelegramSubject(client: Pick<PoolClient, 'query'>, su
   await client.query('DELETE FROM research_settings WHERE subject_key = $1', [subjectKey]);
   await client.query('DELETE FROM emergency_sessions WHERE subject_key = $1', [subjectKey]);
   await deleteVoiceData(client, subjectKey);
+  // Study planner courses, dated items, preferences, plans, blocks and build counters (migration 064).
+  await deleteStudyData(client, subjectKey);
   await client.query('DELETE FROM calendar_rsvp_watches WHERE subject_key = $1', [subjectKey]);
   await deleteMeetingCoordination(client, subjectKey);
   await deleteGroupMeetings(client, subjectKey);
