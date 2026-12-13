@@ -436,7 +436,7 @@ if (nativeUrl) {
       const key = randomBytes(32);
       const brain = new SecondBrain(pool, key);
       const subjectFor = (senderId: string) => privacySubject(key, 'telegram', 'test-account', senderId);
-      const draft: NoteDraft = { title: 'Идеи для стартапа', source: 'Бот для учёта расходов.', body: `Бот для учёта расходов. ${bodyTail}`,
+      const draft: NoteDraft = { title: 'Идеи для стартапа', source: 'Бот для учёта расходов.', body: `Бот для учёта расходов. ${'Подробности заметки. '.repeat(12)}${bodyTail}`,
         mode: 'clean', format: 'text', tags: ['стартап'], folder: 'Идеи' };
       const mine = await brain.create(subjectFor(String(owner)), 'webapp-op-1', draft);
       const theirs = await brain.create(subjectFor(String(stranger)), 'webapp-op-2', { ...draft, title: 'Чужая заметка' });
@@ -448,7 +448,8 @@ if (nativeUrl) {
       const snapshot = await post('snapshot', {});
       assert.equal(snapshot.statusCode, 200);
       assert.deepEqual((snapshot.json() as { notes: { id: string }[] }).notes.map((item) => item.id), [mine.id]);
-      assert.ok(!snapshot.body.includes('Чужая') && !snapshot.body.includes(bodyTail));
+      assert.ok(!snapshot.body.includes('Чужая'), 'the stranger note must not leak into the snapshot');
+      assert.ok(!snapshot.body.includes(bodyTail), 'the full body must not leak into the snapshot');
       const own = await post('note', { id: mine.id });
       assert.equal((own.json() as { body: string }).body, draft.body);
       assert.equal((await post('note', { id: theirs.id })).statusCode, 404);
