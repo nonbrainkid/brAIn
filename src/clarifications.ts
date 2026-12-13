@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { activeExchangeMinutes } from './agent-contracts.js';
 import type { ChannelEvent } from './channels.js';
 import type { NoteWorkPrompt } from './note-work-command.js';
 
@@ -121,11 +122,11 @@ export class ClarificationStore implements Clarifications {
       forwardedMeetingText: event.forwardedMeetingText, ...context });
     await this.pool.query(`
       INSERT INTO pending_clarifications (owner_key, request_key, payload, expires_at, subject_key)
-      VALUES ($1, $2, $3, statement_timestamp() + interval '10 minutes', $4)
+      VALUES ($1, $2, $3, statement_timestamp() + make_interval(mins => $5), $4)
       ON CONFLICT (owner_key) DO UPDATE SET request_key = EXCLUDED.request_key,
         reply_key = NULL, payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, subject_key = EXCLUDED.subject_key
       WHERE pending_clarifications.request_key <> EXCLUDED.request_key
-    `, [owner, request, payload, event.subjectKey ?? null]);
+    `, [owner, request, payload, event.subjectKey ?? null, activeExchangeMinutes]);
   }
 
   async saveNoteWorkPrompt(event: ChannelEvent, messageId: number, prompt: NoteWorkPrompt): Promise<void> {

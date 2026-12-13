@@ -113,19 +113,26 @@ function attachedBotPrompt(incoming: z.infer<typeof message>, botId: string | un
 }
 
 /**
- * A text reply to the bot's own ForceReply prompt for a command ("send the note text") stands for that command with the reply as its
- * text, as if it had been typed. Only a direct reply in the same private chat to a prompt the bot sent, at most 15 minutes ago, counts.
- * A reply that is itself a command is never wrapped.
+ * The bot's own ForceReply prompt for a command ("send the note text") that this message answers. Only a direct reply in the same
+ * private chat to a prompt the bot sent, at most 15 minutes ago, whose signed mark was made for this owner, counts.
  */
-function promptedCommand(incoming: z.infer<typeof message>, accountId: string, botId: string | undefined, key: Buffer | undefined): string | null {
-  const reply = incoming.text;
-  if (!botId || !key || !reply || reply.trimStart().startsWith('/') || incoming.chat.id !== incoming.from.id
-    || !directReplySource.safeParse(incoming).success) return null;
+function answeredPrompt(incoming: z.infer<typeof message>, accountId: string, botId: string | undefined, key: Buffer | undefined) {
+  if (!botId || !key || incoming.chat.id !== incoming.from.id || !directReplySource.safeParse(incoming).success) return null;
   const prompt = commandPromptSource.safeParse(incoming.reply_to_message);
   if (!prompt.success || String(prompt.data.from.id) !== botId || prompt.data.chat.id !== incoming.chat.id) return null;
   const age = incoming.date - prompt.data.date;
   if (age < 0 || age > commandPromptTtlSeconds) return null;
-  const parsed = parseCommandPrompt(prompt.data.text, key, { accountId, senderId: String(incoming.from.id), chatId: String(incoming.chat.id) });
+  return parseCommandPrompt(prompt.data.text, key, { accountId, senderId: String(incoming.from.id), chatId: String(incoming.chat.id) });
+}
+
+/**
+ * A text reply to the bot's own prompt stands for that command with the reply as its text, as if it had been typed.
+ * A reply that is itself a command is never wrapped.
+ */
+function promptedCommand(incoming: z.infer<typeof message>, accountId: string, botId: string | undefined, key: Buffer | undefined): string | null {
+  const reply = incoming.text;
+  if (!reply || reply.trimStart().startsWith('/')) return null;
+  const parsed = answeredPrompt(incoming, accountId, botId, key);
   return parsed ? commandFromReply(parsed, reply) : null;
 }
 
@@ -162,8 +169,11 @@ export function parseTelegramUpdate(input: unknown, accountId: string, botId?: s
   };
   const normalized = { ...base, ...attachedBotPrompt(incoming, botId) };
   if (content) {
+    // A voice answer to a signed prompt is routed by that prompt ("send the note text"), not read as a new request.
+    const prompt = answeredPrompt(incoming, accountId, botId, promptKey);
     return {
       ...normalized,
+      ...(prompt ? { promptReply: { command: prompt.spec.name, ...(prompt.id ? { id: prompt.id } : {}) } } : {}),
       input: { kind: 'voice', fileId: content.file_id, durationSeconds: content.duration },
     };
   }

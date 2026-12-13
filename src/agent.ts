@@ -7,7 +7,7 @@ import { assistantCopy, cancelQuestionData, connectGoogleData, isCapabilitiesReq
 import type { ChannelEvent } from './channels.js';
 import type { ClarificationContext, Clarifications, PendingQuestion } from './clarifications.js';
 import type { Conversations } from './conversation-memory.js';
-import { maxCompoundOperations, NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
+import { isSilentTranscript, maxCompoundOperations, NotionWorkspaceError, notificationPreferenceSchema } from './agent-contracts.js';
 import { asksForCalendarTitles, calendarCancellationDays, calendarCancellationMessages, calendarCancellationWindow,
   parseCalendarCancellation, parseCalendarOccurrenceCancellation } from './calendar-cancellation.js';
 import { parseCalendarScheduleImport, scheduleReminderMinutes, type ScheduleImport } from './calendar-schedule-import.js';
@@ -566,6 +566,8 @@ export class BrainAgent {
 
     const existing = await this.journal.find(actionEvent);
     if (existing) return existing.taskCandidates ? this.#candidatePrompt(existing, account, event) : this.#run(existing, account);
+    // A voice answer to the bot's own prompt answers that prompt, not a pending question or older chat.
+    if (event.input.kind === 'voice' && event.promptReply) return this.#promptedVoice(actionEvent, account, loadVoice, context);
 
     const claimed = await this.clarifications?.claim(actionEvent);
     if (!attachment && !account.directPlan && this.#privateTelegram(event) && event.input.kind === 'text') {
@@ -771,6 +773,12 @@ export class BrainAgent {
       if (claimed) await this.clarifications?.release?.(actionEvent);
       return fallback;
     }
+    // Silence, noise or music: say so and do nothing. A pending question stays open for a real answer.
+    if (plan.kind === 'no-speech' || (content.kind === 'audio' && heardText !== undefined && isSilentTranscript(heardText))) {
+      if (context) context.skipConversation = true;
+      if (claimed) await this.clarifications?.release?.(actionEvent);
+      return asReply(agentMessages(configuredLanguage ?? event.languageHint).noSpeech);
+    }
     const remembered = await spokenMemory();
     if (remembered) return remembered;
     const reminder = await spokenOneOff();
@@ -966,13 +974,16 @@ export class BrainAgent {
       const earlierText = input.earlierTurn?.content.kind === 'text' ? input.earlierTurn.content.text
         : input.earlierTurn ? input.conversation?.find((turn) => turn.role === 'user'
           && Date.parse(turn.receivedAt) === Date.parse(input.earlierTurn!.receivedAt))?.text : undefined;
+      // A follow-up keeps the clock of the author's unfinished request, never of one that was already written.
+      const lastWriteRequestAt = entries.some((entry) => entry.timeEvidence?.source === 'continued')
+        ? await this.#lastWriteRequestAt(actionEvent) : undefined;
       const unsupported = entries.find((entry) => entry.kind === 'meeting' && !hasSupportedMeetingTime({
         scheduledAt: entry.scheduledAt, evidence: entry.timeEvidence, timezone: account.timezone, now,
         currentText: content.kind === 'text' ? content.text : heardText,
         earlierText, earlierReceivedAt: input.earlierTurn?.receivedAt,
         conversation: input.conversation?.slice(-12), forwardedText: forwardedMeetingText,
         // In a list, a short answer may give one row's time while the other rows keep the times written earlier.
-        allowDifferentCurrentClock: entries.length > 1,
+        allowDifferentCurrentClock: entries.length > 1, lastWriteRequestAt,
       }));
       if (unsupported) return this.#clarify(actionEvent, messages.meetingTimeNeeded(unsupported.title), messages, pending);
     }
@@ -1794,6 +1805,51 @@ export class BrainAgent {
     await account.checkLease?.();
     await this.clarifications.discard(event);
     return asReply(copy.cancelled);
+  }
+
+  /** When the author's newest written (or sent) action was requested. Unknown request times count as just now. */
+  async #lastWriteRequestAt(event: ChannelEvent): Promise<number | undefined> {
+    if (!this.journal.recent) return undefined;
+    const written = (await this.journal.recent(event)).filter((action) => action.results.some(({ stage }) =>
+      stage === 'dispatched' || stage === 'applied' || stage === 'undoing' || stage === 'undone'));
+    return Math.max(Number.NEGATIVE_INFINITY, ...written.map((action) => {
+      const at = Date.parse(action.requestReceivedAt ?? '');
+      return Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;
+    }));
+  }
+
+  /**
+   * A voice reply to the bot's own signed prompt. “Send the note text” makes the recording the note: nothing is read from chat
+   * history or a pending question, and a silent recording is an empty note, not a request. Other prompts need a typed answer.
+   */
+  async #promptedVoice(event: ChannelEvent, account: AgentAccount, loadVoice: VoiceLoader, context?: ResponseContext): Promise<AgentReply> {
+    const configuredLanguage = account.language;
+    const messages = agentMessages(configuredLanguage ?? event.languageHint);
+    if (event.promptReply?.command !== 'note' || !account.prepareCreate || event.input.kind !== 'voice') {
+      if (context) context.skipConversation = true;
+      return asReply(messages.promptNeedsText);
+    }
+    if (account.allowModel && !await account.allowModel()) return asReply(messages.rateLimited);
+    const content = await this.#content(event.input, loadVoice);
+    let heard: string | undefined;
+    const input: PlannerInput = { content, timezone: account.timezone, now: event.receivedAt, noteCapture: true,
+      reportTranscript: async (text) => { heard ??= text; } };
+    if (account.allowModel) input.allowFallback = account.allowModel;
+    if (account.reportUsage) input.reportUsage = account.reportUsage;
+    if (configuredLanguage) input.replyLanguage = configuredLanguage;
+    const plan = await this.planner.plan(input);
+    if (plan.kind === 'no-speech' || heard === undefined || isSilentTranscript(heard)) {
+      if (context) context.skipConversation = true;
+      return asReply(messages.emptyNote);
+    }
+    await context?.reportTranscript(heard);
+    account = { ...account, language: configuredLanguage ?? messageLanguage(heard) };
+    // The proposal is not used: the recording is the note. The note writer titles it from the heard words.
+    const title = heard.trim().split(/\r?\n/u)[0]!.slice(0, 180).replace(/[\uD800-\uDBFF]$/u, '').trim();
+    const prepared = await account.prepareCreate!({ kind: 'note', title, scheduledAt: null, body: null },
+      { content, transcript: heard, receivedAt: event.receivedAt, single: true });
+    if ('question' in prepared) return asReply(prepared.question);
+    return this.#acceptMutations(event, account, [{ kind: 'create', input: prepared }], 'create');
   }
 
   async #content(input: Exclude<ChannelEvent['input'], { kind: 'decision' }>, load: VoiceLoader): Promise<PlannerInput['content']> {

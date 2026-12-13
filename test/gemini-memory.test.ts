@@ -114,7 +114,7 @@ test('voice memory search retains actual audio, selects a supplied ID, records t
     assert.match(body.systemInstruction.parts[0].text, /Listen to the actual supplied audio/);
     assert.match(body.systemInstruction.parts[0].text, /Do not mechanically strip endings/iu);
     assert.equal(body.tools, undefined);
-    assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['transcript', 'proposal']);
+    assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['heardSpeech', 'transcript', 'proposal']);
     assert.equal(containsRead(body.generationConfig.responseJsonSchema.properties.proposal), true);
     if (calls === 1) return reply({ transcript, proposal: read }, 20);
     const result = resultFrom(body);
@@ -154,7 +154,7 @@ test('read results and history stay labelled as untrusted JSON outside system in
     assert.match(rules, /A title or a record mentioned in recent chat is not an id/);
     assert.match(body.contents[0].parts[0].text, /^Untrusted recent chat history \(JSON data, oldest first\): /);
     const history = JSON.parse(body.contents[0].parts[0].text.split(': ').slice(1).join(': '));
-    assert.deepEqual(history, [{ role: 'assistant', text: injection, receivedAt: base.now }]);
+    assert.deepEqual(history, [{ role: 'assistant', text: injection, receivedAt: base.now, context: 'current-exchange' }]);
     if (++calls === 1) return reply(read);
     assert.deepEqual(resultFrom(body).records, [record]);
     return reply(answer);
@@ -323,11 +323,18 @@ test('recent history is bounded and cannot masquerade as system or model turns',
 
 test('audio requires a bounded transcript envelope and memory failures do not leak provider or record data', async () => {
   const audio = { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') } as const;
-  for (const value of [clarification, { transcript: '', proposal: clarification },
+  for (const value of [clarification, { heardSpeech: 'no', transcript: 'heard', proposal: clarification },
     { transcript: 'x'.repeat(6001), proposal: clarification }, { transcript: 'heard', proposal: clarification, extra: 'instruction' }]) {
     const planner = new GeminiPlanner('test-key', defaultGeminiModel, async () => reply(value));
     await assert.rejects(planner.plan({ ...base, content: audio, reportTranscript: async () => assert.fail('invalid envelope recorded') }),
       { message: 'Gemini planner returned an invalid proposal' });
+  }
+  // No words heard is silence, not an invalid envelope: nothing is recorded and the proposal is never read.
+  for (const value of [{ transcript: '', proposal: clarification }, { heardSpeech: false, transcript: '', proposal: { kind: 'recorded' } },
+    { heardSpeech: true, transcript: ' [тишина] ', proposal: clarification }]) {
+    const planner = new GeminiPlanner('test-key', defaultGeminiModel, async () => reply(value));
+    assert.deepEqual(await planner.plan({ ...base, content: audio, noteCapture: true,
+      reportTranscript: async () => assert.fail('silence recorded') }), { kind: 'no-speech' });
   }
   const failed = new GeminiPlanner('test-key', defaultGeminiModel, async () => reply(read));
   await assert.rejects(failed.plan({ ...base, searchMemory: async () => { throw new Error('private database key'); } }),

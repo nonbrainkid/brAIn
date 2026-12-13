@@ -1,7 +1,9 @@
+import { activeExchangeMinutes } from './agent-contracts.js';
+
 export interface MeetingTimeEvidenceInput {
   scheduledAt: string | null;
   evidence?: {
-    source: 'current' | 'earlier' | 'user-history' | 'forwarded';
+    source: 'current' | 'earlier' | 'user-history' | 'forwarded' | 'continued';
     quote: string;
     historyIndex?: number;
     referenceQuote?: string;
@@ -18,6 +20,11 @@ export interface MeetingTimeEvidenceInput {
    * others from the earlier request being clarified. The earlier quote must still match exactly.
    */
   allowDifferentCurrentClock?: boolean;
+  /**
+   * The author's last completed write: the request time of the newest action that was written (or sent) to their workspace.
+   * A 'continued' clock must come from a later turn. Undefined means unknown, and then nothing is continued.
+   */
+  lastWriteRequestAt?: number;
 }
 
 type Clock = { hour: number; minute: number; range?: true };
@@ -172,7 +179,12 @@ function candidates(text: string, allowShort: boolean, allowRelative: boolean): 
 }
 
 function sameTimeReference(text: string): boolean {
-  return pattern('(?:at (?:that|the same) time|same (?:time|hour)|в то же время|на то же время|в тот же час|на тот же час|сол уақытта|сол сағатта|бұрынғы уақытта|дәл сол кезде)').test(text);
+  return pattern('(?:(?:at|to|for|on) (?:exactly |precisely |just )?(?:that|this|the same) (?:same )?time|(?:that|this|the) same (?:time|hour)|same (?:time|hour)|(?:в|на) (?:это|то)(?: же)? (?:время|час)|в тот же час|на тот же час|к (?:этому|тому)(?: же)? времени|(?:сол|осы) (?:уақыт|сағат)(?:та|қа)|бұрынғы уақытта|дәл сол (?:кезде|уақытта|уақытқа))').test(text);
+}
+
+/** A time the author stated in a later user turn makes an older one stale: “that time” means the most recent time stated. */
+function laterStatedTime(conversation: NonNullable<MeetingTimeEvidenceInput['conversation']>, index: number): boolean {
+  return conversation.slice(index + 1).some((turn) => turn.role === 'user' && candidates(turn.text, false, true).length > 0);
 }
 
 /** A short reply that points back at the request being clarified: «там написано», “see above”. */
@@ -231,7 +243,23 @@ export function hasSupportedMeetingTime(input: MeetingTimeEvidenceInput): boolea
       const index = evidence.historyIndex;
       if (!Number.isInteger(index) || index === undefined || index < 0 || index >= 12 || !input.conversation || input.conversation.length > 12) return false;
       const turn = input.conversation[index];
-      if (!turn || turn.role !== 'user' || !directReference(input.currentText, evidence.referenceQuote)) return false;
+      if (!turn || turn.role !== 'user' || !directReference(input.currentText, evidence.referenceQuote)
+        || laterStatedTime(input.conversation, index)) return false;
+      source = turn.text;
+      reference = turn.receivedAt;
+      break;
+    }
+    case 'continued': {
+      // A follow-up to the author's own unfinished request a moment ago keeps its clock: “add it with the room number”.
+      const index = evidence.historyIndex;
+      if (!Number.isInteger(index) || index === undefined || index < 0 || index >= 12 || !input.conversation
+        || input.conversation.length > 12 || evidence.referenceQuote !== undefined) return false;
+      const turn = input.conversation[index];
+      const received = Date.parse(turn?.receivedAt ?? '');
+      const age = Date.parse(input.now) - received;
+      if (!turn || turn.role !== 'user' || !(age >= 0 && age <= activeExchangeMinutes * 60_000)
+        || input.lastWriteRequestAt === undefined || !(received > input.lastWriteRequestAt)
+        || laterStatedTime(input.conversation, index) || candidates(input.currentText ?? '', false, true).length > 0) return false;
       source = turn.text;
       reference = turn.receivedAt;
       break;
@@ -239,7 +267,8 @@ export function hasSupportedMeetingTime(input: MeetingTimeEvidenceInput): boolea
     default: return false;
   }
   if (!source || source.length > 64_000 || !source.includes(evidence.quote)) return false;
-  if (evidence.source !== 'user-history' && (evidence.historyIndex !== undefined || evidence.referenceQuote !== undefined)) return false;
+  if (evidence.source !== 'user-history' && evidence.source !== 'continued'
+    && (evidence.historyIndex !== undefined || evidence.referenceQuote !== undefined)) return false;
 
   let local: Clock;
   try {

@@ -41,6 +41,8 @@ export const meetingTimeEvidenceSchema = z.discriminatedUnion('source', [
   z.strictObject({ source: z.literal('forwarded'), quote: timeQuote }),
   z.strictObject({ source: z.literal('user-history'), quote: timeQuote,
     historyIndex: z.number().int().min(0).max(11), referenceQuote: timeQuote }),
+  // The clock of the author's own unfinished request a moment ago, carried into its follow-up (“add it with the room number”).
+  z.strictObject({ source: z.literal('continued'), quote: timeQuote, historyIndex: z.number().int().min(0).max(11) }),
 ]);
 export type MeetingTimeEvidence = z.infer<typeof meetingTimeEvidenceSchema>;
 const entry = z.object({
@@ -51,11 +53,14 @@ const entry = z.object({
   aliases: z.array(title).max(5).optional(),
   personNames: z.array(title).max(5).optional(),
   timeEvidence: meetingTimeEvidenceSchema.optional(),
+  /** Where a meeting takes place, such as a room («кабинет 304»). Kept out of the title. */
+  location: z.string().trim().min(1).max(200).optional(),
 }).refine((item) => item.kind !== 'meeting' || item.scheduledAt !== null)
   .refine((item) => (item.kind !== 'note' && item.kind !== 'person') || item.scheduledAt === null)
   .refine((item) => !item.aliases?.length || item.kind === 'person')
   .refine((item) => !item.personNames?.length || item.kind === 'meeting' || item.kind === 'task')
-  .refine((item) => item.timeEvidence === undefined || item.kind === 'meeting');
+  .refine((item) => item.timeEvidence === undefined || item.kind === 'meeting')
+  .refine((item) => item.location === undefined || item.kind === 'meeting');
 
 const query = z.discriminatedUnion('query', [
   z.object({ query: z.literal('agenda'), start: date, end: date }).refine((range) => {
@@ -159,7 +164,23 @@ export type EntryInput = Omit<ProposedEntry, 'personNames' | 'timeEvidence'> & {
 };
 export type DataSourceIds = Record<Exclude<RecordKind, 'person'>, string> & { person?: string };
 export type Query = z.infer<typeof query>;
-export type Plan = z.infer<typeof plan>;
+/** An unanswered question and the request it is about stay open this long. Afterwards they are only chat history. */
+export const activeExchangeMinutes = 60;
+/** Chat turns older than this are earlier background: they may explain a reference, never complete a new request. */
+export const earlierHistoryHours = 3;
+
+/** The current audio held no speech (silence, noise or music). Only the planner's own code returns it, never a proposal. */
+export type NoSpeechPlan = { kind: 'no-speech' };
+export type Plan = z.infer<typeof plan> | NoSpeechPlan;
+
+const soundLabels = new Set(['silence', 'no speech', 'inaudible', 'тишина', 'нет речи', 'неразборчиво', 'тыныштық', 'үнсіз']);
+
+/** True when a heard transcript holds no words: empty, punctuation, a bracketed sound label («[тишина]», “(silence)”) or such a label alone. */
+export function isSilentTranscript(transcript: string): boolean {
+  const words = transcript.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|<[^>]*>/gu, ' ');
+  if (!/[\p{L}\p{N}]/u.test(words)) return true;
+  return soundLabels.has(words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim());
+}
 
 export interface Entry extends EntryInput {
   originalExcerpt?: string;

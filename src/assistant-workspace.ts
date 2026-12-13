@@ -582,7 +582,8 @@ export class AssistantWorkspace implements Workspace {
         const interval = meetingInterval(input.scheduledAt, (input.durationMinutes ?? defaultMeetingMinutes) * 60_000);
         const event = await googleCall(() => google.createEvent({ title: input.title, ...interval, timeZone: this.timezone,
           ...(input.privateEvent ? { visibility: 'private' as const, disableReminders: true as const } : {}),
-          ...(input.body ? { description: input.body } : {}) }, actionId));
+          ...(input.body ? { description: input.body } : {}),
+          ...(input.location && !input.privateEvent ? { location: input.location } : {}) }, actionId));
         return eventEntry(google.binding, event);
       }
       if (input.kind === 'task') {

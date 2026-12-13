@@ -323,6 +323,24 @@ test('a forged mark in a bot message is ignored: wrong mac, text before a valid 
   assert.deepEqual(replyTo(move, { text: '2026-12-20 10:00' })?.input, { kind: 'text', text: '/event-move 322c609e 2026-12-20 10:00' });
 });
 
+test('a voice reply to the bot\'s own signed prompt carries that prompt, and only a genuine fresh one', () => {
+  const voice = { voice: { file_id: 'fixture-voice', duration: 18 } };
+  const reply = replyTo(noteText, voice);
+  assert.deepEqual(reply?.input, { kind: 'voice', fileId: 'fixture-voice', durationSeconds: 18 });
+  assert.deepEqual(reply?.promptReply, { command: 'note' });
+  assert.deepEqual(replyTo(signed('note_correct', '322c609e', 'en'), voice)?.promptReply, { command: 'note_correct', id: '322c609e' });
+  // A forged or foreign mark, an old prompt, another chat's prompt, a forward or no key: an ordinary voice message.
+  const ordinary = (event: ChannelEvent | null) => event?.input.kind === 'voice' && event.promptReply === undefined;
+  assert.ok(ordinary(replyTo(noteText.replace(/ [^ ]+$/u, ` ${'A'.repeat(16)}`), voice)));
+  assert.ok(ordinary(replyTo(signed('note', undefined, 'ru', { ...who, senderId: '6' }), voice)));
+  assert.ok(ordinary(replyTo(noteText, voice, { promptExtra: { date: 1_800_000_060 - 15 * 60 - 1 } })));
+  assert.ok(ordinary(replyTo(noteText, voice, { promptExtra: { chat: { id: 6, type: 'private' } } })));
+  assert.ok(ordinary(replyTo(noteText, voice, { message: { forward_origin: { type: 'user' } } })));
+  assert.ok(ordinary(replyTo(noteText, voice, { key: null })));
+  assert.ok(ordinary(parseTelegramUpdate(envelope({ chat: { id: 5, type: 'private' }, from: { id: 5 }, date: 1_800_000_060, ...voice }),
+    'bot', botId, testKey)));
+});
+
 test('a photo sent in reply to a prompt is still only a photo', () => {
   const event = replyTo(noteText, { photo: [{ file_id: 'fixture-photo', width: 10, height: 10 }], caption: 'milk' });
   assert.equal(event?.input.kind, 'photo');

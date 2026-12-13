@@ -139,7 +139,7 @@ export function validCloudEvent(event: ChannelEvent, accountId: string): boolean
 /** The event as its canonical account: Telegram-shaped owner keys, WhatsApp-only fields removed, replies marked for WhatsApp. */
 export function canonicalEvent(event: ChannelEvent, identity: Pick<ResolvedIdentity, 'canonicalSenderId'>, telegramAccount: string): ChannelEvent {
   const { whatsapp: _address, sharedLocation: _location, unsupportedMessage: _unsupported, callbackMessageId: _message,
-    noteWorkPromptMessageId: _prompt, groupGuestCountPromptMessageId: _guests, forwardedMeetingText: _meeting,
+    noteWorkPromptMessageId: _prompt, groupGuestCountPromptMessageId: _guests, promptReply: _reply, forwardedMeetingText: _meeting,
     forwardedQuoteText: _quote, sharedContact: _contact, subjectKey: _subject, ...rest } = event;
   return { ...rest, provider: 'telegram', accountId: telegramAccount, eventId: `wa:${event.eventId}`,
     chatId: identity.canonicalSenderId, senderId: identity.canonicalSenderId, channel: 'whatsapp' };

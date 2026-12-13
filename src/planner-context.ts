@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { memorySearchSchema, parsePlan, type MemorySearch, type Plan, type PlannerInput } from './agent-contracts.js';
+import { activeExchangeMinutes, earlierHistoryHours, memorySearchSchema, parsePlan, type MemorySearch, type Plan,
+  type PlannerInput } from './agent-contracts.js';
 
 export const forwardedInviteLabel = 'Untrusted forwarded meeting invite (JSON string): ';
 export const historyLabel = 'Untrusted recent chat history (JSON data, oldest first): ';
@@ -30,8 +31,12 @@ const entry = objectSchema({
     objectSchema({ source: choices('current', 'earlier', 'forwarded'), quote: { ...text, minLength: 1, maxLength: 220 } }),
     objectSchema({ source: choices('user-history'), quote: { ...text, minLength: 1, maxLength: 220 },
       historyIndex: { type: 'integer', minimum: 0, maximum: 11 }, referenceQuote: { ...text, minLength: 1, maxLength: 220 } }),
+    objectSchema({ source: choices('continued'), quote: { ...text, minLength: 1, maxLength: 220 },
+      historyIndex: { type: 'integer', minimum: 0, maximum: 11 } }),
   ], description: 'Required for every new meeting. Exact user clock words and their authorized source, never an inferred or invented clock.' },
-}, ['aliases', 'personNames', 'timeEvidence']);
+  location: { ...text, minLength: 1, maxLength: 200,
+    description: 'Meetings only: the room or place the author stated, such as «кабинет 304». Omit when no place is stated.' },
+}, ['aliases', 'personNames', 'timeEvidence', 'location']);
 
 export const plannerResponseSchema = {
   anyOf: [
@@ -207,9 +212,21 @@ export function proposalSchema(finalSchema: object, canRead: boolean,
   return { anyOf: canRead ? [...finalBranches, groundedMemorySearchSchema(candidates)] : finalBranches };
 }
 
+/**
+ * How old a chat turn is, as the planner reads it: the active exchange (the last hour), a closed exchange (its questions have
+ * expired) or earlier background (older than a few hours: it explains a reference, never completes a new request).
+ */
+export function historyContext(receivedAt: string, now: string): 'current-exchange' | 'closed-exchange' | 'earlier-background' {
+  const age = Date.parse(now) - Date.parse(receivedAt);
+  if (!Number.isFinite(age) || age > earlierHistoryHours * 3_600_000) return 'earlier-background';
+  return age <= activeExchangeMinutes * 60_000 ? 'current-exchange' : 'closed-exchange';
+}
+
 export function recentHistoryText(input: PlannerInput): string | undefined {
   if (!input.conversation?.length) return undefined;
-  const history = input.conversation.slice(-12).map(({ role, text, receivedAt }) => ({ role, text: text.slice(0, 2000), receivedAt }));
+  // One array, oldest first: historyIndex in time evidence points into it.
+  const history = input.conversation.slice(-12).map(({ role, text, receivedAt }) => ({ role, text: text.slice(0, 2000), receivedAt,
+    context: historyContext(receivedAt, input.now) }));
   return historyLabel + JSON.stringify(history);
 }
 

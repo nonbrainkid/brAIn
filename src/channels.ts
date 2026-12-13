@@ -32,6 +32,9 @@ export interface ChannelEvent {
   unsupportedMessage?: true;
   noteWorkPromptMessageId?: number;
   groupGuestCountPromptMessageId?: number;
+  // Set only by the Telegram parser, for a voice reply to the bot's own signed ForceReply prompt (MAC, owner and age verified):
+  // the command that prompt asked for. The recording answers that prompt; it is never read against older chat.
+  promptReply?: { command: string; id?: string };
   input:
     | { kind: 'text'; text: string }
     | { kind: 'voice'; fileId: string; durationSeconds: number }

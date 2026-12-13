@@ -796,3 +796,23 @@ test('a lost lease prevents the request and propagates intact', async () => {
 function error(reason: GoogleApiError['reason'], status: number) {
   return (value: unknown) => value instanceof GoogleApiError && value.reason === reason && value.status === status;
 }
+
+test('a new Calendar event carries the stated room as its bounded location', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const api = new GoogleApi({
+    accessToken: async () => 'demo',
+    request: async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return Response.json({ ...baseEvent, id: body.id, location: body.location });
+    },
+  });
+  await api.createEvent({ title: 'Электроника: узнать у другой группы вопросы к файналу', start, end, location: ' кабинет 304 ' }, 'operation-room');
+  assert.equal(bodies[0]?.location, 'кабинет 304');
+  await api.createEvent({ title: 'Lab review', start, end }, 'operation-no-room');
+  assert.equal('location' in bodies[1]!, false);
+  for (const location of ['', 'x'.repeat(201)]) {
+    await assert.rejects(api.createEvent({ title: 'Lab review', start, end, location }, 'operation-bad-room'));
+  }
+  assert.equal(bodies.length, 2);
+});

@@ -305,6 +305,7 @@ export function planDifferences(actual: Plan, fixture: EvalFixture): string[] {
     case 'research': return actual.kind === 'research' && actual.mode === expected.mode ? [] : ['research'];
     case 'emergency': return actual.kind === 'emergency' && actual.category === expected.category ? [] : ['emergency'];
     case 'voice-call': return actual.kind === 'voice-call' && actual.mode === expected.mode ? [] : ['voice-call'];
+    case 'no-speech': return [];
   }
 }
 

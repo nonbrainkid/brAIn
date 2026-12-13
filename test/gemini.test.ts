@@ -117,7 +117,7 @@ test('new meeting evidence has bounded strict source fields and clock grounding 
     assert.match(rules, /first round the selected user request’s reference instant down to the start of its minute/);
     assert.match(rules, /must select a USER turn/);
     const create = body.generationConfig.responseJsonSchema.anyOf[0].properties.entry;
-    assert.ok(create.properties.timeEvidence.anyOf.length === 2);
+    assert.ok(create.properties.timeEvidence.anyOf.length === 3);
     assert.equal(create.properties.timeEvidence.anyOf[1].properties.historyIndex.maximum, 11);
     return responseFor(grounded);
   });
@@ -169,11 +169,50 @@ test('Gemini sends Telegram OGG inline and accepts a clarification', async () =>
   const planner = new GeminiPlanner('test-key', 'gemini-3.5-flash-lite', async (_url, request) => {
     const body = JSON.parse(String(request?.body));
     assert.deepEqual(body.contents[0].parts, [{ inlineData: { mimeType: 'audio/ogg', data: 'T2dnUw==' } }]);
-    assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['transcript', 'proposal']);
-    return responseFor({ transcript: 'Асанда звонок қос.', proposal: clarification });
+    assert.deepEqual(body.generationConfig.responseJsonSchema.required, ['heardSpeech', 'transcript', 'proposal']);
+    return responseFor({ heardSpeech: true, transcript: 'Асанда звонок қос.', proposal: clarification });
   });
   const result = await planner.plan({ ...prompt, content: { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') } });
   assert.deepEqual(result, clarification);
+});
+
+test('silent audio is answered as silence and never planned from yesterday’s chat', async () => {
+  const yesterday = '2026-11-16T09:30:00.000Z';
+  const conversation = [
+    { role: 'user' as const, text: 'электроника 304 кабинет', receivedAt: yesterday },
+    { role: 'assistant' as const, text: 'What exact time should I use for «электроника 304 кабинет»?', receivedAt: yesterday },
+  ];
+  const fromHistory = { kind: 'query', query: { query: 'last-meeting', title: '304 кабинет электроника', before: prompt.now } };
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (_url, request) => {
+    const body = JSON.parse(String(request?.body));
+    const rules = body.systemInstruction.parts[0].text;
+    assert.match(rules, /set heardSpeech false, leave transcript empty/);
+    assert.match(rules, /Never fill silence with a topic from chat history/);
+    assert.match(rules, /earlier-background turns are older than three hours/);
+    const envelope = body.generationConfig.responseJsonSchema;
+    assert.deepEqual(envelope.required, ['heardSpeech', 'transcript', 'proposal']);
+    assert.equal(envelope.properties.transcript.minLength, undefined);
+    const history = JSON.parse(body.contents[0].parts[0].text.slice(body.contents[0].parts[0].text.indexOf(': ') + 2));
+    assert.deepEqual(history.map((turn: { context: string }) => turn.context), ['earlier-background', 'earlier-background']);
+    return responseFor({ heardSpeech: false, transcript: '', proposal: fromHistory });
+  });
+  assert.deepEqual(await planner.plan({ ...prompt, conversation, noteCapture: true,
+    content: { kind: 'audio', mimeType: 'audio/ogg', bytes: Buffer.from('OggS') },
+    reportTranscript: async () => assert.fail('silence is not a transcript') }), { kind: 'no-speech' });
+});
+
+test('the planner is told to carry an unfinished request forward and to keep a room out of the title', async () => {
+  const planner = new GeminiPlanner('test-key', defaultGeminiModel, async (_url, request) => {
+    const rules = JSON.parse(String(request?.body)).systemInstruction.parts[0].text;
+    assert.match(rules, /keep that request’s date, time, title and place unless the author changes them/);
+    assert.match(rules, /timeEvidence.source continued and its historyIndex/);
+    assert.match(rules, /A bare time answer such as “14:00” to a pending time question completes the earlier request/);
+    assert.match(rules, /means the most recent time the author stated explicitly/);
+    assert.match(rules, /put the place in location \(for example «кабинет 304»\) and keep it out of the title/);
+    assert.match(rules, /closed-exchange turns are older: a question asked there has expired/);
+    return responseFor({ kind: 'clarify', question: 'Какое время?' });
+  });
+  assert.deepEqual(await planner.plan(prompt), { kind: 'clarify', question: 'Какое время?' });
 });
 
 test('Gemini reuses valid heard words once when the audio response has an invalid proposal', async () => {

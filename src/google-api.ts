@@ -34,6 +34,7 @@ const taskTitle = z.string().trim().min(1).max(1024);
 const noteTitle = z.string().trim().min(1).max(300);
 const briefTitle = z.string().trim().min(1).max(1000);
 const noteBody = z.string().max(60_000);
+const eventLocation = z.string().trim().min(1).max(200);
 const eventEndpoint = z.object({ date: date.optional(), dateTime: timestamp.optional(), timeZone: z.string().optional() });
 const rawEvent = z.object({
   id: z.string(),
@@ -313,9 +314,11 @@ export interface GoogleNote { id: string; title: string; body?: string; url: str
 
 export interface GoogleEventInput {
   title: string; start: string; end: string; timeZone?: string; description?: string;
+  /** Where the event takes place, such as a room. */
+  location?: string;
   visibility?: 'private'; disableReminders?: true;
 }
-export type GoogleEventPatch = Partial<Omit<GoogleEventInput, 'visibility' | 'disableReminders'>> & { status?: 'confirmed' | 'cancelled' };
+export type GoogleEventPatch = Partial<Omit<GoogleEventInput, 'visibility' | 'disableReminders' | 'location'>> & { status?: 'confirmed' | 'cancelled' };
 interface GoogleEventProofOptions { requirePrivateUninvited?: true; requireRemindersDisabled?: true }
 export interface GoogleTaskInput { title: string; notes?: string | null; due?: string | null }
 export interface GoogleNoteInput { title: string; body: string }
@@ -905,6 +908,7 @@ export class GoogleApi implements GoogleWorkspace {
     const body = {
       summary: validated(briefTitle, input.title), start, end,
       ...(input.description === undefined ? {} : { description: validated(noteBody, input.description) }),
+      ...(input.location === undefined ? {} : { location: validated(eventLocation, input.location) }),
       ...(input.visibility === undefined ? {} : { visibility: validated(z.literal('private'), input.visibility) }),
       ...(input.disableReminders ? { reminders: { useDefault: false } } : {}),
       ...(id ? { id, extendedProperties: { private: { brAInOperation: id } } } : {}),
