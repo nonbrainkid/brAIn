@@ -1,6 +1,6 @@
 # Smart study planner
 
-Status: design, 13 December 2026. Nothing here is deployed. Deploy only after Demo Day (14 December), each deploy with the owner's explicit approval.
+Status: design, 13 December 2026. Stage 0 is done in commits 8214aa0 and ac08e79 (not deployed). Nothing else here is built yet. Deploy only after Demo Day (14 December), each deploy with the owner's explicit approval.
 
 ## Goal
 
