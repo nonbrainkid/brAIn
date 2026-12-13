@@ -437,7 +437,7 @@ if (nativeUrl) {
       const brain = new SecondBrain(pool, key);
       const subjectFor = (senderId: string) => privacySubject(key, 'telegram', 'test-account', senderId);
       const draft: NoteDraft = { title: 'Идеи для стартапа', source: 'Бот для учёта расходов.', body: `Бот для учёта расходов. ${bodyTail}`,
-        mode: 'verbatim', format: 'text', tags: ['стартап'], folder: 'Идеи' };
+        mode: 'clean', format: 'text', tags: ['стартап'], folder: 'Идеи' };
       const mine = await brain.create(subjectFor(String(owner)), 'webapp-op-1', draft);
       const theirs = await brain.create(subjectFor(String(stranger)), 'webapp-op-2', { ...draft, title: 'Чужая заметка' });
       const app = makeHttp({ accountId: 'test-account', enqueue: async () => undefined, brainWebApp: {
