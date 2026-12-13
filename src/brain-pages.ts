@@ -549,28 +549,47 @@ export interface RichPageSender {
   editRich(chatId: string, messageId: number, rich: TelegramRichMessage, buttons?: readonly TelegramButton[]): Promise<void>;
 }
 
-/** Whether this process still tries rich messages. The first refusal turns them off until the process restarts. */
+/** Whether this process still tries rich messages. Telegram refusing sendRichMessage itself turns them off until a restart. */
 export type RichPageState = { enabled: boolean };
+
+/** Rethrows anything but a 400 or 404 from the Bot API (Telegram refused this request), e.g. a rate limit or a network failure. */
+function assertRefused(error: unknown): asserts error is TelegramBotApiError {
+  if (!(error instanceof TelegramBotApiError) || (error.status !== 400 && error.status !== 404)) throw error;
+}
+
+function richOff(state: RichPageState, warn: (message: string) => void): false {
+  state.enabled = false;
+  warn('Telegram refused a rich brain page; brain pages use plain text until the worker restarts');
+  return false;
+}
 
 /**
  * Sends (or, with a message id, edits in place) the rich form of a page. True when Telegram accepted it, or when an edit
- * changed nothing because the message already shows this page. False means "send the plain page instead": rich messages are
- * off, or Telegram refused this one (400/404, e.g. an older Bot API or a schema change), which also turns them off for the
- * rest of the process. Any other failure (rate limit, network) is thrown, so the job is retried as usual.
+ * changed nothing because the message already shows this page. False means "send the plain page instead".
+ *
+ * Only a refusal of sendRichMessage itself (400/404: an older Bot API or a schema change), or an error that says rich messages
+ * are unsupported, turns rich pages off for the rest of the process. A refused EDIT is usually about that one message (too
+ * old to edit, deleted, not the bot's): the page is then sent as a new rich message and rich pages stay on. Any other failure
+ * (rate limit, network) is thrown, so the job is retried as usual.
  */
 export async function deliverRichPage(sender: RichPageSender, chatId: string, messageId: number | undefined, rich: TelegramRichMessage,
   buttons: readonly TelegramButton[], state: RichPageState, warn: (message: string) => void = console.warn): Promise<boolean> {
   if (!state.enabled) return false;
+  if (messageId !== undefined) {
+    try {
+      await sender.editRich(chatId, messageId, rich, buttons);
+      return true;
+    } catch (error) {
+      if (error instanceof TelegramBotApiError && error.notModified) return true;
+      assertRefused(error);
+      if (error.richRefused) return richOff(state, warn);
+    }
+  }
   try {
-    if (messageId === undefined) await sender.sendRich(chatId, rich, buttons);
-    else await sender.editRich(chatId, messageId, rich, buttons);
+    await sender.sendRich(chatId, rich, buttons);
     return true;
   } catch (error) {
-    if (!(error instanceof TelegramBotApiError)) throw error;
-    if (error.notModified) return true;
-    if (error.status !== 400 && error.status !== 404) throw error;
-    state.enabled = false;
-    warn('Telegram refused a rich brain page; brain pages use plain text until the worker restarts');
-    return false;
+    assertRefused(error);
+    return richOff(state, warn);
   }
 }

@@ -9,7 +9,9 @@ import {
   sharedTagPairing,
 } from '../src/brain-view.js';
 import type { ChannelEvent } from '../src/channels.js';
-import { parseCommandPrompt, commandFromReply } from '../src/commands.js';
+import {
+  availableCommandSpecs, commandFromReply, commandPromptFor, commandSpecs, normalizeCommandText, parseCommandPrompt, parseKnownCommand,
+} from '../src/commands.js';
 import { noteLabelKey, SecondBrainConflictError, type SecondBrainNote } from '../src/second-brain.js';
 import { parseTelegramUpdate, TelegramBot, TelegramBotApiError, type TelegramRichMessage } from '../src/telegram.js';
 
@@ -467,4 +469,109 @@ test('a brain button inside a forwarded message is ignored at ingress', () => {
     message: { message_id: 321, chat: { id: 4242, type: 'private' }, ...extra } } });
   assert.equal(parseTelegramUpdate(callback(), 'bot')?.input.kind, 'decision');
   assert.equal(parseTelegramUpdate(callback({ forward_origin: { type: 'user' } }), 'bot'), null);
+});
+
+/** A sender whose edit and send can fail differently. */
+class SplitSender implements RichPageSender {
+  calls: string[] = [];
+  constructor(private readonly editFailure?: unknown, private readonly sendFailure?: unknown) {}
+  async sendRich(): Promise<void> {
+    this.calls.push('send');
+    if (this.sendFailure) throw this.sendFailure;
+  }
+  async editRich(_chat: string, messageId: number): Promise<void> {
+    this.calls.push(`edit:${messageId}`);
+    if (this.editFailure) throw this.editFailure;
+  }
+}
+
+test('a refused EDIT sends the page as a new rich message and keeps rich pages on', async () => {
+  const rich: TelegramRichMessage = { blocks: [{ type: 'heading', text: 'Второй мозг', size: 2 }] };
+  const warnings: string[] = [];
+  const warn = (message: string) => { warnings.push(message); };
+
+  // The message is too old to edit (400) or gone (404): the page arrives as a new rich message, rich stays on.
+  for (const status of [400, 404]) {
+    const state = { enabled: true };
+    const sender = new SplitSender(new TelegramBotApiError('x', status));
+    assert.equal(await deliverRichPage(sender, '4242', 9, rich, [], state, warn), true);
+    assert.deepEqual(sender.calls, ['edit:9', 'send']);
+    assert.equal(state.enabled, true);
+  }
+  assert.equal(warnings.length, 0);
+
+  // Telegram says rich messages themselves are unsupported: off, plain text from now on, nothing re-sent.
+  const unsupported = { enabled: true };
+  const refusedEdit = new SplitSender(new TelegramBotApiError('x', 400, undefined, false, true));
+  assert.equal(await deliverRichPage(refusedEdit, '4242', 9, rich, [], unsupported, warn), false);
+  assert.deepEqual(refusedEdit.calls, ['edit:9']);
+  assert.equal(unsupported.enabled, false);
+
+  // The edit fails and the new rich message is refused too: that is a sendRichMessage refusal, so rich pages go off.
+  const both = { enabled: true };
+  const refusedBoth = new SplitSender(new TelegramBotApiError('x', 400), new TelegramBotApiError('x', 404));
+  assert.equal(await deliverRichPage(refusedBoth, '4242', 9, rich, [], both, warn), false);
+  assert.deepEqual(refusedBoth.calls, ['edit:9', 'send']);
+  assert.equal(both.enabled, false);
+  assert.equal(warnings.length, 2);
+
+  // A rate limit or a network error is thrown (the job retries) and never switches rich pages off.
+  const busy = { enabled: true };
+  await assert.rejects(deliverRichPage(new SplitSender(new TelegramBotApiError('x', 429, 3)), '4242', 9, rich, [], busy, warn), { status: 429 });
+  await assert.rejects(deliverRichPage(new SplitSender(new TelegramBotApiError('x', 400), new Error('network')), '4242', 9, rich, [], busy, warn),
+    /network/u);
+  assert.equal(busy.enabled, true);
+});
+
+test('the Telegram client marks an error that says rich messages are unsupported', async () => {
+  let description = '';
+  const bot = new TelegramBot('12345:fake_token', async () => Response.json({ ok: false, error_code: 400, description }, { status: 400 }));
+  const rich: TelegramRichMessage = { blocks: [{ type: 'heading', text: 'Second brain', size: 2 }] };
+  const refusal = async () => {
+    try {
+      await bot.editRich('4242', 9, rich);
+    } catch (error) {
+      assert.ok(error instanceof TelegramBotApiError);
+      return error.richRefused;
+    }
+    assert.fail('expected a refusal');
+  };
+  for (const text of ['Bad Request: rich messages are not supported', 'Bad Request: RICH_MESSAGE_UNSUPPORTED',
+    'Bad Request: rich_message is not available for this chat']) {
+    description = text;
+    assert.equal(await refusal(), true, text);
+  }
+  for (const text of ["Bad Request: message can't be edited", 'Bad Request: message to edit not found', 'Bad Request: rich message is too long']) {
+    description = text;
+    assert.equal(await refusal(), false, text);
+  }
+});
+
+test('with BRAIN_VIEW_ENABLED off the brain commands are not known commands', () => {
+  const saved = process.env.BRAIN_VIEW_ENABLED;
+  const brainCommands = (specs: readonly { name: string }[]) => specs.map(({ name }) => name).filter((name) => name === 'brain' || name === 'note_folder');
+  try {
+    for (const off of [undefined, 'false', 'TRUE', '1']) {
+      if (off === undefined) delete process.env.BRAIN_VIEW_ENABLED;
+      else process.env.BRAIN_VIEW_ENABLED = off;
+      // A tapped or typed note_folder command is plain text: no ForceReply prompt, no rewrite for a handler.
+      assert.equal(normalizeCommandText('/note_folder_322c609e'), '/note_folder_322c609e', String(off));
+      assert.equal(normalizeCommandText('/note_folder@brain_test_bot 322c609e'), '/note_folder@brain_test_bot 322c609e');
+      assert.equal(parseKnownCommand('/note-folder 322c609e'), null); // internal-command
+      assert.equal(commandPromptFor('/note-folder 322c609e'), null); // internal-command
+      assert.equal(parseKnownCommand('/brain'), null);
+      assert.deepEqual(brainCommands(availableCommandSpecs()), []);
+    }
+    process.env.BRAIN_VIEW_ENABLED = 'true';
+    assert.equal(normalizeCommandText('/note_folder_322c609e'), '/note-folder 322c609e'); // internal-command
+    assert.equal(commandPromptFor('/note-folder 322c609e')?.spec.name, 'note_folder'); // internal-command
+    assert.equal(parseKnownCommand('/brain')?.spec.name, 'brain');
+    assert.deepEqual(brainCommands(availableCommandSpecs()), ['brain', 'note_folder']);
+    // The registry itself is complete, so name checks and signed prompts issued while the flag was on keep working.
+    assert.deepEqual(brainCommands(commandSpecs), ['brain', 'note_folder']);
+    assert.equal(availableCommandSpecs().length, commandSpecs.length);
+  } finally {
+    if (saved === undefined) delete process.env.BRAIN_VIEW_ENABLED;
+    else process.env.BRAIN_VIEW_ENABLED = saved;
+  }
 });

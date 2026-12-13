@@ -7,10 +7,19 @@
  * `normalizeCommandText` rewrites any accepted spelling into that form once, at ingress. Nothing else rewrites commands.
  */
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
+import { brainViewEnabled } from './config.js';
 import type { BotLanguage } from './telegram-profiles.js';
 
 /** What a short id in a command name refers to. Each kind is resolved only among the requester's own records. */
 export type CommandIdKind = 'note' | 'reminder' | 'brief' | 'contact' | 'booking' | 'meeting' | 'group';
+
+/** A feature flag a command belongs to. While it is off the command is not a known command at all. */
+export type CommandFeature = 'brainView';
+
+const featureEnabled: Record<CommandFeature, () => boolean> = {
+  // Read at call time, like the worker's own flag: BRAIN_VIEW_ENABLED.
+  brainView: () => brainViewEnabled(),
+};
 
 type Prompt = Record<BotLanguage, string>;
 
@@ -30,9 +39,14 @@ export interface CommandSpec {
   prompt?: Prompt;
   /** Put between the id and a prompted reply, for commands whose text is `| part | part`. */
   glue: string;
+  /** Known only while this feature is on: normalizing, parsing and tapped prompts all ignore it otherwise. */
+  feature?: CommandFeature;
 }
 
-type Options = { id?: CommandIdKind; numbers?: number; words?: string[]; prompt?: Prompt; glue?: string; legacy?: string; aliases?: string[] };
+type Options = {
+  id?: CommandIdKind; numbers?: number; words?: string[]; prompt?: Prompt; glue?: string; legacy?: string; aliases?: string[];
+  feature?: CommandFeature;
+};
 
 const prompts = {
   note: { ru: 'Пришли текст заметки ответом на это сообщение', en: 'Send the note text as a reply to this message', kk: 'Жазба мәтінін осы хабарламаға жауап ретінде жібер' },
@@ -114,8 +128,8 @@ const entries: Array<[string, Options?]> = [
   ['provider_listing'], ['provider_publish'], ['provider_unlist'],
   // The study planner (STUDY_PLANNER_ENABLED).
   ['study_plan'], ['study_plan_undo'],
-  // The brain view (BRAIN_VIEW_ENABLED): the overview page and a folder name typed for one note.
-  ['brain'], ['note_folder', { id: 'note', prompt: prompts.folder }],
+  // The brain view (BRAIN_VIEW_ENABLED): the overview page and a folder name typed for one note. Unknown while the flag is off.
+  ['brain', { feature: 'brainView' }], ['note_folder', { id: 'note', prompt: prompts.folder, feature: 'brainView' }],
 ];
 
 const specs: CommandSpec[] = entries.map(([name, options = {}]) => ({
@@ -127,9 +141,21 @@ const specs: CommandSpec[] = entries.map(([name, options = {}]) => ({
   words: options.words ?? [],
   ...(options.prompt ? { prompt: options.prompt } : {}),
   glue: options.glue ?? ' ',
+  ...(options.feature ? { feature: options.feature } : {}),
 }));
 
+/** Every command the bot has, whatever its feature flags. */
 export const commandSpecs: readonly CommandSpec[] = specs;
+
+/** A command only while its feature (if any) is on. */
+function available(spec: CommandSpec | undefined): CommandSpec | undefined {
+  return spec && (!spec.feature || featureEnabled[spec.feature]()) ? spec : undefined;
+}
+
+/** The bot's command list right now: commands of a feature that is off are left out. */
+export function availableCommandSpecs(): CommandSpec[] {
+  return specs.filter((spec) => available(spec));
+}
 /** Longest Telegram command (without the slash). */
 export const maxCommandLength = 32;
 
@@ -152,10 +178,10 @@ export function normalizeCommandText(text: string): string {
   if (!token) return text;
   const word = token[1]!.toLowerCase().replaceAll('-', '_');
   const rest = text.slice(token[0].length);
-  const plain = byWord.get(word);
+  const plain = available(byWord.get(word));
   if (plain) return plain.legacy === plain.name && !token[0].includes('@') ? text : `/${plain.legacy}${rest}`;
   const tapped = idSuffix.exec(word);
-  const spec = tapped ? byWord.get(tapped[1]!) : undefined;
+  const spec = tapped ? available(byWord.get(tapped[1]!)) : undefined;
   if (!tapped || !spec?.id) return text;
   const numbers = tapped[3] ? tapped[3].slice(1).split('_') : [];
   const named = numbers[0] !== undefined && !/^[0-9]/u.test(numbers[0]);
@@ -194,7 +220,7 @@ export type ParsedCommand = { spec: CommandSpec; args: string };
 /** Reads a (normalized) command text. Returns null when the first word is not a known command. */
 export function parseKnownCommand(text: string): ParsedCommand | null {
   const match = /^\/([a-z-]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/iu.exec(text.trim());
-  const spec = match ? byLegacy.get(match[1]!.toLowerCase()) : undefined;
+  const spec = match ? available(byLegacy.get(match[1]!.toLowerCase())) : undefined;
   return spec ? { spec, args: (match![2] ?? '').trim() } : null;
 }
 

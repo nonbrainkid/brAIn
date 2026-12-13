@@ -322,6 +322,8 @@ export class TelegramBotApiError extends Error {
     public readonly retryAfterSeconds?: number,
     /** Telegram refused an edit because the message already shows exactly this content and these buttons. */
     public readonly notModified = false,
+    /** Telegram's description says rich messages themselves are unsupported or unavailable (not one message's problem). */
+    public readonly richRefused = false,
   ) {
     super(message);
     this.name = 'TelegramBotApiError';
@@ -602,7 +604,10 @@ export class TelegramBot implements ChannelSender {
       const retryAfter = result.success ? result.data.parameters?.retry_after : undefined;
       throw new TelegramBotApiError(`Telegram ${method} was rate limited`, 429, retryAfter);
     }
-    const notModified = method === 'editMessageText' && result.success && /message is not modified/iu.test(result.data.description ?? '');
-    throw new TelegramBotApiError(`Telegram ${method} returned an error`, code ?? response.status, undefined, notModified);
+    const description = result.success ? result.data.description ?? '' : '';
+    const notModified = method === 'editMessageText' && /message is not modified/iu.test(description);
+    const richRefused = /rich[_ ]?messages?/iu.test(description)
+      && /not (?:supported|available|allowed|enabled)|unsupported|unknown|disabled|forbidden/iu.test(description);
+    throw new TelegramBotApiError(`Telegram ${method} returned an error`, code ?? response.status, undefined, notModified, richRefused);
   }
 }
