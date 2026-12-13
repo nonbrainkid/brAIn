@@ -96,6 +96,9 @@ const workerColumns = [
   'study_plan_blocks.ends_at', 'study_plan_blocks.course_id', 'study_plan_blocks.state', 'study_plan_blocks.google_event_id',
   'study_plan_blocks.sealed_block',
   'study_plan_builds.subject_key', 'study_plan_builds.day', 'study_plan_builds.event_key',
+  'study_plan_jobs.subject_key', 'study_plan_jobs.event_key', 'study_plan_jobs.sealed_job', 'study_plan_jobs.sealed_result',
+  'study_plan_jobs.attempts', 'study_plan_jobs.available_at', 'study_plan_jobs.lease_id', 'study_plan_jobs.lease_until',
+  'study_plan_jobs.expires_at',
 ] as const;
 export type TelegramWorkerColumn = typeof workerColumns[number];
 

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, ra
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import type { ChannelEvent } from './channels.js';
+import type { StudyPlanRequest } from './study-planner.js';
 import { studyPreferencesSchema, studySettingsSchema, studyUnitKinds, studyUnitSchema, type StudySettings,
   type StudySettingsInput, type StudyUnitKind } from './study-scheduler.js';
 import { almatyDay } from './usage-ledger.js';
@@ -180,6 +181,49 @@ function normalizedTitle(value: string): string {
 
 const iso = (value: Date) => value.toISOString();
 
+// ---------- background plan builds ----------
+
+export type StudyBuildLanguage = 'en' | 'ru' | 'kk';
+
+/** What the background loop needs to run one accepted build: the inbound event, the request (preferences already saved) and the language. */
+export interface StudyBuildJob {
+  event: ChannelEvent;
+  request: StudyPlanRequest;
+  language: StudyBuildLanguage;
+}
+
+/** The finished outcome, kept until the owner has been sent it: a reply with its buttons, or the planning model's questions. */
+export type StudyBuildResult =
+  | { reply: { text: string; buttons?: Array<{ text: string; data: string }> } }
+  | { questions: string[]; request: string };
+
+export interface ClaimedStudyBuild {
+  /** The keyed owner hash of the row (not the privacy subject). */
+  subjectKey: string;
+  leaseId: string;
+  /** Claims so far, this one included. */
+  attempts: number;
+  expiresAt: string;
+  /** Null when the row could not be read: the loop drops it. */
+  job: StudyBuildJob | null;
+  result: StudyBuildResult | null;
+}
+
+/** 'queued' is a new build, 'duplicate' the same event again (a redelivered message), 'busy' another build of this owner is in flight. */
+export type StudyEnqueueOutcome = 'queued' | 'duplicate' | 'busy';
+
+const buildJobSchema = z.object({
+  event: z.custom<ChannelEvent>((value) => typeof value === 'object' && value !== null),
+  request: z.custom<StudyPlanRequest>((value) => typeof value === 'object' && value !== null),
+  language: z.enum(['en', 'ru', 'kk']),
+});
+const buildResultSchema = z.union([
+  z.strictObject({ reply: z.strictObject({ text: z.string().max(8192),
+    buttons: z.array(z.strictObject({ text: z.string().max(200), data: z.string().max(200) })).max(10).optional() }) }),
+  z.strictObject({ questions: z.array(z.string().max(1000)).max(10), request: z.string().max(2000) }),
+]);
+
+
 function validated<T>(schema: z.ZodType<T, unknown>, value: unknown, what: string): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new Error(`Invalid study ${what}.`);
@@ -189,7 +233,7 @@ function validated<T>(schema: z.ZodType<T, unknown>, value: unknown, what: strin
 /** Erases every study planner row of one privacy subject. Run inside the erasure transaction (src/telegram-privacy.ts). */
 export async function deleteStudyData(client: Queryable, subject: string): Promise<void> {
   const key = owner(subject);
-  for (const table of ['study_plan_blocks', 'study_plans', 'study_items', 'study_courses', 'study_preferences', 'study_plan_builds']) {
+  for (const table of ['study_plan_blocks', 'study_plans', 'study_items', 'study_courses', 'study_preferences', 'study_plan_builds', 'study_plan_jobs']) {
     await client.query(`DELETE FROM ${table} WHERE subject_key = $1`, [key]);
   }
 }
@@ -477,6 +521,89 @@ export class StudyStore {
     await this.pool.query(`DELETE FROM study_plans WHERE state IN ('previewed', 'declined', 'undone')
       AND state_changed_at < $1::timestamptz - make_interval(days => $2::int)`, [now, studyPlanRetentionDays]);
     await this.pool.query('DELETE FROM study_plan_builds WHERE day < $1::date', [almatyDay(new Date(now.getTime() - 2 * 86_400_000))]);
+  }
+
+  // ---------- background plan builds (migration 065) ----------
+
+  /** Whether this owner has a build queued or running, and whether it is the build of this very event. */
+  async buildState(subject: string, event: StudyBuildEvent): Promise<'none' | 'same' | 'other'> {
+    const { rows: [row] } = await this.pool.query<{ event_key: string }>('SELECT event_key FROM study_plan_jobs WHERE subject_key = $1', [owner(subject)]);
+    return !row ? 'none' : row.event_key === this.#buildKey(event) ? 'same' : 'other';
+  }
+
+  /** Whether this event's build was already counted today: after its job has finished, a redelivered message must not build again. */
+  async buildCounted(subject: string, event: StudyBuildEvent): Promise<boolean> {
+    const { rowCount } = await this.pool.query('SELECT 1 FROM study_plan_builds WHERE subject_key = $1 AND day = $2::date AND event_key = $3',
+      [owner(subject), almatyDay(this.clock()), this.#buildKey(event)]);
+    return rowCount === 1;
+  }
+
+  /** Queues an accepted build. The primary key makes it one build per owner; a second event of the same owner is 'busy'. */
+  async enqueueBuild(subject: string, job: StudyBuildJob, ttlSeconds = 1800): Promise<StudyEnqueueOutcome> {
+    const key = owner(subject);
+    const eventKey = this.#buildKey(job.event);
+    const sealed = this.#seal([key, 'job', eventKey], validated(buildJobSchema, job, 'build job'));
+    const { rowCount } = await this.pool.query(`INSERT INTO study_plan_jobs (subject_key, event_key, sealed_job, expires_at)
+      VALUES ($1, $2, $3, statement_timestamp() + make_interval(secs => $4::int)) ON CONFLICT (subject_key) DO NOTHING`,
+    [key, eventKey, sealed, ttlSeconds]);
+    if (rowCount === 1) return 'queued';
+    return await this.buildState(subject, job.event) === 'same' ? 'duplicate' : 'busy';
+  }
+
+  /** Takes the next build whose lease is free (never started, released, or its worker died) for leaseSeconds. */
+  async claimBuild(leaseSeconds = 60): Promise<ClaimedStudyBuild | null> {
+    const leaseId = randomUUID();
+    const { rows: [row] } = await this.pool.query<{ subject_key: string; event_key: string; sealed_job: Buffer; sealed_result: Buffer | null;
+      attempts: number; expires_at: Date }>(`
+      WITH candidate AS (
+        SELECT subject_key FROM study_plan_jobs
+        WHERE available_at <= statement_timestamp() AND (lease_until IS NULL OR lease_until <= statement_timestamp())
+        ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE study_plan_jobs AS job
+      SET lease_id = $1, lease_until = statement_timestamp() + make_interval(secs => $2::int), attempts = job.attempts + 1
+      FROM candidate WHERE job.subject_key = candidate.subject_key
+      RETURNING job.subject_key, job.event_key, job.sealed_job, job.sealed_result, job.attempts, job.expires_at`, [leaseId, leaseSeconds]);
+    if (!row) return null;
+    let job: StudyBuildJob | null = null;
+    let result: StudyBuildResult | null = null;
+    try {
+      job = this.#open(buildJobSchema, row.sealed_job, [row.subject_key, 'job', row.event_key]);
+      result = row.sealed_result ? this.#open(buildResultSchema, row.sealed_result, [row.subject_key, 'result', row.event_key]) : null;
+    } catch {
+      job = null;
+    }
+    return { subjectKey: row.subject_key, leaseId, attempts: row.attempts, expiresAt: iso(row.expires_at), job, result };
+  }
+
+  /** Extends the lease. False when this worker no longer owns the build. */
+  async renewBuild(subjectKey: string, leaseId: string, leaseSeconds = 60): Promise<boolean> {
+    const { rowCount } = await this.pool.query(`UPDATE study_plan_jobs SET lease_until = statement_timestamp() + make_interval(secs => $3::int)
+      WHERE subject_key = $1 AND lease_id = $2 AND lease_until > statement_timestamp()`, [subjectKey, leaseId, leaseSeconds]);
+    return rowCount === 1;
+  }
+
+  /** Keeps the finished outcome, so a retried delivery sends it again instead of calling the planning model again. */
+  async saveBuildResult(subjectKey: string, leaseId: string, result: StudyBuildResult): Promise<boolean> {
+    const { rows: [row] } = await this.pool.query<{ event_key: string }>(
+      'SELECT event_key FROM study_plan_jobs WHERE subject_key = $1 AND lease_id = $2', [subjectKey, leaseId]);
+    if (!row) return false;
+    const sealed = this.#seal([subjectKey, 'result', row.event_key], validated(buildResultSchema, result, 'build result'));
+    const { rowCount } = await this.pool.query(`UPDATE study_plan_jobs SET sealed_result = $3
+      WHERE subject_key = $1 AND lease_id = $2 AND lease_until > statement_timestamp()`, [subjectKey, leaseId, sealed]);
+    return rowCount === 1;
+  }
+
+  /** The owner has been told the outcome (or it is moot): the row goes, which also lets the owner start another build. */
+  async finishBuild(subjectKey: string, leaseId: string): Promise<void> {
+    await this.pool.query('DELETE FROM study_plan_jobs WHERE subject_key = $1 AND lease_id = $2', [subjectKey, leaseId]);
+  }
+
+  /** Gives the build back to the queue after delaySeconds (a failed attempt, or a worker shutting down). */
+  async releaseBuild(subjectKey: string, leaseId: string, delaySeconds = 0): Promise<void> {
+    await this.pool.query(`UPDATE study_plan_jobs SET lease_id = NULL, lease_until = NULL,
+      available_at = statement_timestamp() + make_interval(secs => $3::int) WHERE subject_key = $1 AND lease_id = $2`,
+    [subjectKey, leaseId, delaySeconds]);
   }
 
   // ---------- internals ----------

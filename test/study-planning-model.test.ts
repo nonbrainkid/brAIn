@@ -57,9 +57,10 @@ function withEnv<T>(values: Record<string, string | undefined>, run: (env: NodeJ
 
 test('planning settings default to the planning model, 90 seconds and 10 plans a day, and name a bad variable', () => {
   assert.equal(defaultStudyPlanningModel, 'gemini-3.8-flash');
-  assert.deepEqual(studyPlannerSettings({}), { model: 'gemini-3.8-flash', timeoutMs: 90_000, plansPerDay: 10 });
-  assert.deepEqual(withEnv({ GEMINI_PLANNING_MODEL: ' gemini-3.1-pro ', STUDY_PLAN_TIMEOUT_MS: '60000', STUDY_PLANS_PER_DAY: '3' },
-    studyPlannerSettings), { model: 'gemini-3.1-pro', timeoutMs: 60_000, plansPerDay: 3 });
+  assert.deepEqual(studyPlannerSettings({}), { model: 'gemini-3.8-flash', timeoutMs: 90_000, plansPerDay: 10, concurrency: 2 });
+  assert.deepEqual(withEnv({ GEMINI_PLANNING_MODEL: ' gemini-3.1-pro ', STUDY_PLAN_TIMEOUT_MS: '60000', STUDY_PLANS_PER_DAY: '3', STUDY_PLAN_CONCURRENCY: '4' },
+    studyPlannerSettings), { model: 'gemini-3.1-pro', timeoutMs: 60_000, plansPerDay: 3, concurrency: 4 });
+  for (const value of ['0', '9', '1.5']) assert.throws(() => studyPlannerSettings({ STUDY_PLAN_CONCURRENCY: value }), /STUDY_PLAN_CONCURRENCY must be an integer/);
   for (const value of ['', ' ', '0']) assert.equal(studyPlannerSettings({ STUDY_PLANS_PER_DAY: value }).plansPerDay, 10);
   assert.throws(() => studyPlannerSettings({ GEMINI_PLANNING_MODEL: 'gpt-secret-value' }), (error: Error) =>
     /GEMINI_PLANNING_MODEL/.test(error.message) && !error.message.includes('secret'));

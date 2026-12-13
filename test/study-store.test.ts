@@ -76,7 +76,7 @@ test('erasure deletes every study table for the subject only', async () => {
   const statements: [string, unknown[]][] = [];
   await deleteStudyData({ query: async (sql: string, values: unknown[]) => { statements.push([sql, values]); return { rows: [] }; } } as never, aliya);
   assert.deepEqual(statements.map(([sql]) => sql.match(/^DELETE FROM ([a-z_]+) WHERE subject_key = \$1$/u)?.[1]),
-    ['study_plan_blocks', 'study_plans', 'study_items', 'study_courses', 'study_preferences', 'study_plan_builds']);
+    ['study_plan_blocks', 'study_plans', 'study_items', 'study_courses', 'study_preferences', 'study_plan_builds', 'study_plan_jobs']);
   assert.ok(statements.every(([, values]) => values.length === 1 && values[0] === aliya));
   await assert.rejects(deleteStudyData({ query: async () => assert.fail('Never query') } as never, 'Aliya'));
 });
@@ -104,6 +104,7 @@ if (nativeUrl) {
     }
     // Applying the migration a second time must change nothing: src/migrate.ts re-runs them on each deploy.
     await pool.query(await readFile(new URL('064_study_planner.sql', migrations), 'utf8'));
+    await pool.query(await readFile(new URL('065_study_plan_jobs.sql', migrations), 'utf8'));
     return { pool, clean: async () => { await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
   }
 
@@ -295,11 +296,53 @@ if (nativeUrl) {
       } finally {
         client.release();
       }
-      for (const table of ['study_courses', 'study_items', 'study_preferences', 'study_plans', 'study_plan_blocks', 'study_plan_builds']) {
+      for (const table of ['study_courses', 'study_items', 'study_preferences', 'study_plans', 'study_plan_blocks', 'study_plan_builds', 'study_plan_jobs']) {
         const { rows } = await pool.query(`SELECT DISTINCT subject_key FROM ${table}`);
         assert.ok(rows.every(({ subject_key }) => subject_key === timur), table);
       }
       assert.equal((await store.listCourses(timur)).length, 1);
+    } finally {
+      await clean();
+    }
+  });
+  test('background builds: one job per owner, resumed after a lease expires, result kept, finished once', async () => {
+    const { pool, clean } = await database();
+    try {
+      const store = new StudyStore(pool, key);
+      const event = (eventId: string) => ({ provider: 'telegram' as const, accountId: 'study-test-bot', eventId, receivedAt: '2026-12-14T03:00:00Z',
+        chatId: '700100', senderId: '700100', provenance: 'direct' as const, input: { kind: 'text' as const, text: 'build me a plan' } });
+      const job = (eventId: string) => ({ event: event(eventId), request: { mode: 'build' as const, text: 'build me a plan', prefs: {} }, language: 'en' as const });
+      assert.equal(await store.buildState(aliya, event('e1')), 'none');
+      assert.equal(await store.enqueueBuild(aliya, job('e1')), 'queued');
+      assert.equal(await store.enqueueBuild(aliya, job('e1')), 'duplicate');
+      assert.equal(await store.enqueueBuild(aliya, job('e2')), 'busy');
+      assert.equal(await store.buildState(aliya, event('e1')), 'same');
+      assert.equal(await store.buildState(aliya, event('e2')), 'other');
+      assert.equal(await store.enqueueBuild(timur, job('e3')), 'queued', 'owners do not block each other');
+      const sealed = (await pool.query('SELECT sealed_job FROM study_plan_jobs WHERE subject_key = $1', [aliya])).rows[0];
+      assert.doesNotMatch(String(sealed.sealed_job.toString('latin1')), /build me a plan/u);
+      const first = await store.claimBuild(60);
+      assert.ok(first);
+      assert.equal(first.attempts, 1);
+      assert.equal(first.job?.request.text, 'build me a plan');
+      const other = await store.claimBuild(60);
+      assert.ok(other && other.subjectKey !== first.subjectKey, 'a leased job is not claimed twice');
+      assert.equal(await store.claimBuild(60), null);
+      assert.equal(await store.saveBuildResult(first.subjectKey, first.leaseId, { reply: { text: 'Preview', buttons: [{ text: 'Add', data: 'sp:c:x' }] } }), true);
+      assert.equal(await store.saveBuildResult(first.subjectKey, randomUUID(), { reply: { text: 'Other' } }), false);
+      // A dead worker: the lease expires and the next claim resumes with the stored result.
+      await pool.query("UPDATE study_plan_jobs SET lease_until = statement_timestamp() - interval '1 second' WHERE subject_key = $1", [first.subjectKey]);
+      assert.equal(await store.renewBuild(first.subjectKey, first.leaseId), false);
+      const resumed = await store.claimBuild(60);
+      assert.ok(resumed && resumed.subjectKey === first.subjectKey);
+      assert.equal(resumed.attempts, 2);
+      assert.deepEqual(resumed.result, { reply: { text: 'Preview', buttons: [{ text: 'Add', data: 'sp:c:x' }] } });
+      await store.releaseBuild(resumed.subjectKey, resumed.leaseId, 0);
+      const again = await store.claimBuild(60);
+      assert.ok(again && again.attempts === 3);
+      await store.finishBuild(again.subjectKey, again.leaseId);
+      assert.equal(await store.buildState(aliya, event('e1')), 'none');
+      assert.equal(await store.enqueueBuild(aliya, job('e2')), 'queued', 'a finished build frees the owner');
     } finally {
       await clean();
     }

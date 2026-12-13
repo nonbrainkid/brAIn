@@ -58,7 +58,7 @@ export function modelRequestsPerDay(): number {
 
 export const defaultStudyPlanningModel = 'gemini-3.8-flash';
 
-export type StudyPlannerSettings = { model: string; timeoutMs: number; plansPerDay: number };
+export type StudyPlannerSettings = { model: string; timeoutMs: number; plansPerDay: number; concurrency: number };
 
 /** STUDY_PLANNER_ENABLED: only the exact value "true" turns the study planner on. Off, brAIn behaves as before it existed. */
 export function studyPlannerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -69,6 +69,8 @@ export function studyPlannerEnabled(env: NodeJS.ProcessEnv = process.env): boole
  * The smart study planner (docs/SMART_PLANNER.md). GEMINI_PLANNING_MODEL (default gemini-3.8-flash) proposes study units
  * once per plan build, with STUDY_PLAN_TIMEOUT_MS (10000-300000, default 90000). STUDY_PLANS_PER_DAY (default 10) caps plan
  * builds per user and Almaty day, separately from MODEL_REQUESTS_PER_DAY; unset, empty or 0 means the default.
+ * STUDY_PLAN_CONCURRENCY (1-8, default 2) is how many builds run at once in the background loop, so a slow build never holds
+ * back other users' messages.
  */
 export function studyPlannerSettings(env: NodeJS.ProcessEnv = process.env): StudyPlannerSettings {
   const model = z.string().regex(/^gemini-[a-z0-9.-]{1,60}$/u).safeParse(env.GEMINI_PLANNING_MODEL?.trim() || defaultStudyPlanningModel);
@@ -77,7 +79,10 @@ export function studyPlannerSettings(env: NodeJS.ProcessEnv = process.env): Stud
   if (!timeoutMs.success) throw new Error('STUDY_PLAN_TIMEOUT_MS must be an integer from 10000 to 300000');
   const plansPerDay = z.coerce.number().int().min(0).max(1000).safeParse(env.STUDY_PLANS_PER_DAY?.trim() || 10);
   if (!plansPerDay.success) throw new Error('STUDY_PLANS_PER_DAY must be an integer from 1 to 1000');
-  return { model: model.data, timeoutMs: timeoutMs.data, plansPerDay: plansPerDay.data === 0 ? 10 : plansPerDay.data };
+  const concurrency = z.coerce.number().int().min(1).max(8).safeParse(env.STUDY_PLAN_CONCURRENCY?.trim() || 2);
+  if (!concurrency.success) throw new Error('STUDY_PLAN_CONCURRENCY must be an integer from 1 to 8');
+  return { model: model.data, timeoutMs: timeoutMs.data, plansPerDay: plansPerDay.data === 0 ? 10 : plansPerDay.data,
+    concurrency: concurrency.data };
 }
 
 const dataSourceId = z.string().transform((value) => value.trim().toLowerCase().replaceAll('-', ''))
