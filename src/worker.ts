@@ -83,7 +83,7 @@ import { TelegramNotion, workspaceKey } from './telegram-notion.js';
 import { linkedLine } from './reply-links.js';
 import { telegramNotionCommand } from './telegram-notion-commands.js';
 import { TelegramBot, TelegramBotApiError, type TelegramButton } from './telegram.js';
-import { parseSettingsCommand, TelegramProfiles } from './telegram-profiles.js';
+import { parseSettingsCommand, profileLanguage, TelegramProfiles } from './telegram-profiles.js';
 import { privacySubject, TelegramPrivacy } from './telegram-privacy.js';
 import { assertTelegramWorkerSchema } from './telegram-schema.js';
 import { UsageLedger } from './usage-ledger.js';
@@ -744,7 +744,7 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
     verifyAcknowledgement: verifyActiveJob,
     settings: async () => {
       const profile = await profiles.get(identity);
-      return { language: profile.language, timezone: profile.timezone ?? (await notionSettings())?.timezone ?? 'Asia/Almaty' };
+      return { language: profileLanguage(profile), timezone: profile.timezone ?? (await notionSettings())?.timezone ?? 'Asia/Almaty' };
     },
     restoreDestination: (db: Pick<typeof pool, 'query'>) => subscriptions.restoreDestination(entitlement, db),
     callStatus: async () => {
@@ -1002,6 +1002,9 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
       linkPeople: !google,
       privateReplies: Boolean(google),
       language: profile.language,
+      observeLanguage: async (language) => {
+        if (profile.observedLanguage !== language) await profiles.observeLanguage(identity, language);
+      },
       connections: { google: Boolean(google), notion: Boolean(notionWorkspace) },
       scheduleReminder: async ({ key, at, message, language, timezone: zone }) => {
         // A separate event key per created event, so a retried confirmation returns the reminder it already set.

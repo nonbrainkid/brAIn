@@ -18,19 +18,19 @@ type ReminderCopy = {
 };
 const reminderCopy: Record<NonNullable<Schedule['language']>, ReminderCopy> = {
   en: {
-    today: 'Good morning! Here are today’s meetings:', empty: 'Good morning! You have no meetings today.',
-    more: 'More meetings in Notion.', allDay: 'All day', untitled: 'Untitled meeting',
+    today: 'Good morning! Today’s plan:', empty: 'Good morning! Nothing is planned for today.',
+    more: 'More in Notion.', allDay: 'All day', untitled: 'Untitled',
     meetingAt: (time, title) => `Reminder: “${title}” starts at ${time}.`,
   },
   ru: {
-    today: 'Доброе утро! Вот ваши встречи на сегодня:', empty: 'Доброе утро! На сегодня у вас нет встреч.',
-    more: 'Остальные встречи — в Notion.', allDay: 'Весь день', untitled: 'Встреча без названия',
-    meetingAt: (time, title) => `Напоминаю: в ${time} встреча «${title}».`,
+    today: 'Доброе утро! План на сегодня:', empty: 'Доброе утро! На сегодня ничего не запланировано.',
+    more: 'Остальное — в Notion.', allDay: 'Весь день', untitled: 'Без названия',
+    meetingAt: (time, title) => `Напоминаю: в ${time} — «${title}».`,
   },
   kk: {
-    today: 'Қайырлы таң! Бүгінгі кездесулеріңіз:', empty: 'Қайырлы таң! Бүгін жоспарланған кездесу жоқ.',
-    more: 'Қалған кездесулер Notion жүйесінде.', allDay: 'Күні бойы', untitled: 'Атаусыз кездесу',
-    meetingAt: (time, title) => `Еске саламын: сағат ${time} — «${title}» кездесуі.`,
+    today: 'Қайырлы таң! Бүгінгі жоспар:', empty: 'Қайырлы таң! Бүгінге ештеңе жоспарланбаған.',
+    more: 'Қалғаны Notion жүйесінде.', allDay: 'Күні бойы', untitled: 'Атаусыз',
+    meetingAt: (time, title) => `Еске саламын: сағат ${time} — «${title}».`,
   },
 };
 type Reminder = {

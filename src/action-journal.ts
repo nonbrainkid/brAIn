@@ -27,6 +27,8 @@ export interface ActionData {
   /** Null records an erased source without discarding provider receipts. */
   noteWork?: (NoteWorkSource & { timezone: string }) | null;
   calendarSchedule?: { timezone: string; overlapAcknowledged: boolean; reschedulePending: boolean };
+  /** The author pressed “Add anyway” for an explicit meeting time that is busy in the primary calendar. */
+  overlapAllowed?: true;
   /** One-off Telegram reminders the author asked for, set only after each event is verified as created. */
   reminders?: { minutesBefore: number; timezone: string };
   /** Plain review notes shown with the approval preview, such as a weekday that disagrees with its date. */
@@ -177,9 +179,9 @@ export class ActionJournal implements Journal {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.#sealingKey, nonce);
     cipher.setAAD(Buffer.from(`${id}:${owner}`));
-    const { approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices, taskCandidates,
+    const { approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, overlapAllowed, reminders, notices, taskCandidates,
       mutations, results } = data;
-    const content = JSON.stringify({ approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, reminders, notices,
+    const content = JSON.stringify({ approval, confirmBy, requestReceivedAt, replyLanguage, noteWork, calendarSchedule, overlapAllowed, reminders, notices,
       taskCandidates, mutations, results });
     const encrypted = Buffer.concat([cipher.update(content), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);

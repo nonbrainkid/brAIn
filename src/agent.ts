@@ -31,6 +31,7 @@ import { authoredTaskCompletion, expandedTaskMatches, googleTaskSourceSuffix, Ta
 import { candidateAnswer, candidateCallback, candidateTitle, candidateWindowMs, completionCopy, completionReference, completionScope,
   dueInScope, hasIdentifyingWords, mentionsCompletionTitle, newCandidateSecret, parseCandidateCallback, rankCompletionCandidates,
   rankingPool, sameCompletionTitle, sameTaskId, validModelOrder, verifyCandidateCallback } from './task-completion.js';
+import { conversationLanguage, detectLanguage, resolveReplyLanguage } from './reply-language.js';
 import { decideWrite } from './write-policy.js';
 import { validateResearchPlan } from './research.js';
 
@@ -56,6 +57,8 @@ export interface AgentAccount {
   subjectKey?: string;
   supportsPeople?: boolean;
   language?: PlannerInput['replyLanguage'];
+  /** Called with the language a message was clearly written in, when no language is configured (so reminders can follow it). */
+  observeLanguage?: (language: NonNullable<PlannerInput['replyLanguage']>) => Promise<void>;
   allowModel?: () => Promise<boolean>;
   isActive?: () => Promise<boolean>;
   checkLease?: () => Promise<void>;
@@ -103,24 +106,13 @@ type ResponseContext = {
 type Question = { question: string };
 type SeriesMoveRequest = NonNullable<ReturnType<typeof parseSeriesMove> | ReturnType<typeof parseSeriesSplit>>;
 
-const decisionPattern = /^([cduv]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-7]))?$/;
+const decisionPattern = /^([cduvo]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([0-7]))?$/;
 const asReply = (text: string): AgentReply => ({ text });
+const hasOverlapPrompt = (action: JournalAction) => action.approval === 'accepted' && action.results.some(({ stage, blockedBy }) => stage === 'prepared' && blockedBy === 'busy');
 const normalizeName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
-const listLine = /^\s*(?:[•·▪◦‣*–—-]|\d{1,2}[.)]|\d{1,2}[./]\d{1,2}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+\p{L}{3,}\.?\s*(?:\(|,))/u;
-/**
- * The language of the author's own words. Pasted list rows (a Russian timetable under “Add it to my schedule”) do not pick it.
- * Mixed wording goes by the dominant script.
- */
-function messageLanguage(text: string): NonNullable<PlannerInput['replyLanguage']> {
-  const lines = text.split(/\r\n?|\n/u);
-  const own = lines.length > 1 ? lines.filter((line) => !listLine.test(line)).join(' ') : text;
-  // Quoted titles are data, not the author's language: «Weekly sync» inside a Russian request stays a Russian request.
-  const unquoted = own.replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu, ' ');
-  const basis = /\p{L}/u.test(unquoted) ? unquoted : /\p{L}/u.test(own) ? own : text;
-  if (/[әғқңөұүһі]/iu.test(basis)) return 'kk';
-  const cyrillic = basis.match(/[а-яё]/giu)?.length ?? 0;
-  const latin = basis.match(/[a-z]/giu)?.length ?? 0;
-  return cyrillic && cyrillic >= latin ? 'ru' : latin ? 'en' : cyrillic ? 'ru' : 'en';
+/** The language of the author's own words (see detectLanguage); `fallback` when the message does not say. */
+function messageLanguage(text: string, fallback: NonNullable<PlannerInput['replyLanguage']> = 'en'): NonNullable<PlannerInput['replyLanguage']> {
+  return detectLanguage(text) ?? fallback;
 }
 const questionKey = (question: string) => question.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 /** A reminder lead time given as a short answer, such as “за день”, “a day before” or “бір күн бұрын”. */
@@ -470,6 +462,7 @@ function withResult(action: JournalAction, index: number, result: MutationResult
     ...(action.replyLanguage ? { replyLanguage: action.replyLanguage } : {}),
     ...(action.noteWork !== undefined ? { noteWork: action.noteWork } : {}),
     ...(action.calendarSchedule ? { calendarSchedule: action.calendarSchedule } : {}),
+    ...(action.overlapAllowed ? { overlapAllowed: true as const } : {}),
     ...(action.reminders ? { reminders: action.reminders } : {}),
     ...(action.notices?.length ? { notices: action.notices } : {}),
     ...(action.requestReceivedAt ? { requestReceivedAt: action.requestReceivedAt } : {}) };
@@ -536,9 +529,17 @@ export class BrainAgent {
   async #respond(event: ChannelEvent, account: AgentAccount, loadVoice: VoiceLoader,
     context?: ResponseContext): Promise<AgentReply> {
     const configuredLanguage = account.language;
-    account = { ...account, language: configuredLanguage ?? (event.input.kind === 'text' ? messageLanguage(event.input.text) : undefined) };
+    // Times, numbers, emoji and a lone slang word never switch the language: the conversation's own language stays.
+    account = { ...account, language: configuredLanguage ?? (event.input.kind === 'text'
+      ? resolveReplyLanguage({ text: event.input.text, turns: context?.conversation, hint: event.languageHint })
+      : conversationLanguage(context?.conversation)) };
     let messages = agentMessages(account.language);
     if (account.isActive && !await account.isActive()) return asReply(messages.inactive);
+    const observe = async (text: string) => {
+      const stated = configuredLanguage ? undefined : detectLanguage(text);
+      if (stated) await account.observeLanguage?.(stated).catch(() => undefined);
+    };
+    if (event.input.kind === 'text') await observe(event.input.text);
     const { forwardedMeetingText: attachment, ...message } = event;
     const importCommand = event.provider === 'telegram' && event.provenance === 'direct' && event.input.kind === 'text'
       && isForwardedMeetingRequest(event.input.text);
@@ -677,8 +678,9 @@ export class BrainAgent {
       if (heardText !== undefined) return;
       heardText = text;
       await context?.reportTranscript(text);
+      await observe(text);
       if (!configuredLanguage) {
-        account.language = messageLanguage(text);
+        account.language = resolveReplyLanguage({ text, turns: context?.conversation, hint: event.languageHint });
         messages = agentMessages(account.language);
         input.replyLanguage = account.language;
       }
@@ -1810,7 +1812,8 @@ export class BrainAgent {
   /** When the author's newest written (or sent) action was requested. Unknown request times count as just now. */
   async #lastWriteRequestAt(event: ChannelEvent): Promise<number | undefined> {
     if (!this.journal.recent) return undefined;
-    const written = (await this.journal.recent(event)).filter((action) => action.results.some(({ stage }) =>
+    // A busy-slot preview waiting for “Add anyway” is part of the request: a follow-up must not start a second action.
+    const written = (await this.journal.recent(event)).filter((action) => hasOverlapPrompt(action) || action.results.some(({ stage }) =>
       stage === 'dispatched' || stage === 'applied' || stage === 'undoing' || stage === 'undone'));
     return Math.max(Number.NEGATIVE_INFINITY, ...written.map((action) => {
       const at = Date.parse(action.requestReceivedAt ?? '');
@@ -2046,6 +2049,15 @@ export class BrainAgent {
       return this.#run(action, account, true);
     }
     if (action.approval === 'declined') return asReply(messages.declined);
+    if (action.approval === 'accepted' && hasOverlapPrompt(action)) {
+      // An explicit meeting time was busy: nothing was written. “Add anyway” allows the overlap for this action only.
+      if (intent === 'c') return this.#run(action, account);
+      if (this.clock() > action.confirmBy) return asReply(messages.approvalExpired);
+      const saved = await this.journal.save(action, intent === 'o' ? { ...action, overlapAllowed: true } : { ...action, approval: 'declined' });
+      if (!saved) return asReply(messages.requestInProgress);
+      return this.#run(saved, account);
+    }
+    if (intent === 'o') return asReply(messages.buttonExpired);
     if (action.approval === 'accepted') return intent === 'c' ? this.#run(action, account) : asReply(messages.alreadyApproved);
     if (this.clock() > action.confirmBy) return asReply(messages.approvalExpired);
     const saved = await this.journal.save(action, { ...action, approval: intent === 'c' ? 'accepted' : 'declined' });
@@ -2151,6 +2163,10 @@ export class BrainAgent {
         if (result.stage === 'conflict' || result.stage === 'rejected') return `${occurrence} · ${messages.occurrenceCancelUnavailable}`;
       }
       if (result.stage === 'conflict') return messages.recordChanged(title, mutationStorage(mutation));
+      if (result.blockedBy === 'busy' && result.stage === 'prepared') {
+        buttons.push({ text: messages.overlapAddButton, data: `o:${action.id}` }, { text: messages.overlapCancelButton, data: `d:${action.id}` });
+        return messages.meetingTimeOverlap(title);
+      }
       if (result.blockedBy === 'busy') return messages.meetingTimeBusy(title);
       if (result.blockedBy === 'availability-unavailable') return action.noteWork !== undefined
         ? `${title} · ${workCopy.availabilityUnavailable}` : messages.meetingAvailabilityUnavailable(title);
@@ -2573,13 +2589,17 @@ export class BrainAgent {
         await account.checkLease?.();
         const availability = await workspace.checkMeetingTime(change);
         await account.checkLease?.();
-        if (availability !== 'available') {
+        if (availability !== 'available' && !(availability === 'busy' && action.overlapAllowed)) {
           if (account.isActive && !await account.isActive()) return 'inactive';
           if (availability === 'unlinked') {
             return this.journal.save(action, withResult(action, index, { stage: 'rejected', blockedBy: 'google-unlinked' }));
           }
           if (verifyCreate && availability === 'unavailable') {
             return this.journal.save(action, withResult(action, index, { stage: 'prepared', blockedBy: 'availability-unavailable' }));
+          }
+          // An explicit meeting time may overlap on purpose, but only after the author confirms. Work blocks keep looking for free time.
+          if (availability === 'busy' && !noteWork && !calendarSchedule) {
+            return this.journal.save(action, withResult(action, index, { stage: 'prepared', blockedBy: 'busy' }));
           }
           const result: MutationResult = availability === 'conflict' ? { stage: 'conflict' }
             : { stage: 'rejected', blockedBy: availability === 'busy' ? 'busy' : 'availability-unavailable' };

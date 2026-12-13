@@ -32,7 +32,7 @@ import { verifyTaskReminderSource } from './task-deadline-reminder.js';
 import { TelegramNotion, workspaceKey } from './telegram-notion.js';
 import { TelegramBot } from './telegram.js';
 import { researchSettings, ResearchStore, runAutoBriefs } from './research.js';
-import { TelegramProfiles } from './telegram-profiles.js';
+import { profileLanguage, TelegramProfiles } from './telegram-profiles.js';
 import { privacySubject, TelegramPrivacy } from './telegram-privacy.js';
 import { assertTelegramWorkerSchema } from './telegram-schema.js';
 import { starsBuyData } from './stars-command.js';
@@ -80,7 +80,7 @@ const notifier = new ChannelNotifier(bot, whatsappCloud.enabled ? {
   accounts: new ChannelAccounts(pool, key, botAccount, undefined, channelAccountSettings()),
   sender: new WhatsAppCloudClient(whatsappCloud),
   binder: new WhatsAppButtonBinder(key),
-  language: async (senderId) => (await profiles.get({ accountId: botAccount, senderId })).language,
+  language: async (senderId) => profileLanguage(await profiles.get({ accountId: botAccount, senderId })),
 } : undefined);
 const groupSummarizer = configuredGroupSummarizer();
 const groupDigest = configuredGroupDigest({ pool, key, token: requireEnv('TELEGRAM_BOT_TOKEN'), accountId: botAccount, bot,
@@ -286,7 +286,7 @@ try {
             const identity = createHmac('sha256', key).update(JSON.stringify(['telegram-reminders', botAccount, senderId])).digest('hex');
             if (briefMinutes !== null) {
               await runAutoBriefs({
-                store: researchStore, subject: subjectKey, workspace, minutes: briefMinutes, timezone, language: profile.language ?? 'en', now: new Date(),
+                store: researchStore, subject: subjectKey, workspace, minutes: briefMinutes, timezone, language: profileLanguage(profile) ?? 'en', now: new Date(),
                 send: async (reply) => {
                   if (!await subscriptions.isActive(entitlement)) throw new ReminderSkipError('subscription-expired');
                   await notifier.sendText(senderId, reply.text, reply.buttons);
@@ -299,7 +299,7 @@ try {
             }
             await runReminders({ pool, workspace, timezone, identity,
               subjectKey,
-              reminderMinutes, briefingTime, language: profile.language,
+              reminderMinutes, briefingTime, language: profileLanguage(profile),
               send: async (message) => {
                 if (!await subscriptions.isActive(entitlement)) throw new ReminderSkipError('subscription-expired');
                 const nowErased = notion.manual.has(senderId) && await privacy.hasErased(user);

@@ -638,10 +638,10 @@ test('a personal meeting creation checks its complete default duration without e
   run.seedEvent('transparent-hold', 'Optional placeholder', '16:20', '17:30', { transparency: 'transparent' });
   const blocked = await run.send('Schedule a meeting "Planning sync" November 20 at 15:00',
     { kind: 'create', entry: meetingProposal('Planning sync', '15:00') });
-  assert.match(blocked.text, /that time is already busy in your primary Google Calendar/u);
+  // The busy time is not refused: it is offered as “Add anyway”, and nothing is written before the author agrees.
+  assert.match(blocked.text, /overlaps something already in your primary Google Calendar/u);
   assert.match(blocked.text, /Planning sync/u);
-  // The busy reply points to the natural free-time question instead of the /free command.
-  assert.match(blocked.text, /When am I free tomorrow\?/u);
+  assert.deepEqual(blocked.buttons?.map(({ text }) => text), ['Add anyway', 'Cancel']);
   assert.doesNotMatch(blocked.text, /Private appointment|private-hold/u);
   assert.equal(run.writes.length, 0);
   assert.deepEqual(run.availabilityReads.map(({ timeMin, timeMax }) => [timeMin, timeMax]),
@@ -707,11 +707,12 @@ test('a late Calendar conflict skips the reviewed move while its task sibling ap
   assert.equal(run.writes.length, 0);
   const conflict = run.seedEvent('late-conflict', 'Private appointment', '17:00', '17:30');
   const receipt = await run.choose(proposal, 'c');
-  assert.match(receipt.text, /that time is already busy in your primary Google Calendar/u);
+  assert.match(receipt.text, /overlaps something already in your primary Google Calendar/u);
   assert.match(receipt.text, /Planning sync/u);
   assert.match(receipt.text, /Moved “Draft update” in Google Tasks to/u);
   assert.doesNotMatch(receipt.text, /Private appointment|late-conflict/u);
-  assert.equal(receipt.buttons?.length, 1);
+  // The task has its undo button; the busy move waits for “Add anyway” or “Cancel”.
+  assert.equal(receipt.buttons?.length, 3);
   assert.deepEqual(run.writes.map(({ method, provider, id }) => [method, provider, id]), [['PATCH', 'task', task.id]]);
   const untouched = await run.api.getEvent(meeting.id);
   assert.equal(untouched?.etag, meeting.etag);
@@ -720,9 +721,8 @@ test('a late Calendar conflict skips the reviewed move while its task sibling ap
   assert.equal((await run.api.getTask(unrelated.id))?.due, '2026-11-22');
   assert.equal((await run.api.getEvent(conflict.id))?.etag, conflict.etag);
 
-  run.events.delete(conflict.id);
+  // Pressing the old confirm button again checks the time afresh. While it is still busy nothing changes.
   assert.equal((await run.choose(proposal, 'c')).text, receipt.text);
-  assert.equal((await run.api.getEvent(meeting.id))?.etag, meeting.etag);
   assert.equal(run.writes.length, 1);
 });
 

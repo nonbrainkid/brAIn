@@ -18,7 +18,7 @@ test('uses the user’s local day and displays only scheduled meetings in the mo
   ] });
   assert.deepEqual(reminders, [{
     kind: 'briefing', occurrence: '2026-11-20', expiresAt: Date.parse('2026-11-20T03:30:00Z'),
-    message: 'Good morning! Here are today’s meetings:\n15:00 · Call with Asan',
+    message: 'Good morning! Today’s plan:\n15:00 · Call with Asan',
   }]);
 });
 
@@ -27,15 +27,15 @@ test('localizes briefings and meeting reminders while keeping local times and ti
   const russian = computeReminders({ ...settings, language: 'ru', now: morning, entries: [
     { ...meeting, title: '\n', scheduledAt: '2026-11-20' }, meeting,
   ] });
-  assert.equal(russian[0]?.message, 'Доброе утро! Вот ваши встречи на сегодня:\n15:00 · Call with Asan\nВесь день · Встреча без названия');
+  assert.equal(russian[0]?.message, 'Доброе утро! План на сегодня:\n15:00 · Call with Asan\nВесь день · Без названия');
 
   const kazakh = computeReminders({ ...settings, language: 'kk', now: morning, entries: [] });
-  assert.equal(kazakh[0]?.message, 'Қайырлы таң! Бүгін жоспарланған кездесу жоқ.');
+  assert.equal(kazakh[0]?.message, 'Қайырлы таң! Бүгінге ештеңе жоспарланбаған.');
 
   const due = computeReminders({ ...settings, language: 'kk', now: new Date('2026-11-20T09:45:05Z'), entries: [meeting] });
-  assert.equal(due[0]?.message, 'Еске саламын: сағат 15:00 — «Call with Asan» кездесуі.');
+  assert.equal(due[0]?.message, 'Еске саламын: сағат 15:00 — «Call with Asan».');
   const russianDue = computeReminders({ ...settings, language: 'ru', now: new Date('2026-11-20T09:45:05Z'), entries: [meeting] });
-  assert.equal(russianDue[0]?.message, 'Напоминаю: в 15:00 встреча «Call with Asan».');
+  assert.equal(russianDue[0]?.message, 'Напоминаю: в 15:00 — «Call with Asan».');
 });
 
 test('a repeated local clock time uses the first occurrence after fall-back', () => {
@@ -152,4 +152,19 @@ test('honors an explicit rate limit and retries only inside the reminder window'
   await runReminders({ ...options, now: new Date('2026-11-20T09:46:35Z') });
   assert.equal(tries, 2);
   assert.equal([...store.records.values()][0]?.state, 'sent');
+});
+
+test('the briefing calls events a plan, not meetings, in every language, and keeps event titles as written', () => {
+  const morning = new Date('2026-11-20T03:00:00Z');
+  for (const language of ['en', 'ru', 'kk'] as const) {
+    const [full] = computeReminders({ ...settings, language, now: morning, entries: [meeting] });
+    const [empty] = computeReminders({ ...settings, language, now: morning, entries: [] });
+    for (const message of [full!.message, empty!.message]) assert.doesNotMatch(message, /meeting|встреч|кездесу/iu, message);
+    assert.match(full!.message, /15:00 · Call with Asan/u);
+  }
+  assert.equal(computeReminders({ ...settings, now: morning, entries: [] })[0]?.message, 'Good morning! Nothing is planned for today.');
+  // A Russian-speaking user whose profile has no chosen language gets the language they last wrote in (see profileLanguage).
+  const [due] = computeReminders({ ...settings, language: 'ru', now: new Date('2026-11-20T09:45:05Z'),
+    entries: [{ ...meeting, title: 'Pitch run-through', scheduledAt: '2026-11-20T09:30:00+05:00' }] });
+  assert.doesNotMatch(due?.message ?? '', /Reminder:/u);
 });
