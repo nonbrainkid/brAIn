@@ -5,6 +5,7 @@ import { notionConfirmationPattern, type NotionConnectionCompletion } from './no
 import { parseTelegramUpdate, validTelegramSecret } from './telegram.js';
 import { parseWhatsAppCloudWebhook, verifyWhatsAppSignature, whatsappVerificationChallenge } from './whatsapp-cloud.js';
 import { registerVoiceRoutes, type VoiceWebhookOptions } from './voice-webhooks.js';
+import { registerBrainWebApp, type BrainWebAppOptions } from './brain-webapp.js';
 
 /** Meta batches up to 1000 updates; webhook payloads can be up to 3 MB. */
 const whatsappBodyLimit = 3 * 1024 * 1024;
@@ -36,6 +37,8 @@ interface TelegramWebhookOptions {
   whatsappCloud?: { accountId: string; phoneNumberId: string; appSecret: string; verifyToken: string };
   /** Twilio voice agent webhooks (VOICE_LIVE_ENABLED, VOICE_THIRD_PARTY_CALLS_ENABLED, VOICE_SCREENING_ENABLED). Absent: no /voice route (404). */
   voice?: VoiceWebhookOptions;
+  /** The brain map Mini App (BRAIN_VIEW_ENABLED and BRAIN_WEBAPP_ENABLED). Absent: no /app/brain route (404). */
+  brainWebApp?: BrainWebAppOptions;
 }
 
 export function makeHttp(options: TelegramWebhookOptions) {
@@ -134,6 +137,7 @@ export function makeHttp(options: TelegramWebhookOptions) {
   });
 
   if (options.voice) registerVoiceRoutes(app, options.voice);
+  if (options.brainWebApp) registerBrainWebApp(app, options.brainWebApp);
 
   if (secret) app.post('/webhooks/telegram', {
     onRequest: async (request, reply) => {
