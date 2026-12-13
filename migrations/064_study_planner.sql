@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS study_plan_blocks (
   ends_at timestamptz NOT NULL,
   course_id uuid NOT NULL,
   state text NOT NULL CHECK (state IN ('planned', 'written', 'failed', 'deleted')),
-  google_event_id text CHECK (google_event_id IS NULL OR google_event_id ~ '^[A-Za-z0-9_-]{1,1024}$'),
+  google_event_id text CHECK (google_event_id IS NULL OR (google_event_id ~ '^[A-Za-z0-9_-]+$' AND char_length(google_event_id) <= 1024)),
   sealed_block bytea NOT NULL CHECK (octet_length(sealed_block) BETWEEN 29 AND 4096),
   updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
   PRIMARY KEY (subject_key, plan_id, block_index),
