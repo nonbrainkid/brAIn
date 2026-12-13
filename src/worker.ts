@@ -107,6 +107,7 @@ import { GroundedResearcher } from './research-grounding.js';
 import { schedulingPreferences } from './user-memory-rules.js';
 import { rescheduleSuggestions, sharedFreeBusyLimiter } from './colleague-availability.js';
 import { RsvpStore, rsvpRescheduleCommand } from './rsvp-tracking.js';
+import { StudyBuildRunner, studyBuildHandlers } from './study-build-runner.js';
 import { studyPlanButton, studyPlanning, type StudyPlannerOptions } from './study-planner.js';
 import { StudyPlanningModel } from './study-planning-model.js';
 import { StudyStore } from './study-store.js';
@@ -202,8 +203,13 @@ const whatsappRoute = whatsappCloud.enabled
   ? { provider: 'whatsapp' as const, accountId: whatsappCloudAccountId(whatsappCloud.phoneNumberId) } : null;
 let stopping = false;
 let purgeAt = 0;
+// Background plan builds (STUDY_PLANNER_ENABLED): a slow build runs here, never in the inbox loop. Created below.
+let studyRunner: StudyBuildRunner | null = null;
 
-const stop = () => { stopping = true; };
+const stop = () => {
+  stopping = true;
+  studyRunner?.pause();
+};
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 
@@ -397,6 +403,8 @@ async function replyFor({ event: received, id, leaseId }: InboxJob, lease: JobLe
   // Study plans: the confirm, cancel and undo buttons here; requests reach the planner through the agent's studyPlan hook.
   const studyOptions: StudyPlannerOptions | null = studyStore && studySettings ? {
     key, subject, store: studyStore, model: studyModel, plansPerDay: studySettings.plansPerDay, checkAccess, allowModel,
+    // The slow build runs in the background loop; this request only accepts it and answers with the progress line.
+    queue: studyStore,
     calendar: async () => (await googleOnboarding?.get(identity, checkAccess))?.studyBlocks ?? null,
     timezone: async () => (await profiles.get(identity)).timezone ?? 'Asia/Almaty',
     language: async () => (await profiles.get(identity)).language,
@@ -1307,6 +1315,42 @@ ${line}`;
   }
 }
 
+// The background loop of the study planner: runs accepted plan builds and sends each preview as its own message.
+if (studyStore && studySettings) {
+  const store = studyStore;
+  const permanent = (error: unknown) => error instanceof TelegramBotApiError && (error.status === 400 || error.status === 403);
+  studyRunner = new StudyBuildRunner({
+    queue: store,
+    concurrency: studySettings.concurrency,
+    handlers: studyBuildHandlers({
+      optionsFor: (event, check) => {
+        const identity = { accountId: telegramAccount, senderId: event.senderId };
+        const entitlement = { provider: 'telegram' as const, ...identity };
+        const report = (usage: Parameters<UsageLedger['record']>[1]) =>
+          usageLedger.record(event, usage).catch(() => console.error('Model usage recording failed'));
+        return {
+          key, subject: privacySubject(key, 'telegram', telegramAccount, event.senderId), store, model: studyModel,
+          plansPerDay: studySettings.plansPerDay,
+          // The model gate and the daily count were used when the build was accepted.
+          checkAccess: async () => {
+            await check();
+            if (!await subscriptions.hasAgentAccess(entitlement)) throw new SubscriptionInactiveError();
+          },
+          calendar: async () => (await googleOnboarding?.get(identity, check))?.studyBlocks ?? null,
+          timezone: async () => (await profiles.get(identity)).timezone ?? 'Asia/Almaty',
+          language: async () => (await profiles.get(identity)).language,
+          reportUsage: report,
+        };
+      },
+      send: (chatId, text, buttons) => telegram.sendText(chatId, text, buttons),
+      askQuestions: (event, request, question) =>
+        clarifications.save({ ...event, input: { kind: 'text', text: request } }, question, { asked: question, repeats: 0 }),
+      refund: (event) => store.refundPlanBuild(privacySubject(key, 'telegram', telegramAccount, event.senderId), event),
+      permanent,
+    }),
+  });
+}
+
 const whatsappJobs: WhatsAppCloudJobOptions | null = whatsappClient && whatsappRoute ? {
   accountId: whatsappRoute.accountId, telegramAccount, key, inbox, accounts: channelAccounts, privacy,
   sender: whatsappClient, binder: whatsappBinder, telegram,
@@ -1351,6 +1395,7 @@ try {
   releasePrivacyRuntime = await acquirePrivacyRuntime(pool);
   await assertTelegramWorkerSchema(pool);
   console.log('Telegram worker listening for jobs');
+  studyRunner?.start();
   while (!stopping) {
     try {
       if (Date.now() >= purgeAt) {
@@ -1410,6 +1455,9 @@ try {
   console.error(error.message);
   process.exitCode = 1;
 } finally {
+  // Builds still running get a short grace period; the rest go back to the queue and resume at the next start.
+  try { await studyRunner?.stop(20_000); }
+  catch { console.error('Study plan builds could not be stopped cleanly'); }
   try { await notion.close(); }
   finally {
     await releasePrivacyRuntime?.();

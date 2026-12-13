@@ -1,6 +1,6 @@
 # Smart study planner
 
-Status: 13 December 2026. Stage 0 is done in commits 8214aa0 and ac08e79. Stage 1 is built behind `STUDY_PLANNER_ENABLED` (default off) and is not deployed. Stages 2–4 are not built. Deploy only after Demo Day (14 December), each deploy with the owner's explicit approval.
+Status: 13 December 2026. Stage 0 is done in commits 8214aa0 and ac08e79. Stage 1 is built behind `STUDY_PLANNER_ENABLED` (default off) and is not deployed. It needs migrations 064 and 065. Stages 2–4 are not built. Deploy only after Demo Day (14 December), each deploy with the owner's explicit approval.
 
 ## Goal
 
@@ -86,6 +86,7 @@ Extracted course facts are stored once, so a rebuild does not pay to re-read eve
 - **Building.**
   - The owner first gets a progress message.
   - The build then counts against `STUDY_PLANS_PER_DAY`. The count is refunded if the model, Google or the scheduler fails.
+  - The slow part never runs in the inbox loop (see "Background builds" below).
   - Busy time is read from Google Calendar. When rebuilding, the current plan's unedited blocks count as free.
   - If the model asks questions, brAIn asks them, keeps the request, and the answer continues it.
 - **Writing.**
@@ -94,6 +95,21 @@ Extracted course facts are stored once, so a rebuild does not pay to re-read eve
   - When a plan is replaced, only that plan's future blocks are deleted, and only if their title and times are unchanged. Edited blocks stay and are listed.
   - «Отменить весь план» deletes the plan's future blocks; past blocks stay.
   - Buttons are bound to the owner and the plan by an HMAC and work only in the private chat.
+
+## Background builds
+
+A build calls a slower model with a timeout of up to 90 s (`STUDY_PLAN_TIMEOUT_MS`). The worker's main loop handles one inbox job at a time, so running it inline would hold every other user's message. With the flag on, the work is split:
+
+1. **Accept (inbox loop, milliseconds).** The request passes the existing gates (Google connected, model gate, daily count). It is then written to `study_plan_jobs` (migration 065: one row per owner, sealed with AES-GCM like the other study tables) and the reply is the progress line. The loop moves on.
+2. **Build (`src/study-build-runner.ts`, own loop).** It claims jobs with a one-minute lease renewed by a heartbeat, at most `STUDY_PLAN_CONCURRENCY` (default 2, 1–8) at a time. It runs model call, scheduler and preview, stores the finished reply in the row, sends it to the owner as its own message and then deletes the row. A model question is saved as the pending clarification and sent the same way.
+3. **Flag off:** no runner, no queue, and the build stays inline as before.
+
+Guarantees:
+
+- **One build per owner.** The primary key allows one row per owner. A second request while one runs gets «Я ещё составляю твой прошлый план…» (en, ru, kk) and is not counted.
+- **Restart.** A worker that dies leaves a lease that expires, and the next claim resumes the build. After three failed attempts or 30 minutes the build ends: the count is refunded and the owner gets the localised "could not build" message. A build is never silently lost.
+- **Redelivery.** The count is keyed by the inbound event, so a redelivered message neither counts twice nor queues a second build, and gets a short reply that does not repeat the preview. The stored result is sent again if only the send failed, without a second model call. A crash exactly between Telegram accepting the preview and the row being deleted can send it once more; the buttons are bound to the same plan, so this is harmless.
+- **Shutdown.** On SIGTERM the loop stops claiming, waits up to 20 s for running builds, then hands the rest back to the queue (lease released) for the next start.
 
 ## Bugs from the 12 December log (stage 0)
 

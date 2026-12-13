@@ -16,7 +16,9 @@ import {
   parseStudyRequest, studyBlockTitle, studyPlanButton, studyPlanning, studyPlannerCopy, studyQuestionMarker, studyRequestFromPlan,
   type StudyLanguage, type StudyPlannerOptions,
 } from '../src/study-planner.js';
-import type { StudyBlockUpdate, StudyCourse, StudyCourseInput, StudyItem, StudyPlan } from '../src/study-store.js';
+import { StudyBuildRunner, studyBuildHandlers, type StudyBuildHandlers, type StudyBuildQueue } from '../src/study-build-runner.js';
+import { SubscriptionInactiveError } from '../src/subscriptions.js';
+import type { ClaimedStudyBuild, StudyBlockUpdate, StudyBuildJob, StudyBuildResult, StudyCourse, StudyCourseInput, StudyItem, StudyPlan } from '../src/study-store.js';
 
 // Fictitious data only: a made-up student, courses and calendar.
 const key = Buffer.alloc(32, 7);
@@ -184,9 +186,67 @@ const proposal = (overrides: Partial<StudyProposal> = {}): StudyProposal => ({
   ...overrides,
 });
 
-function harness(options: { language?: StudyLanguage; answers?: Array<StudyProposal | Error>; plansPerDay?: number } = {}) {
+/** study_plan_jobs in memory with the same rules as StudyStore: one row per owner, leases, attempts, a stored result. */
+class MemoryBuildQueue implements StudyBuildQueue {
+  rows = new Map<string, { eventId: string; job: StudyBuildJob; result: StudyBuildResult | null; attempts: number; leaseId: string | null;
+    leaseUntil: number; availableAt: number; expiresAt: number }>();
+  constructor(private readonly now: () => number, private readonly counted: (eventId: string) => boolean) {}
+  async buildState(subject: string, event: { eventId: string }): Promise<'none' | 'same' | 'other'> {
+    const row = this.rows.get(subject);
+    return !row ? 'none' : row.eventId === event.eventId ? 'same' : 'other';
+  }
+  async buildCounted(_subject: string, event: { eventId: string }): Promise<boolean> { return this.counted(event.eventId); }
+  async enqueueBuild(subject: string, job: StudyBuildJob, ttlSeconds = 1800): Promise<'queued' | 'duplicate' | 'busy'> {
+    const row = this.rows.get(subject);
+    if (row) return row.eventId === job.event.eventId ? 'duplicate' : 'busy';
+    this.rows.set(subject, { eventId: job.event.eventId, job: structuredClone(job), result: null, attempts: 0, leaseId: null, leaseUntil: 0,
+      availableAt: this.now(), expiresAt: this.now() + ttlSeconds * 1000 });
+    return 'queued';
+  }
+  async claimBuild(leaseSeconds = 60): Promise<ClaimedStudyBuild | null> {
+    for (const [subjectKey, row] of this.rows) {
+      if (row.availableAt > this.now() || row.leaseUntil > this.now()) continue;
+      row.leaseId = randomUUID();
+      row.leaseUntil = this.now() + leaseSeconds * 1000;
+      row.attempts += 1;
+      return { subjectKey, leaseId: row.leaseId, attempts: row.attempts, expiresAt: new Date(row.expiresAt).toISOString(),
+        job: structuredClone(row.job), result: row.result && structuredClone(row.result) };
+    }
+    return null;
+  }
+  #owned(subjectKey: string, leaseId: string) {
+    const row = this.rows.get(subjectKey);
+    return row && row.leaseId === leaseId && row.leaseUntil > this.now() ? row : undefined;
+  }
+  async renewBuild(subjectKey: string, leaseId: string, leaseSeconds = 60): Promise<boolean> {
+    const row = this.#owned(subjectKey, leaseId);
+    if (row) row.leaseUntil = this.now() + leaseSeconds * 1000;
+    return Boolean(row);
+  }
+  async saveBuildResult(subjectKey: string, leaseId: string, result: StudyBuildResult): Promise<boolean> {
+    const row = this.#owned(subjectKey, leaseId);
+    if (row) row.result = structuredClone(result);
+    return Boolean(row);
+  }
+  async finishBuild(subjectKey: string, leaseId: string): Promise<void> {
+    if (this.rows.get(subjectKey)?.leaseId === leaseId) this.rows.delete(subjectKey);
+  }
+  async releaseBuild(subjectKey: string, leaseId: string, delaySeconds = 0): Promise<void> {
+    const row = this.rows.get(subjectKey);
+    if (row?.leaseId !== leaseId) return;
+    row.leaseId = null;
+    row.leaseUntil = 0;
+    row.availableAt = this.now() + delaySeconds * 1000;
+  }
+}
+
+function harness(options: { language?: StudyLanguage; answers?: Array<StudyProposal | Error>; plansPerDay?: number; queued?: boolean;
+  gate?: Promise<void> } = {}) {
   const state = { now: start };
   const store = new MemoryStudyStore(() => state.now);
+  const queue = options.queued ? new MemoryBuildQueue(() => state.now.getTime(), (eventId) => store.builds.has(eventId)) : undefined;
+  const sent: Array<{ chatId: string; text: string; buttons?: Array<{ text: string; data: string }> }> = [];
+  const asked: Array<{ request: string; question: string }> = [];
   const calendar = fakeCalendar();
   const answers = [...options.answers ?? [proposal(), proposal(), proposal()]];
   const inputs: ReturnType<typeof studyPlanningInputSchema.parse>[] = [];
@@ -196,6 +256,7 @@ function harness(options: { language?: StudyLanguage; answers?: Array<StudyPropo
     key, subject, store: store as unknown as StudyPlannerOptions['store'], plansPerDay: options.plansPerDay ?? 10,
     model: { propose: async (input, reportUsage) => {
       inputs.push(studyPlanningInputSchema.parse(input));
+      await options.gate;
       await reportUsage?.({ model: 'gemini-planning-test', inputTokens: 100, outputTokens: 50, thinkingTokens: 0, totalTokens: 150 });
       const next = answers.shift();
       assert.ok(next, 'an unexpected model call');
@@ -209,7 +270,19 @@ function harness(options: { language?: StudyLanguage; answers?: Array<StudyPropo
     allowModel: async () => true,
     reportUsage: async (entry) => { usage.push(entry); },
     notify: async (text) => { notices.push(text); },
+    ...(queue ? { queue: queue as unknown as StudyPlannerOptions['queue'] } : {}),
     clock: () => state.now,
+  };
+  /** A background loop over the in-memory queue, with Telegram and the question store faked. */
+  const runner = (extra: { concurrency?: number; maxAttempts?: number; handlers?: (base: StudyBuildHandlers) => StudyBuildHandlers } = {}) => {
+    const base = studyBuildHandlers({
+      optionsFor: (_event, check) => ({ ...settings, checkAccess: async () => { await check(); } }),
+      send: async (chatId, text, buttons) => { sent.push({ chatId, text, ...(buttons ? { buttons } : {}) }); },
+      askQuestions: async (_event, request, question) => { asked.push({ request, question }); },
+      refund: async (event) => { await store.refundPlanBuild(subject, event); },
+    });
+    return new StudyBuildRunner({ queue: queue!, handlers: extra.handlers?.(base) ?? base, concurrency: extra.concurrency ?? 2,
+      ...(extra.maxAttempts ? { maxAttempts: extra.maxAttempts } : {}), now: () => state.now.getTime() });
   };
   const message = (text: string, extra: Partial<ChannelEvent> = {}): ChannelEvent => ({
     provider: 'telegram', accountId: 'study-test-bot', eventId: randomUUID(), receivedAt: state.now.toISOString(), chatId: owner,
@@ -217,15 +290,15 @@ function harness(options: { language?: StudyLanguage; answers?: Array<StudyPropo
   });
   const press = (data: string, extra: Partial<ChannelEvent> = {}) =>
     studyPlanButton(message('', { input: { kind: 'decision', callbackId: 'cb', data }, ...extra }), settings);
-  const say = async (text: string, extra: Partial<ChannelEvent> = {}) => {
-    const planning = studyPlanning(message(text, extra), settings);
+  const say = async (text: string, extra: Partial<ChannelEvent> = {}, event = message(text, extra)) => {
+    const planning = studyPlanning(event, settings);
     const request = await planning.route(text);
     assert.ok(request, `routed: ${text}`);
     const outcome = await planning.run(request, options.language ?? 'ru');
     assert.ok('reply' in outcome, 'a reply');
     return outcome.reply;
   };
-  return { state, store, calendar, inputs, usage, notices, settings, message, press, say };
+  return { state, store, queue, sent, asked, runner, calendar, inputs, usage, notices, settings, message, press, say };
 }
 
 const data = (reply: { buttons?: Array<{ text: string; data: string }> }, index: number) => reply.buttons![index]!.data;
@@ -587,4 +660,256 @@ test('the Gemini request is unchanged when the study planner is off and gains on
   const sent = JSON.parse(bodies.at(-1)!);
   assert.match(JSON.stringify(sent.generationConfig.responseJsonSchema), /"study-plan"/u);
   assert.match(sent.systemInstruction.parts[0].text, /study-plan is available/u);
+});
+
+// ---------- background builds ----------
+
+const deferred = () => {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+};
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a slow planning model does not hold up the inbox: the owner gets the progress line, others are answered, the preview follows', async () => {
+  const gate = deferred();
+  const h = harness({ queued: true, language: 'en', gate: gate.promise });
+  const runner = h.runner();
+  // The inbox loop, one job at a time exactly like src/worker.ts: the study request, then somebody else's message.
+  const answered: string[] = [];
+  const inbox: Array<() => Promise<void>> = [
+    async () => { answered.push((await h.say('build me a study plan for finals')).text); },
+    async () => { answered.push('other user: pong'); },
+  ];
+  for (const job of inbox) await job();
+  assert.deepEqual(answered, [studyPlannerCopy('en').progress, 'other user: pong']);
+  assert.equal(h.inputs.length, 0, 'the model has not been called by the inbox loop');
+  assert.equal(h.store.builds.size, 1, 'the build is counted once, when it is accepted');
+  assert.equal(h.sent.length, 0);
+  // The background loop starts the model call; it is still waiting while the inbox keeps working.
+  assert.equal(await runner.poll(), 1);
+  await settle();
+  assert.equal(h.inputs.length, 1);
+  assert.equal(runner.running, 1);
+  assert.equal((await h.say('build me a study plan')).text, studyPlannerCopy('en').alreadyBuilding, 'the inbox keeps answering while the build runs');
+  assert.equal(h.sent.length, 0);
+  gate.release();
+  await runner.idle();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0]!.chatId, owner);
+  assert.equal(h.sent[0]!.buttons?.length, 2, 'the preview arrives as its own message with its buttons');
+  assert.match(h.sent[0]!.text, /Algorithms/u);
+  assert.equal(h.queue!.rows.size, 0, 'the job is gone once the owner has been told');
+  assert.equal(h.notices.length, 0, 'the queued path answers with the progress line itself');
+  assert.ok((await h.store.pendingPreview()) !== null);
+});
+
+test('the background loop runs at most the configured number of builds and starts the next as a slot frees', async () => {
+  const queue = new MemoryBuildQueue(() => Date.now(), () => false);
+  const owners = ['a', 'b', 'c'];
+  const event = (id: string) => ({ provider: 'telegram', accountId: 'study-test-bot', eventId: id, receivedAt: start.toISOString(), chatId: id,
+    senderId: id, provenance: 'direct', input: { kind: 'text', text: 'plan' } }) as ChannelEvent;
+  const request = { mode: 'build' as const, text: 'plan', prefs: {} };
+  for (const id of owners) assert.equal(await queue.enqueueBuild(id, { event: event(id), request, language: 'en' }), 'queued');
+  assert.equal(await queue.enqueueBuild('a', { event: event('a2'), request, language: 'en' }), 'busy');
+  const gates = new Map(owners.map((id) => [id, deferred()]));
+  const started: string[] = [];
+  const delivered: string[] = [];
+  const runner = new StudyBuildRunner({ queue, concurrency: 2, handlers: {
+    build: async (job) => { started.push(job.event.senderId); await gates.get(job.event.senderId)!.promise; return { reply: { text: `plan ${job.event.senderId}` } }; },
+    deliver: async (_job, result) => { delivered.push('reply' in result ? result.reply.text : ''); },
+    failed: async () => assert.fail('no failure'), dropped: async () => assert.fail('no drop'),
+  } });
+  assert.equal(await runner.poll(), 2);
+  assert.equal(await runner.poll(), 0, 'both slots are busy');
+  await settle();
+  assert.deepEqual(started, ['a', 'b']);
+  gates.get('a')!.release();
+  while (delivered.length < 1) await settle();
+  assert.equal(await runner.poll(), 1, 'a free slot takes the next owner');
+  gates.get('b')!.release();
+  gates.get('c')!.release();
+  await runner.idle();
+  assert.deepEqual([...delivered].sort(), ['plan a', 'plan b', 'plan c']);
+  assert.equal(queue.rows.size, 0);
+});
+
+test('only one build per owner is in flight: a second request gets a short localised reply and costs nothing', async () => {
+  for (const [language, expected] of [['en', /still building/u], ['ru', /ещё составляю/u], ['kk', /әлі құрып/u]] as const) {
+    const h = harness({ queued: true, language });
+    const first = await h.say('build me a study plan');
+    assert.equal(first.text, studyPlannerCopy(language).progress);
+    const second = await h.say('build me a study plan');
+    assert.equal(second.text, studyPlannerCopy(language).alreadyBuilding);
+    assert.match(second.text, expected);
+    assert.ok(second.text.length < 100);
+    assert.equal(h.store.builds.size, 1, 'the refused request was not counted');
+    assert.equal(h.queue!.rows.size, 1);
+    // Once the build is done the owner can ask again.
+    const runner = h.runner();
+    await runner.poll();
+    await runner.idle();
+    assert.equal(h.queue!.rows.size, 0);
+    assert.equal((await h.say('build me a study plan')).text, studyPlannerCopy(language).progress);
+  }
+});
+
+test('a failed build is given back and the owner is told in their language; a delivery retry never calls the model again', async () => {
+  for (const language of ['en', 'ru', 'kk'] as const) {
+    const h = harness({ queued: true, language, plansPerDay: 1, answers: [new GeminiPlannerError('Gemini is down', 503), proposal()] });
+    const runner = h.runner();
+    await h.say('build me a study plan');
+    assert.equal(h.store.builds.size, 1);
+    await runner.poll();
+    await runner.idle();
+    assert.deepEqual(h.sent.map(({ text }) => text), [studyPlannerCopy(language).modelFailed]);
+    assert.equal(h.store.builds.size, 0, 'the count is refunded');
+    assert.equal(h.queue!.rows.size, 0);
+    // The allowance is free again: with a cap of 1 the next request is accepted.
+    assert.equal((await h.say('build me a study plan')).text, studyPlannerCopy(language).progress);
+  }
+  // The result is stored before it is sent: a send that fails once is retried without a second model call.
+  const h = harness({ queued: true, language: 'en' });
+  let failures = 1;
+  const runner = h.runner({ handlers: (base) => ({ ...base, deliver: async (job, result) => {
+    if (failures-- > 0) throw new Error('Telegram timeout');
+    await base.deliver(job, result);
+  } }) });
+  await h.say('build me a study plan');
+  await runner.poll();
+  await runner.idle();
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.inputs.length, 1);
+  assert.ok(h.queue!.rows.get(subject)?.result, 'the finished preview is kept');
+  h.state.now = new Date(h.state.now.getTime() + 10_000);
+  await runner.poll();
+  await runner.idle();
+  assert.equal(h.inputs.length, 1, 'no second model call');
+  assert.equal(h.sent.length, 1);
+  assert.equal([...h.store.plans.values()].filter((plan) => plan.state === 'previewed').length, 1, 'one preview, not two');
+});
+
+test('a redelivered message neither counts nor builds nor sends twice', async () => {
+  const h = harness({ queued: true, language: 'ru' });
+  const runner = h.runner();
+  const text = 'составь план подготовки к финалам';
+  const event = h.message(text);
+  const first = await h.say(text, {}, event);
+  const again = await h.say(text, {}, event);
+  assert.equal(first.text, studyPlannerCopy('ru').progress);
+  assert.equal(again.text, studyPlannerCopy('ru').progress, 'the same event while its build runs');
+  assert.equal(h.store.builds.size, 1);
+  assert.equal(h.queue!.rows.size, 1);
+  await runner.poll();
+  await runner.idle();
+  const late = await h.say(text, {}, event);
+  assert.equal(late.text, studyPlannerCopy('ru').alreadyHandled, 'the same event after its build finished');
+  await runner.poll();
+  await runner.idle();
+  assert.equal(h.inputs.length, 1);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.store.builds.size, 1);
+});
+
+test('a build survives a worker restart: an expired lease is resumed once, and the dead worker cannot send', async () => {
+  const gate = deferred();
+  const h = harness({ queued: true, language: 'en', gate: gate.promise, answers: [proposal(), proposal()] });
+  await h.say('build me a study plan');
+  const dying = h.runner();
+  assert.equal(await dying.poll(), 1);
+  await settle();
+  assert.equal(h.inputs.length, 1);
+  // The process dies: nothing renews the lease. A minute and a half later the next worker claims the job.
+  h.state.now = new Date(h.state.now.getTime() + 90_000);
+  const resumed = h.runner();
+  assert.equal(await resumed.poll(), 1);
+  assert.equal(h.queue!.rows.get(subject)!.attempts, 2);
+  gate.release();
+  await resumed.idle();
+  await dying.idle();
+  assert.equal(h.sent.length, 1, 'one preview, from the worker that owns the lease');
+  assert.equal(h.queue!.rows.size, 0);
+  assert.equal(h.store.builds.size, 1, 'counted once however many attempts');
+});
+
+test('graceful shutdown waits for running builds, then hands the rest back to the queue for the next start', async () => {
+  // Finishes inside the grace period: delivered, nothing left.
+  const quick = harness({ queued: true, language: 'en' });
+  await quick.say('build me a study plan');
+  const first = quick.runner();
+  await first.poll();
+  await first.stop(5_000);
+  assert.equal(quick.sent.length, 1);
+  assert.equal(quick.queue!.rows.size, 0);
+  assert.equal(await first.poll(), 0, 'a stopped runner claims nothing new');
+
+  // Too slow: released at once, nothing is sent, the next worker resumes it without waiting for the lease.
+  const gate = deferred();
+  const slow = harness({ queued: true, language: 'en', gate: gate.promise, answers: [proposal(), proposal()] });
+  await slow.say('build me a study plan');
+  const stopping = slow.runner();
+  await stopping.poll();
+  await settle();
+  await stopping.stop(10);
+  assert.equal(slow.queue!.rows.get(subject)!.leaseId, null);
+  assert.equal(slow.sent.length, 0);
+  const next = slow.runner();
+  assert.equal(await next.poll(), 1);
+  gate.release();
+  await next.idle();
+  await stopping.idle();
+  assert.equal(slow.sent.length, 1, 'the abandoned build sends nothing; the next worker sends once');
+  assert.equal(slow.store.builds.size, 1);
+});
+
+test('a build that keeps failing, or outlives its job, ends with a refund and a localised failure notice', async () => {
+  const h = harness({ queued: true, language: 'kk' });
+  const crash = h.runner({ maxAttempts: 2, handlers: (base) => ({ ...base, build: async () => { throw new Error('database restarting'); } }) });
+  await h.say('емтихандарға дайындық жоспарын құр');
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await crash.poll();
+    await crash.idle();
+    h.state.now = new Date(h.state.now.getTime() + 120_000);
+  }
+  assert.deepEqual(h.sent.map(({ text }) => text), [studyPlannerCopy('kk').modelFailed]);
+  assert.equal(h.store.builds.size, 0);
+  assert.equal(h.queue!.rows.size, 0);
+  // Past its expiry (the worker was down for hours): the owner is told instead of getting a stale preview.
+  const late = harness({ queued: true, language: 'ru' });
+  await late.say('составь план подготовки к сессии');
+  late.state.now = new Date(late.state.now.getTime() + 3 * 3_600_000);
+  const runner = late.runner();
+  await runner.poll();
+  await runner.idle();
+  assert.deepEqual(late.sent.map(({ text }) => text), [studyPlannerCopy('ru').modelFailed]);
+  assert.equal(late.inputs.length, 0, 'no model call for an expired job');
+  assert.equal(late.store.builds.size, 0);
+});
+
+test('a build whose owner lost access is dropped quietly and given back; the planner\'s questions are saved and sent', async () => {
+  const h = harness({ queued: true, language: 'en' });
+  const runner = h.runner({ handlers: (base) => ({ ...base, build: async () => { throw new SubscriptionInactiveError(); } }) });
+  await h.say('build me a study plan');
+  await runner.poll();
+  await runner.idle();
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.store.builds.size, 0);
+  assert.equal(h.queue!.rows.size, 0);
+
+  const questions = harness({ queued: true, language: 'ru', answers: [{ courses: [], units: [], summary: '', questions: ['Какие предметы?'] }] });
+  const asker = questions.runner();
+  await questions.say('составь план подготовки к сессии');
+  await asker.poll();
+  await asker.idle();
+  assert.deepEqual(questions.asked, [{ request: 'составь план подготовки к сессии', question: `${studyQuestionMarker}Какие предметы?` }]);
+  assert.deepEqual(questions.sent.map(({ text }) => text), [`${studyQuestionMarker}Какие предметы?`]);
+});
+
+test('without a queue (what the worker does when the study planner runs inline) the build stays inside the request', async () => {
+  const h = harness({ language: 'en' });
+  const reply = await h.say('build me a study plan');
+  assert.equal(h.inputs.length, 1, 'the model ran inside the request');
+  assert.deepEqual(h.notices, [studyPlannerCopy('en').progress]);
+  assert.equal(reply.buttons?.length, 2);
+  assert.equal(h.queue, undefined);
 });

@@ -11,7 +11,7 @@ import {
   type BusyInterval, type StudyPreferences, type StudySchedule, type StudySettings, type StudyUnit,
 } from './study-scheduler.js';
 import { maxPlanningCourses, studyUnitsFromProposal, type StudyPlanningInput, type StudyPlanningModel } from './study-planning-model.js';
-import { maxStudyPlanBlocks, type StudyCourse, type StudyPlan, type StudyStore } from './study-store.js';
+import { maxStudyPlanBlocks, type StudyBuildEvent, type StudyCourse, type StudyPlan, type StudyStore } from './study-store.js';
 
 /**
  * The smart study planner in the chat (docs/SMART_PLANNER.md, stage 1): routes study-plan requests, builds a preview from
@@ -80,8 +80,14 @@ export interface StudyPlannerOptions {
   /** The shared model gate, asked before the plan-build allowance is used. */
   allowModel?: () => Promise<boolean>;
   reportUsage?: (usage: ModelUsage) => Promise<void>;
-  /** Sends a progress message before the long planning call. */
+  /** Sends a progress message before the long planning call (inline builds only; queued builds answer with it). */
   notify?: (text: string) => Promise<void>;
+  /**
+   * Present when the worker runs plan builds in its background loop (src/study-build-runner.ts): a build that passes the
+   * gates is counted, queued and answered with the progress line, and the preview follows as its own message. Absent, the
+   * build runs inside the request, as before.
+   */
+  queue?: Pick<StudyStore, 'enqueueBuild' | 'buildState' | 'buildCounted'>;
   clock?: () => Date;
 }
 
@@ -97,6 +103,8 @@ const commandPattern = /^\/study[-_]plan(?:[-_](undo))?(?:@[A-Za-z0-9_]+)?(?:\s+
 
 interface Copy {
   progress: string;
+  alreadyBuilding: string;
+  alreadyHandled: string;
   connect: string;
   connectButton: string;
   unavailable: string;
@@ -142,6 +150,8 @@ const ruBlocks = (count: number) => {
 const copies: Record<StudyLanguage, Copy> = {
   en: {
     progress: 'Building your study plan… this can take up to a minute.',
+    alreadyBuilding: 'I am still building your previous plan. Wait for it, then ask again.',
+    alreadyHandled: 'This plan request was already handled: see the plan above.',
     connect: 'Connect Google Calendar first: the plan is built around your calendar and written to it.',
     connectButton: 'Connect Google',
     unavailable: 'The study planner is not available right now.',
@@ -180,6 +190,8 @@ const copies: Record<StudyLanguage, Copy> = {
   },
   ru: {
     progress: 'Составляю план… это может занять до минуты.',
+    alreadyBuilding: 'Я ещё составляю твой прошлый план. Дождись его и напиши снова.',
+    alreadyHandled: 'Этот запрос на план уже обработан: смотри план выше.',
     connect: 'Сначала подключи Google Календарь: план строится вокруг твоего календаря и записывается в него.',
     connectButton: 'Подключить Google',
     unavailable: 'Планировщик учёбы сейчас недоступен.',
@@ -218,6 +230,8 @@ const copies: Record<StudyLanguage, Copy> = {
   },
   kk: {
     progress: 'Жоспар құрып жатырмын… бұл бір минутқа дейін созылуы мүмкін.',
+    alreadyBuilding: 'Алдыңғы жоспарыңды әлі құрып жатырмын. Күте тұр, содан кейін қайта жаз.',
+    alreadyHandled: 'Бұл жоспар сұрауы өңделіп қойған: жоспарды жоғарыдан қара.',
     connect: 'Алдымен Google Күнтізбені қос: жоспар күнтізбеңе қарай құрылып, соған жазылады.',
     connectButton: 'Google қосу',
     unavailable: 'Оқу жоспарлағышы қазір қолжетімсіз.',
@@ -664,6 +678,14 @@ class StudyPlanner {
     saved?: string): Promise<StudyPlanOutcome> {
     const prefix = saved ? this.#copy.saved(saved) : undefined;
     const withPrefix = (text: string): StudyPlanOutcome => ({ reply: { text: [prefix, text].filter(Boolean).join('\n\n') } });
+    const queue = this.options.queue;
+    if (queue) {
+      // One build per owner at a time. The same event again is a redelivered message: it neither counts nor builds twice.
+      const state = await queue.buildState(this.options.subject, this.event);
+      if (state === 'other') return withPrefix(this.#copy.alreadyBuilding);
+      if (state === 'same') return withPrefix(this.#copy.progress);
+      if (await queue.buildCounted(this.options.subject, this.event)) return withPrefix(this.#copy.alreadyHandled);
+    }
     const calendar = await this.options.calendar();
     if (!calendar) return { reply: this.#connect(prefix) };
     if (!this.options.model) return withPrefix(this.#copy.unavailable);
@@ -673,16 +695,55 @@ class StudyPlanner {
     if (!await this.#store.allowPlanBuild(this.options.subject, build, this.options.plansPerDay)) {
       return withPrefix(this.#copy.dailyCap(this.options.plansPerDay));
     }
+    if (queue) {
+      // The preferences are saved already; the background build reads them from the store, so the request carries none.
+      const queued = await queue.enqueueBuild(this.options.subject, { event: this.event, request: { ...request, prefs: {} }, language: this.language });
+      if (queued === 'busy') {
+        await this.#store.refundPlanBuild(this.options.subject, build);
+        return withPrefix(this.#copy.alreadyBuilding);
+      }
+      return withPrefix(this.#copy.progress);
+    }
     await this.options.notify?.(this.#copy.progress);
     try {
       return await this.#propose(request, prefs, active, pending, calendar, prefix);
     } catch (error) {
-      const known = error instanceof GeminiPlannerError || error instanceof GoogleApiError || error instanceof StudyScheduleError;
-      if (!known) throw error;
-      // A failed build does not use the day's allowance.
-      await this.#store.refundPlanBuild(this.options.subject, build);
-      return withPrefix(error instanceof GeminiPlannerError ? this.#copy.modelFailed
-        : error instanceof GoogleApiError ? this.#copy.calendarFailed : this.#copy.scheduleFailed);
+      return withPrefix(await this.#buildFailure(error, build));
+    }
+  }
+
+  /** The text for a build that failed in a known way, after giving its count back; any other error is rethrown. */
+  async #buildFailure(error: unknown, build: StudyBuildEvent): Promise<string> {
+    const known = error instanceof GeminiPlannerError || error instanceof GoogleApiError || error instanceof StudyScheduleError;
+    if (!known) throw error;
+    // A failed build does not use the day's allowance.
+    await this.#store.refundPlanBuild(this.options.subject, build);
+    return error instanceof GeminiPlannerError ? this.#copy.modelFailed
+      : error instanceof GoogleApiError ? this.#copy.calendarFailed : this.#copy.scheduleFailed;
+  }
+
+  /**
+   * The slow part of a queued build (model call, schedule, preview), run by the background loop for an event the inbox loop
+   * already counted. Preferences were saved when the build was accepted. A build that cannot run is given back.
+   */
+  async runQueued(request: StudyPlanRequest): Promise<StudyPlanOutcome> {
+    const { store, subject } = { store: this.#store, subject: this.options.subject };
+    const build = { provider: this.event.provider, accountId: this.event.accountId, eventId: this.event.eventId };
+    await this.options.checkAccess();
+    const settings: StudySettings = await store.getPreferences(subject) ?? studySettingsSchema.parse({});
+    const zoned = studyPreferencesSchema.safeParse({ ...settings, timezone: await this.options.timezone() });
+    const prefs = zoned.success ? zoned.data : studyPreferencesSchema.parse({ ...settings, timezone: 'Asia/Almaty' });
+    const unavailable = async (reply: AgentReply): Promise<StudyPlanOutcome> => {
+      await store.refundPlanBuild(subject, build);
+      return { reply };
+    };
+    const calendar = await this.options.calendar();
+    if (!calendar) return unavailable(this.#connect());
+    if (!this.options.model) return unavailable({ text: this.#copy.unavailable });
+    try {
+      return await this.#propose(request, prefs, await store.activePlan(subject), await store.pendingPreview(subject), calendar);
+    } catch (error) {
+      return { reply: { text: await this.#buildFailure(error, build) } };
     }
   }
 
@@ -947,6 +1008,12 @@ export async function studyPlanButton(event: ChannelEvent, options: StudyPlanner
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return expired;
   const planner = new StudyPlanner(event, options, language);
   return action === 'c' ? planner.confirm(planId) : action === 'x' ? planner.decline(planId) : planner.undo(planId);
+}
+
+/** Runs the slow part of an accepted plan build for the background loop. See StudyPlanner.runQueued. */
+export function runStudyBuild(event: ChannelEvent, options: StudyPlannerOptions, language: StudyLanguage, request: StudyPlanRequest):
+  Promise<StudyPlanOutcome> {
+  return new StudyPlanner(event, options, language).runQueued(request);
 }
 
 /** The account hook for one event. */
